@@ -161,10 +161,71 @@ EPUB, HTML, RTF, text, Markdown, ScanMaster, PDF text, …).</p>
 <ul>
   <li><strong>Insert &rsaquo; Symbol…</strong> — insert a special character (such as &plusmn; or &copy;)
       by browsing or by Unicode code point.</li>
-  <li><strong>Insert &rsaquo; Equation…</strong> — insert a mathematical equation.</li>
+  <li><strong>Insert &rsaquo; Equation…</strong> (<kbd>Alt+=</kbd>) — insert a mathematical equation, typed in
+      LaTeX (see <a href="#equations">Equations</a> below).</li>
   <li><strong>Insert &rsaquo; Insert Object…</strong> — embed another kind of object in the document.</li>
   <li><strong>Insert &rsaquo; Date and Time…</strong> (<kbd>Alt+Shift+D</kbd>) — insert the current
       date and/or time, optionally kept up to date automatically.</li>
+</ul>
+
+<h2 id="equations">Equations (mathematics)</h2>
+<p>Scan Master keeps each equation as real mathematics (MathML), not just as characters, and reads it
+with <strong>MathCAT</strong>, the same math speech engine as NVDA's MathCAT add-on, built in.</p>
+<h3>Typing an equation</h3>
+<ol>
+  <li>Choose <strong>Insert &rsaquo; Equation…</strong> (<kbd>Alt+=</kbd>).</li>
+  <li>Type the equation in LaTeX, for example <code>x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}</code>. Simple
+      equations are LaTeX already: <code>x^2 + y^2 = z^2</code>. Common pieces: <code>\frac{a}{b}</code>
+      (fraction), <code>x^2</code> and <code>x_1</code> (powers and subscripts; use braces for more than one
+      character, <code>x^{10}</code>), <code>\sqrt{x}</code> and <code>\sqrt[3]{x}</code> (roots),
+      <code>\sum_{i=1}^{n}</code> and <code>\int_0^1</code> (sums and integrals), <code>\pi</code>,
+      <code>\alpha</code>, <code>\le</code>, <code>\ne</code>, <code>\times</code>.</li>
+  <li><strong>Spoken as</strong> (<kbd>Tab</kbd> to it) shows how the equation will be read, updated as you
+      type, so you can check it by ear; it says so if the LaTeX isn't complete yet.</li>
+  <li>Tick <strong>Display equation</strong> for an equation on a line of its own, then press
+      <strong>OK</strong>. The equation is read back to you.</li>
+</ol>
+<p>To change an equation, put the cursor on it and choose <strong>Insert &rsaquo; Equation…</strong> again
+(or <strong>Edit Equation</strong> on the context menu): the dialog opens with its LaTeX. An equation brought in
+from a Word document or web page has no LaTeX, so type it again to replace it.</p>
+<h3>Exploring an equation</h3>
+<p>With the cursor on an equation, choose <strong>Insert &rsaquo; Explore Equation</strong>
+(<kbd>Alt+Shift+=</kbd>, also on the context menu) to move through it part by part, as with NVDA's MathCAT
+add-on:</p>
+<ul>
+  <li><kbd>Right</kbd> and <kbd>Left</kbd> move to the next and previous part; <kbd>Down</kbd> goes into a part
+      (a fraction's numerator, what is under a root), <kbd>Up</kbd> back out; <kbd>Home</kbd> and
+      <kbd>End</kbd> go to the start and end.</li>
+  <li><kbd>Space</kbd> reads the current part again; <kbd>Ctrl</kbd> with the arrows moves by cells in a
+      matrix; the other keys of MathCAT's navigation work too.</li>
+  <li>The braille of the current part (Nemeth or UEB) is on the status bar while exploring
+      (<kbd>NVDA+End</kbd> reads it).</li>
+  <li><kbd>Escape</kbd>, <kbd>Enter</kbd> or <kbd>Tab</kbd> stops exploring. Nothing you press while exploring
+      changes the document.</li>
+</ul>
+<h3>Where equations come from and go</h3>
+<ul>
+  <li><strong>Word documents:</strong> equations made with Word's equation editor are brought in whole:
+      fractions, powers and subscripts, roots, sums and integrals, brackets, functions, accents and
+      matrices.</li>
+  <li><strong>Web pages and EPUB books:</strong> equations written as MathML are brought in whole too.</li>
+  <li><strong>OCR and Markdown:</strong> equations recognised by Mathpix or Mistral OCR, and LaTeX equations
+      in Markdown (<code>$…$</code>, <code>$$…$$</code>, <code>\(…\)</code>, <code>\[…\]</code>), become
+      equations too.</li>
+  <li><strong>In the editor</strong> an equation shows as one line of text, for example
+      <code>x = (−b ± √(b² − 4ac))/(2a)</code>, which you can read character by character. When the cursor
+      moves onto an equation, your screen reader is told it as MathCAT speaks it, for example &ldquo;x is
+      equal to the fraction with numerator negative b plus or minus the square root of b squared minus 4 a
+      c; and denominator 2 a&rdquo;.</li>
+  <li><strong>Reading aloud</strong> (Read All, Read From Cursor) and <strong>Save as Audio</strong> speak
+      each equation the same way, in the voice of the paragraph or speaker it is in.</li>
+  <li>Equations are kept when you save as a Scan Master document (.smdx), a Word document (as Word
+      equations), HTML or EPUB (as MathML, which browsers, e-book readers and screen readers understand)
+      and Markdown (as LaTeX). In plain text, RTF and PDF an equation is written as its one-line text.</li>
+  <li>Typing inside an equation's text doesn't change the mathematics that is spoken: use Edit Equation.</li>
+  <li>How equations are spoken (ClearSpeak, SimpleSpeak or MathSpeak, and how much detail) and the braille
+      code are set in <strong>Tools &rsaquo; Preferences &rsaquo; Speech &rsaquo; Mathematics</strong>
+      (see <a href="preferences.html">Preferences</a>).</li>
 </ul>
 
 <h2>Headers and footers</h2>

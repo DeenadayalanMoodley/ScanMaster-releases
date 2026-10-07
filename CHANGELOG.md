@@ -100,6 +100,45 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.27] - 2026-10-07
+
+### Added
+
+- **Equations are kept as mathematics and read by MathCAT.** Each
+  equation is stored as MathML, shown in the editor as one readable line
+  (`x = (−b ± √(b² − 4ac))/(2a)`), and spoken by MathCAT (DAISY's math
+  speech engine, the one behind NVDA's MathCAT add-on, now built in):
+  "x is equal to the fraction with numerator negative b plus or minus the
+  square root of …". Word equations (Office Math: fractions, scripts,
+  roots, sums and integrals, brackets, functions, limits, accents, bars,
+  boxes, equation arrays, matrices) and MathML in web pages and EPUB books
+  are brought in whole - Word equations used to be flattened to their
+  characters ("A=πr2"). Read All, Read From Cursor and Save as Audio
+  speak equations as MathCAT does, in the voice of the paragraph or
+  speaker they're in; the screen reader is told an equation when the
+  cursor moves onto it. Kept in .smdx, HTML and EPUB (as MathML, with
+  the EPUB `mathml` property), Word (as Word equations) and Markdown (as
+  LaTeX).
+- **Insert › Equation (Alt+=) takes LaTeX** and makes a real equation;
+  "Spoken as" says how MathCAT will read it while you type. On an
+  equation it edits it (also Edit Equation on the context menu). It used
+  to type the LaTeX in as plain text.
+- **Explore Equation (Alt+Shift+=)**: arrow through an equation part by
+  part with MathCAT's navigation, as in NVDA's MathCAT add-on, with the
+  braille (Nemeth or UEB) on the status bar; Escape stops.
+- **Equations from OCR**: Mathpix and Mistral OCR results (and LaTeX in
+  Markdown: `$...$`, `$$...$$`, `\(...\)`, `\[...\]`) become equations.
+- **Preferences › Speech › Mathematics**: speech style (ClearSpeak,
+  SimpleSpeak, MathSpeak), detail, and braille code.
+
+### Fixed
+
+- **Character styles were lost, but for their first character, when a
+  document was opened again.** Qt gives an anchor's name to its first
+  character only, so a speaker's words came back with just the opening
+  quote mark in that speaker's style. The editor is now told how long
+  each styled stretch is.
+
 ## [2.22.0-beta.26] - 2026-10-07
 
 ### Fixed
