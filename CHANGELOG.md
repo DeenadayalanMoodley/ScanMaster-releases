@@ -100,6 +100,15 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.28] - 2026-10-08
+
+### Added
+
+- **Equations in tagged PDFs are formulas.** Saved as PDF, each equation
+  is tagged as a Formula whose alternative text is how MathCAT speaks it
+  ("x is equal to the fraction with numerator ..."), as PDF/UA requires,
+  so screen readers read it properly; it used to be ordinary text.
+
 ## [2.22.0-beta.27] - 2026-10-07
 
 ### Added
