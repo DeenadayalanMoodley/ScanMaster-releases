@@ -10420,6 +10420,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 fn main() -> windows::core::Result<()> {
     // No terminal window: output goes to the debug output window instead.
     debug_console::capture_output();
+    // Equations in words (a tagged PDF's alternative text) come from MathCAT.
+    scanmaster_core::math::set_speech_provider(|mathml| math_speech::speak(mathml).ok());
     // Real bug fixed here: `scanmaster_core::logging` (a complete, tested,
     // direct port of `AppLogger.cs` - rotating file, background writer
     // thread, level filtering) existed but was never actually called

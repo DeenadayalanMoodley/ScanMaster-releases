@@ -196,6 +196,8 @@ struct Atom {
     trailing: f32,
     lang: Option<String>,
     line_break: bool,
+    /// Part of this equation (its key in `Layout::formulas`).
+    formula: Option<usize>,
 }
 
 struct TextStyle {
@@ -252,6 +254,11 @@ struct Layout<'a> {
     /// Laying out a header or footer: marked as this artifact, into this
     /// page, with no page breaks.
     artifact: Option<(ArtifactType, usize)>,
+    /// Content that is (part of) an equation: content id -> (equation key,
+    /// its words). Such content is tagged as a Formula with those words as
+    /// its alternative text, as PDF/UA requires.
+    formulas: HashMap<usize, (usize, String)>,
+    next_formula: usize,
 }
 
 const BODY_SIZE: f32 = 11.0;
@@ -334,13 +341,20 @@ impl<'a> Layout<'a> {
 
     /// Splits runs into atoms (a word and its following spaces), each
     /// shaped in the run's style, with font fallback per character.
-    fn atoms(&self, runs: &[Run], style: &TextStyle) -> Vec<Atom> {
+    fn atoms(&self, runs: &[Run], style: &TextStyle, formula_of_run: &[Option<usize>]) -> Vec<Atom> {
         let mut atoms: Vec<Atom> = Vec::new();
         let mut open = false; // the last atom has no trailing space yet: a new run continues its word
-        for run in runs {
+        let mut last_formula = None;
+        for (ri, run) in runs.iter().enumerate() {
             if run.text.is_empty() {
                 continue;
             }
+            // An equation starts and ends atoms of its own.
+            let formula = formula_of_run.get(ri).copied().flatten();
+            if formula != last_formula {
+                open = false;
+            }
+            last_formula = formula;
             let bold = style.bold || run.bold;
             let italic = style.italic || run.italic;
             let primary = if style.mono {
@@ -407,7 +421,7 @@ impl<'a> Layout<'a> {
                     last.segs.extend(segs);
                     last.line_break |= line_break;
                 } else if !segs.is_empty() || line_break {
-                    atoms.push(Atom { segs, width, trailing, lang: lang.clone(), line_break });
+                    atoms.push(Atom { segs, width, trailing, lang: lang.clone(), line_break, formula });
                 }
                 open = !ends_in_space && !line_break && !token.is_empty();
             }
@@ -423,7 +437,7 @@ impl<'a> Layout<'a> {
     /// Splits an atom wider than `width` (a long URL) into pieces that fit.
     fn split_atom(&self, atom: Atom, width: f32) -> Vec<Atom> {
         let mut out = Vec::new();
-        let mut cur = Atom { lang: atom.lang.clone(), ..Default::default() };
+        let mut cur = Atom { lang: atom.lang.clone(), formula: atom.formula, ..Default::default() };
         for seg in atom.segs {
             let mut piece = String::new();
             for c in seg.text.chars() {
@@ -436,7 +450,7 @@ impl<'a> Layout<'a> {
                         cur.width += s.width;
                         cur.segs.push(s);
                     }
-                    out.push(std::mem::replace(&mut cur, Atom { lang: atom.lang.clone(), ..Default::default() }));
+                    out.push(std::mem::replace(&mut cur, Atom { lang: atom.lang.clone(), formula: atom.formula, ..Default::default() }));
                 }
                 piece.push(c);
             }
@@ -457,9 +471,21 @@ impl<'a> Layout<'a> {
     /// (page, baseline).
     fn text(&mut self, runs: &[Run], style: TextStyle, indent_left: f32, indent_right: f32, align: &str, rtl: bool, block_lang: Option<&str>) -> (Vec<usize>, Option<(usize, f32)>) {
         let width = (self.content_width() - indent_left - indent_right).max(40.0);
+        // Each equation gets a key and its words (MathCAT's, else its text).
+        let mut formula_words: HashMap<usize, String> = HashMap::new();
+        let formula_of_run: Vec<Option<usize>> = runs
+            .iter()
+            .map(|r| {
+                let mathml = r.math.as_deref()?;
+                self.next_formula += 1;
+                let words = crate::math::spoken(mathml).unwrap_or_else(|| r.text.trim().to_string());
+                formula_words.insert(self.next_formula, words);
+                Some(self.next_formula)
+            })
+            .collect();
         let mut lines: Vec<Vec<Atom>> = vec![Vec::new()];
         let mut line_w = 0.0;
-        for atom in self.atoms(runs, &style) {
+        for atom in self.atoms(runs, &style, &formula_of_run) {
             let pieces = if atom.width - atom.trailing > width { self.split_atom(atom, width) } else { vec![atom] };
             for atom in pieces {
                 let line = lines.last_mut().unwrap();
@@ -496,8 +522,24 @@ impl<'a> Layout<'a> {
                 };
             let mut ops = Vec::new();
             let mut underlines = Vec::new();
+            // A line wholly in a language other than its paragraph's says so.
+            let line_lang = line.first().and_then(|a| a.lang.clone()).filter(|l| line.iter().all(|a| a.lang.as_deref() == Some(l.as_str())) && Some(l.as_str()) != block_lang);
+            if first.is_none() {
+                first = Some((self.page_index(), baseline));
+            }
+            // The line is marked in pieces: an equation is a piece of its own.
+            let mut piece_formula: Option<usize> = None;
             let order: Vec<&Atom> = if rtl { line.iter().rev().collect() } else { line.iter().collect() };
             for atom in order {
+                if atom.formula != piece_formula && !ops.is_empty() {
+                    if let Some(id) = self.mark(MarkKind::Span(line_lang.clone()), std::mem::take(&mut ops), true) {
+                        ids.push(id);
+                        if let Some(k) = piece_formula {
+                            self.formulas.insert(id, (k, formula_words.get(&k).cloned().unwrap_or_default()));
+                        }
+                    }
+                }
+                piece_formula = atom.formula;
                 for seg in &atom.segs {
                     if seg.underline {
                         let w = seg.width - trailing_width(seg);
@@ -527,13 +569,11 @@ impl<'a> Layout<'a> {
                     x += seg.width;
                 }
             }
-            // A line wholly in a language other than its paragraph's says so.
-            let line_lang = line.first().and_then(|a| a.lang.clone()).filter(|l| line.iter().all(|a| a.lang.as_deref() == Some(l.as_str())) && Some(l.as_str()) != block_lang);
-            if first.is_none() {
-                first = Some((self.page_index(), baseline));
-            }
             if let Some(id) = self.mark(MarkKind::Span(line_lang), ops, true) {
                 ids.push(id);
+                if let Some(k) = piece_formula {
+                    self.formulas.insert(id, (k, formula_words.get(&k).cloned().unwrap_or_default()));
+                }
             }
             if !underlines.is_empty() {
                 self.mark(MarkKind::Artifact(ArtifactType::Layout), underlines, false);
@@ -591,8 +631,32 @@ fn trailing_width(seg: &Seg) -> f32 {
     w
 }
 
-fn leaves(ids: Vec<usize>) -> Vec<Node> {
-    ids.into_iter().map(Node::Content).collect()
+impl Layout<'_> {
+    /// Content ids as tag-tree leaves; the pieces of one equation (it may
+    /// run over lines) grouped in a Formula with its words as alt text.
+    fn leaves(&self, ids: Vec<usize>) -> Vec<Node> {
+        let mut out: Vec<Node> = Vec::new();
+        let mut last_formula = None;
+        for id in ids {
+            match self.formulas.get(&id) {
+                Some((key, words)) => {
+                    if last_formula == Some(*key) {
+                        if let Some(Node::Group(_, kids)) = out.last_mut() {
+                            kids.push(Node::Content(id));
+                            continue;
+                        }
+                    }
+                    out.push(Node::Group(Tag::Formula(Some(words.clone())).into(), vec![Node::Content(id)]));
+                    last_formula = Some(*key);
+                }
+                None => {
+                    out.push(Node::Content(id));
+                    last_formula = None;
+                }
+            }
+        }
+        out
+    }
 }
 
 /// A picture krilla can embed: PNG, JPEG, GIF and WebP as they are, anything
@@ -638,14 +702,14 @@ impl Layout<'_> {
                         self.outline.push((level, text.clone(), page, (baseline - size).max(0.0)));
                     }
                     let tag = Tag::Hn(NonZeroU16::new(level as u16).unwrap(), Some(text));
-                    out.push(Node::Group(with_lang(tag, lang), leaves(ids)));
+                    out.push(Node::Group(with_lang(tag, lang), self.leaves(ids)));
                 }
                 self.y += size * 0.3;
             }
             BlockType::Quote => {
                 let (ids, _) = self.text(&b.runs, TextStyle { size: BODY_SIZE, bold: false, italic: true, mono: false }, 24.0, 24.0, &b.alignment, rtl, lang.as_deref());
                 if !ids.is_empty() {
-                    let p = Node::Group(Tag::P.into(), leaves(ids));
+                    let p = Node::Group(Tag::P.into(), self.leaves(ids));
                     out.push(Node::Group(with_lang(Tag::BlockQuote, lang), vec![p]));
                 }
                 self.y += 6.0;
@@ -653,7 +717,7 @@ impl Layout<'_> {
             BlockType::Code => {
                 let (ids, _) = self.text(&b.runs, TextStyle { size: 9.5, bold: false, italic: false, mono: true }, 12.0, 0.0, "left", false, lang.as_deref());
                 if !ids.is_empty() {
-                    let code = Node::Group(Tag::Code.into(), leaves(ids));
+                    let code = Node::Group(Tag::Code.into(), self.leaves(ids));
                     out.push(Node::Group(with_lang(Tag::P, lang), vec![code]));
                 }
                 self.y += 6.0;
@@ -670,7 +734,7 @@ impl Layout<'_> {
                 let indent = (b.indent_left.max(0) as f32 / 20.0).min(self.content_width() / 2.0);
                 let (ids, _) = self.text(&b.runs, TextStyle { size: BODY_SIZE, bold: false, italic: false, mono: false }, indent, 0.0, &b.alignment, rtl, lang.as_deref());
                 if !ids.is_empty() {
-                    out.push(Node::Group(with_lang(Tag::P, lang), leaves(ids)));
+                    out.push(Node::Group(with_lang(Tag::P, lang), self.leaves(ids)));
                 }
                 self.y += 6.0;
             }
@@ -695,7 +759,7 @@ impl Layout<'_> {
             let mut li = Vec::new();
             if let Some((page, baseline)) = first {
                 // The label on the first line's baseline, in the margin.
-                let atoms = self.atoms(&[Run { text: label, ..Default::default() }], &TextStyle { size: BODY_SIZE, bold: false, italic: false, mono: false });
+                let atoms = self.atoms(&[Run { text: label, ..Default::default() }], &TextStyle { size: BODY_SIZE, bold: false, italic: false, mono: false }, &[]);
                 let ops: Vec<Op> = atoms
                     .into_iter()
                     .flat_map(|a| a.segs)
@@ -710,7 +774,7 @@ impl Layout<'_> {
                 self.pages[page].push(Marked { kind: MarkKind::Span(None), ops, id: Some(id) });
                 li.push(Node::Group(Tag::Lbl.into(), vec![Node::Content(id)]));
             }
-            li.push(Node::Group(Tag::LBody.into(), leaves(ids)));
+            li.push(Node::Group(Tag::LBody.into(), self.leaves(ids)));
             lis.push(Node::Group(with_lang(Tag::LI, lang), li));
             self.y += 3.0;
         }
@@ -791,7 +855,7 @@ impl Layout<'_> {
                         let rtl = is_rtl(cb, &text);
                         let (ids, _) = self.text(&cb.runs, TextStyle { size: 10.0, bold: header, italic: false, mono: false }, 0.0, 0.0, &cb.alignment, rtl, lang.as_deref());
                         if !ids.is_empty() {
-                            nodes.push(Node::Group(with_lang(Tag::P, lang), leaves(ids)));
+                            nodes.push(Node::Group(with_lang(Tag::P, lang), self.leaves(ids)));
                         }
                     }
                     self.left = saved_left;
@@ -878,6 +942,8 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
         doc_page: 0,
         page_doc: Vec::new(),
         artifact: None,
+        formulas: HashMap::new(),
+        next_formula: 0,
     };
     if layout.content_width() < 72.0 || layout.page_h - layout.top - layout.bottom < 72.0 {
         layout.left = 72.0;
@@ -925,7 +991,7 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
             runs.extend(note.runs.iter().cloned());
             let (ids, _) = layout.text(&runs, TextStyle { size: 10.0, bold: false, italic: false, mono: false }, 0.0, 0.0, "left", false, None);
             if !ids.is_empty() {
-                nodes.push(Node::Group(Tag::Note.into(), vec![Node::Group(Tag::P.into(), leaves(ids))]));
+                nodes.push(Node::Group(Tag::Note.into(), vec![Node::Group(Tag::P.into(), layout.leaves(ids))]));
             }
             layout.y += 4.0;
         }
@@ -953,7 +1019,7 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
         }
     }
     for p in (0..total).filter(|_| !doc.has_headers_footers()) {
-        let atoms = layout.atoms(&[Run { text: format!("{}", p + 1), ..Default::default() }], &TextStyle { size: 9.0, bold: false, italic: false, mono: false });
+        let atoms = layout.atoms(&[Run { text: format!("{}", p + 1), ..Default::default() }], &TextStyle { size: 9.0, bold: false, italic: false, mono: false }, &[]);
         let width: f32 = atoms.iter().map(|a| a.width).sum();
         let y = page_h - layout.bottom / 2.0;
         let mut x = (page_w - width) / 2.0;
@@ -1188,6 +1254,35 @@ mod tests {
         // The text is really there.
         let text = doc.extract_text(&[1]).unwrap();
         assert!(text.contains("Fruit report") && text.contains("Bonjour") && text.contains("Apples"), "{text}");
+    }
+
+    #[test]
+    fn equations_are_tagged_as_formulas_with_alt_text() {
+        let Some(fonts) = fonts() else { return };
+        let mathml = crate::math::latex_to_mathml(r"\frac{a}{b}", false).unwrap();
+        let mut doc = sample();
+        doc.pages[0].blocks.push(Block {
+            block_kind: BlockType::Paragraph,
+            runs: vec![
+                Run { text: "Half of it: ".into(), ..Default::default() },
+                Run { text: "a/b".into(), math: Some(mathml), ..Default::default() },
+                Run { text: " and more.".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        });
+        let (bytes, _) = export_tagged_pdf_with(&doc, &fonts).expect("export");
+        let pdf = lopdf::Document::load_mem(&bytes).expect("reads back");
+        let formulas: Vec<String> = pdf
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .filter(|d| d.get(b"S").and_then(|s| s.as_name()).ok() == Some(&b"Formula"[..]))
+            .map(|d| d.get(b"Alt").and_then(|a| a.as_str()).map(|a| String::from_utf8_lossy(a).into_owned()).unwrap_or_default())
+            .collect();
+        // No speech provider in core tests: the alt text is the equation's text.
+        assert_eq!(formulas, vec!["a/b".to_string()]);
+        let text = pdf.extract_text(&[1]).unwrap();
+        assert!(text.contains("Half of it") && text.contains("a/b") && text.contains("and more"), "{text}");
     }
 
     #[test]

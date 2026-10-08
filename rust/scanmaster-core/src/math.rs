@@ -13,6 +13,21 @@ use crate::xmltree::XmlNode;
 
 pub const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 
+/// How an equation is spoken, provided by the app (MathCAT lives there) -
+/// used where the core needs words for an equation, such as a tagged PDF's
+/// alternative text.
+static SPEECH: std::sync::OnceLock<fn(&str) -> Option<String>> = std::sync::OnceLock::new();
+
+/// Registers how equations are spoken (once, at start-up).
+pub fn set_speech_provider(speak: fn(&str) -> Option<String>) {
+    let _ = SPEECH.set(speak);
+}
+
+/// `mathml` in words, when a speech provider is registered.
+pub fn spoken(mathml: &str) -> Option<String> {
+    SPEECH.get().and_then(|speak| speak(mathml)).filter(|t| !t.trim().is_empty())
+}
+
 // ---------------------------------------------------------------------------
 // Office Math -> MathML
 // ---------------------------------------------------------------------------
