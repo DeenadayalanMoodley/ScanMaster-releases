@@ -145,6 +145,10 @@ Write-Host ""
 Write-Host "--- [3/4] Copying help pages ---" -ForegroundColor Yellow
 $HelpSrc = Join-Path $RepoRoot "help"
 $HelpDst = Join-Path $DistPath "help"
+# The help's contents, section links, header and footer are generated: build
+# them first so the copy is never out of date (scripts\build-help.py).
+& python (Join-Path $RepoRoot "scripts\build-help.py")
+if ($LASTEXITCODE -ne 0) { throw "Building the help failed (scripts\build-help.py)." }
 if (Test-Path $HelpSrc) {
     if (Test-Path $HelpDst) { Remove-Item $HelpDst -Recurse -Force }
     Copy-Item $HelpSrc $HelpDst -Recurse

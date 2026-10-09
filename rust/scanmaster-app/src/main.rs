@@ -3071,7 +3071,6 @@ fn run_app(
                 || dialogs::speech_settings::route_speech_settings_is_dialog_message(&msg)
                 || dialogs::dictionary::route_dictionary_is_dialog_message(&msg)
                 || dialogs::thesaurus::route_thesaurus_is_dialog_message(&msg)
-                || dialogs::help::route_help_is_dialog_message(&msg)
                 || dialogs::release_notes::route_release_notes_is_dialog_message(&msg)
                 || dialogs::clips::route_clips_is_dialog_message(&msg)
                 || dialogs::keyboard_manager::route_keyboard_manager_is_dialog_message(&msg)
@@ -8333,8 +8332,8 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TOOLS_DICTIONARY => dialogs::dictionary::show_dictionary_dialog(hwnd),
         ID_TOOLS_THESAURUS => dialogs::thesaurus::show_thesaurus_dialog(hwnd),
         ID_HELP_USER_MANUAL => dialogs::help::show_help_dialog(hwnd),
-        ID_HELP_QUICK_START => dialogs::help::show_help_dialog(hwnd),
-        ID_HELP_KEYBOARD_SHORTCUTS => dialogs::help::show_help_dialog(hwnd),
+        ID_HELP_QUICK_START => dialogs::help::show_help_topic(hwnd, Some("getting_started")),
+        ID_HELP_KEYBOARD_SHORTCUTS => dialogs::help::show_help_topic(hwnd, Some("keyboard_shortcuts")),
         ID_HELP_RELEASE_NOTES => dialogs::release_notes::show_release_notes_dialog(hwnd),
         ID_TOOLS_CLIPS_INSERT => dialogs::clips::show_clips_dialog(hwnd),
         ID_TOOLS_CLIPS_MANAGE => dialogs::clips::show_clips_dialog(hwnd),

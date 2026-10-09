@@ -394,6 +394,7 @@ pub(crate) fn esc_attr(s: &str) -> String {
 // of reusing `xmltree.rs`).
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 enum HtmlNode {
     Text(String),
     Element { name: String, attrs: Vec<(String, String)>, children: Vec<HtmlNode> },
@@ -812,13 +813,44 @@ fn style_of(el: &HtmlNode, default: &str) -> String {
 }
 
 fn parse_children(parent: &HtmlNode, blocks: &mut Vec<Block>) {
-    if let HtmlNode::Element { children, .. } = parent {
-        for node in children {
-            if matches!(node, HtmlNode::Element { .. }) {
-                parse_element(node, blocks);
+    let HtmlNode::Element { children, .. } = parent else { return };
+    // Text straight inside a container (`<div>Some <b>text</b></div>`, a
+    // `<dd>`, a `<footer>`) is a paragraph of its own; it used to be dropped,
+    // with only the container's block elements kept.
+    let mut loose: Vec<HtmlNode> = Vec::new();
+    let flush = |loose: &mut Vec<HtmlNode>, blocks: &mut Vec<Block>| {
+        if loose.iter().any(|n| !element_value(n).trim().is_empty()) {
+            let p = HtmlNode::Element { name: "p".to_string(), attrs: Vec::new(), children: std::mem::take(loose) };
+            parse_element(&p, blocks);
+        }
+        loose.clear();
+    };
+    for node in children {
+        let is_block = match node {
+            HtmlNode::Text(_) => false,
+            HtmlNode::Element { name, .. } => {
+                let tag = name.to_lowercase();
+                // An equation inside text stays in its line.
+                !(is_inline_tag(&tag) || (tag == "math" && loose.iter().any(|n| !element_value(n).trim().is_empty())))
             }
+        };
+        if is_block {
+            flush(&mut loose, blocks);
+            parse_element(node, blocks);
+        } else {
+            loose.push(node.clone());
         }
     }
+    flush(&mut loose, blocks);
+}
+
+/// Elements that are part of a line of text rather than blocks of their own.
+fn is_inline_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "a" | "abbr" | "b" | "bdi" | "bdo" | "br" | "cite" | "code" | "data" | "dfn" | "em" | "i" | "kbd" | "mark" | "q" | "s" | "samp"
+            | "small" | "span" | "strike" | "strong" | "sub" | "sup" | "time" | "u" | "var" | "del" | "ins" | "font" | "tt" | "wbr"
+    )
 }
 
 fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
@@ -1016,6 +1048,26 @@ fn decode_named_entity(name: &str) -> Option<char> {
         "middot" => '\u{00B7}',
         "laquo" => '\u{00AB}',
         "raquo" => '\u{00BB}',
+        // Menu paths ("File › Save"), arrows, spaces and maths signs (the
+        // help uses › throughout; it was left out and the sign vanished).
+        "lsaquo" => '\u{2039}',
+        "rsaquo" => '\u{203A}',
+        "larr" => '\u{2190}',
+        "uarr" => '\u{2191}',
+        "rarr" => '\u{2192}',
+        "darr" => '\u{2193}',
+        "harr" => '\u{2194}',
+        "rArr" => '\u{21D2}',
+        "ensp" => '\u{2002}',
+        "emsp" => '\u{2003}',
+        "thinsp" => '\u{2009}',
+        "minus" => '\u{2212}',
+        "le" => '\u{2264}',
+        "ge" => '\u{2265}',
+        "ne" => '\u{2260}',
+        "asymp" => '\u{2248}',
+        "infin" => '\u{221E}',
+        "check" => '\u{2713}',
         "iexcl" => '\u{00A1}',
         "iquest" => '\u{00BF}',
         "bull" => '\u{2022}',
@@ -1443,6 +1495,14 @@ mod tests {
         let back = import_html(&html, "Doc");
         let kinds: Vec<(BlockType, bool)> = back.pages.iter().flat_map(|p| &p.blocks).map(|b| (b.block_kind.clone(), b.is_ordered)).collect();
         assert_eq!(kinds, vec![(BlockType::List, true), (BlockType::List, true), (BlockType::List, false)]);
+    }
+
+    #[test]
+    fn text_straight_inside_containers_is_kept() {
+        let doc = import_html("<div class=\"tip\">A <b>tip</b> here.<ul><li>Item</li></ul>And after.</div><footer>&copy; 2026 Me.</footer>", "t");
+        let texts: Vec<String> = doc.pages[0].blocks.iter().map(|b| b.runs.iter().map(|r| r.text.as_str()).collect()).collect();
+        assert_eq!(texts, vec!["A tip here.", "Item", "And after.", "\u{a9} 2026 Me."]);
+        assert!(doc.pages[0].blocks[0].runs.iter().any(|r| r.bold && r.text == "tip"));
     }
 
     #[test]
