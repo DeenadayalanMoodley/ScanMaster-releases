@@ -2,28 +2,60 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Reading Aloud and Moving Around — Scan Master Help</title>
-<style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; max-width: 820px; }
-h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; margin-top: 1.4em; }
-a { color: #2c5aa0; }
-ol, ul { margin-top: 0.3em; }
-li { margin: 0.35em 0; }
-kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
-table { border-collapse: collapse; width: 100%; margin: 8px 0; }
-td, th { border: 1px solid #ccc; padding: 6px 10px; text-align: left; }
-th { background: #f0f0f0; }
-.tip { background: #eef5ff; border-left: 4px solid #2c5aa0; padding: 8px 12px; margin: 12px 0; }
-footer { margin-top: 2em; padding-top: 0.5em; border-top: 1px solid #ccc; color: #666; font-size: 0.85em; text-align: center; }
-</style>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
 </head>
 <body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="page_management.html" rel="prev">Previous: Working with Pages</a></li>
+<li><a href="comments_and_review.html" rel="next">Next: Comments and Review</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
 <h1>Reading Aloud and Moving Around</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#read-the-document-aloud">Read the document aloud</a><ul>
+<li><a href="#read-piece-by-piece">Read piece by piece</a></li>
+<li><a href="#rate-volume-and-pitch">Rate, volume and pitch</a></li>
+</ul></li>
+<li><a href="#choose-a-voice-speed-and-volume">Choose a voice, speed, and volume</a></li>
+<li><a href="#download-extra-voices-and-speech-engines">Download extra voices and speech engines</a></li>
+<li><a href="#make-a-speech-profile-for-each-style">Make a speech profile for each style</a><ul>
+<li><a href="#voice-effects">Voice effects</a></li>
+</ul></li>
+<li><a href="#a-voice-for-picture-descriptions">A voice for picture descriptions</a></li>
+<li><a href="#save-your-book-as-audio">Save your book as audio</a><ul>
+<li><a href="#talking-books">Talking books: DAISY and EPUB 3</a></li>
+</ul></li>
+<li><a href="#fix-how-a-word-is-pronounced">Fix how a word is pronounced</a></li>
+<li><a href="#move-around-the-window-f6">Move around the window (F6)</a></li>
+<li><a href="#browse-mode-jump-between-elements-with-one-letter">Browse mode — jump between elements with one letter</a></li>
+<li><a href="#sapi-tags-control-how-a-passage-is-spoken">SAPI tags — control how a passage is spoken</a></li>
+<li><a href="#works-with-your-screen-reader">Works with your screen reader</a></li>
+<li><a href="#reading-preferences">Reading preferences</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
 <p>Scan Master can read your document out loud, and it lets you move quickly between the parts of the
 window using just the keyboard.</p>
 
-<h2>Read the document aloud</h2>
+<h2 id="read-the-document-aloud">Read the document aloud</h2>
 <ol>
   <li>Put the cursor where you want reading to begin.</li>
   <li>Press <kbd>Ctrl+F2</kbd> to read the whole document, or <kbd>F2</kbd> to read from the cursor to the end.</li>
@@ -39,7 +71,7 @@ window using just the keyboard.</p>
   <tr><td>Pause / Resume</td><td><kbd>F3</kbd></td></tr>
   <tr><td>Open speech settings</td><td><em>none by default</em> — Speech menu (assign one in the Keyboard Manager)</td></tr>
 </table>
-<h3>Read piece by piece</h3>
+<h3 id="read-piece-by-piece">Read piece by piece</h3>
 <p><strong>Speech &rsaquo; Navigate</strong> moves the cursor and reads, one piece at a time. For each of
 Character, Word, Line, Sentence, Paragraph and Page there are <em>Previous</em>, <em>Current</em> and
 <em>Next</em>:</p>
@@ -55,7 +87,7 @@ Character, Word, Line, Sentence, Paragraph and Page there are <em>Previous</em>,
 <p><kbd>Ctrl+F6</kbd> reads the current word and <kbd>Ctrl+F7</kbd> the current line; the other
 <em>Current</em> commands are in the menu.</p>
 
-<h3>Rate, volume and pitch</h3>
+<h3 id="rate-volume-and-pitch">Rate, volume and pitch</h3>
 <p>The <strong>Speech &rsaquo; Rate</strong>, <strong>Volume</strong> and <strong>Pitch</strong> submenus each
 have Increase, Decrease, Reset and Set Absolute… (type an exact value):</p>
 <table>
@@ -66,7 +98,7 @@ have Increase, Decrease, Reset and Set Absolute… (type an exact value):</p>
 </table>
 <p>The status bar shows the current values.</p>
 
-<h2>Choose a voice, speed, and volume</h2>
+<h2 id="choose-a-voice-speed-and-volume">Choose a voice, speed, and volume</h2>
 <ol>
   <li>Open <strong>Speech &rsaquo; Speech Settings</strong>.</li>
   <li>In the voice tree, open an engine and language, then choose a voice. Scan Master supports the built-in
@@ -82,7 +114,7 @@ have Increase, Decrease, Reset and Set Absolute… (type an exact value):</p>
   <li>Click <strong>OK</strong> to apply.</li>
 </ol>
 
-<h2>Download extra voices and speech engines</h2>
+<h2 id="download-extra-voices-and-speech-engines">Download extra voices and speech engines</h2>
 <p>Supertonic, Kokoro, and Piper are downloaded on demand instead of being built into the installer, so
 Scan Master stays a smaller download until you actually want a neural voice.</p>
 <ol>
@@ -101,7 +133,7 @@ Scan Master stays a smaller download until you actually want a neural voice.</p>
 different: installing the Piper engine gives you one starter voice, and every other Piper voice is a
 separate, optional download in the same Plugin Manager list.</div>
 
-<h2>Make a speech profile for each style</h2>
+<h2 id="make-a-speech-profile-for-each-style">Make a speech profile for each style</h2>
 <p>You can have Scan Master speak headings differently from body text — for example a slower, lower voice
 for Heading 1.</p>
 <ol>
@@ -124,7 +156,7 @@ you save the book as audio with that profile, whichever engine you choose.</p>
 <div class="tip">You can also save named overall profiles (for example &ldquo;Fast English&rdquo;) and switch
 between them. The active profile is remembered the next time you start.</div>
 
-<h3>Voice effects</h3>
+<h3 id="voice-effects">Voice effects</h3>
 <p><strong>Voice Effects…</strong> (for the profile) and <strong>Element Effects…</strong> (for the
 selected document element) open a list of the eight effects. For each one choose <em>Off</em> or a preset,
 then OK, and save the profile or element style. The presets themselves are made and edited in
@@ -140,7 +172,7 @@ before presets, or whose preset was deleted) show as <em>Custom</em> and are kep
       <em>Default</em>.</li>
 </ul>
 
-<h2>A voice for picture descriptions</h2>
+<h2 id="a-voice-for-picture-descriptions">A voice for picture descriptions</h2>
 <p>Picture descriptions can be read in a voice of their own, so you always know when you are hearing a
 description rather than the book's text:</p>
 <ol>
@@ -156,11 +188,11 @@ they are added; to mark other text as a description (one added before this versi
 choose <strong>Format &rsaquo; Character Style &rsaquo; Image Description</strong>
 (<kbd>Ctrl+Alt+Shift+5</kbd>). It works when reading aloud, in Save as Audio and in talking books.</p>
 
-<h2>Save your book as audio</h2>
+<h2 id="save-your-book-as-audio">Save your book as audio</h2>
 <p>You can turn the open document into an audio file (an audiobook) and listen to it later on any
 player or phone.</p>
 <ol>
-  <li>Open <strong>Speech &rsaquo; Save as Audio…</strong>.</li>
+  <li>Open <strong>Speech &rsaquo; Save as Audio</strong>.</li>
   <li><strong>Speech profile</strong> — use one of your speech profiles: choosing it (or opening the
       dialog with it active) sets the engine, voice, rate and volume below, applies its effects, and ticks
       <strong>Use the profile's style settings</strong> if it has any. Or choose <em>(Custom)</em> and set
@@ -261,14 +293,14 @@ ticked); an EPUB is named after the book.</div>
 is missing, only WAV will work; ask whoever installed Scan Master to add it (it ships in
 <code>tools\ffmpeg\</code>).</p>
 
-<h2>Fix how a word is pronounced</h2>
+<h2 id="fix-how-a-word-is-pronounced">Fix how a word is pronounced</h2>
 <ol>
   <li>In Speech Settings, open the <strong>Pronunciation</strong> tab.</li>
   <li>Add the word and how it should sound (for example pronounce a name phonetically).</li>
   <li>Choose how widely the rule applies: everywhere, or only for one engine, language, or voice.</li>
 </ol>
 
-<h2>Move around the window (F6)</h2>
+<h2 id="move-around-the-window-f6">Move around the window (F6)</h2>
 <ul>
   <li><kbd>F6</kbd> — move forward through the main areas; <kbd>Shift+F6</kbd> — move backward.</li>
   <li>The order is Standard toolbar → Formatting toolbar → Navigation panel → Editor → Page viewer →
@@ -279,7 +311,7 @@ is missing, only WAV will work; ask whoever installed Scan Master to add it (it 
       Last page, Go to page…, Two pages) and <kbd>Space</kbd> presses one.</li>
 </ul>
 
-<h2>Browse mode — jump between elements with one letter</h2>
+<h2 id="browse-mode-jump-between-elements-with-one-letter">Browse mode — jump between elements with one letter</h2>
 <p>Turn on <strong>View &rsaquo; Browse Mode</strong> (<kbd>Ctrl+Shift+`</kbd>) for
 screen-reader-style navigation: the document becomes read-only and single letters jump you
 straight to the next element of that kind, so you never have to arrow through a whole page to
@@ -297,7 +329,7 @@ find the next table or image.</p>
 <kbd>Ctrl</kbd> or <kbd>Alt</kbd> — including <kbd>Ctrl+C</kbd> to copy — still works normally
 while browse mode is on. Press <kbd>Ctrl+Shift+`</kbd> again to turn it off and resume editing.</p>
 
-<h2>SAPI tags — control how a passage is spoken</h2>
+<h2 id="sapi-tags-control-how-a-passage-is-spoken">SAPI tags — control how a passage is spoken</h2>
 <p>For fine control over one passage, <strong>Speech &rsaquo; SAPI Tags</strong> puts SAPI 5 speech tags
 around the selected text (or at the cursor): <em>Voice…</em>, <em>Rate…</em>, <em>Volume…</em>,
 <em>Pitch…</em>, <em>Silence…</em> (a pause), <em>Emphasis</em>, <em>Spell Out</em> (letter by letter),
@@ -311,13 +343,10 @@ or export, so keep them for documents meant for listening. <strong>Find Next Quo
 (<kbd>Alt+Q</kbd>) and <strong>Find Previous Quoted Text</strong> (<kbd>Alt+Shift+Q</kbd>) jump to the
 next or previous paragraph in the Quote style, and read it.</p>
 
-<h2>Works with your screen reader</h2>
+<h2 id="works-with-your-screen-reader">Works with your screen reader</h2>
 <p>Scan Master works with Narrator, NVDA, and JAWS. The editor reports headings, lets the screen reader
 move character by character, and follows the cursor, so you always know where you are.</p>
-
-<p><strong>Next:</strong> <a href="preferences.html">Settings</a>.</p>
-
-<h2>Reading preferences</h2>
+<h2 id="reading-preferences">Reading preferences</h2>
 <p>In <strong>Tools &rsaquo; Preferences &rsaquo; Speech</strong>:</p>
 <ul>
   <li><strong>Highlight word / sentence / paragraph</strong> — while reading aloud, the word, sentence
@@ -335,7 +364,19 @@ move character by character, and follows the cursor, so you always know where yo
   <li><strong>View &rsaquo; Read Status Bar</strong> speaks the status line (page, position, speech
       state) with Scan Master's voice.</li>
 </ul>
-
-<footer>&copy; 2026 Deenadayalan Moodley. All rights reserved.</footer>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="page_management.html" rel="prev"><span class="label">Previous</span> Working with Pages</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="comments_and_review.html" rel="next"><span class="label">Next</span> Comments and Review</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
 </body>
 </html>

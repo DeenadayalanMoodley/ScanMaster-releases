@@ -2,25 +2,44 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Comments and Review — Scan Master Help</title>
-<style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; max-width: 820px; }
-h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; margin-top: 1.4em; }
-a { color: #2c5aa0; }
-ol, ul { margin-top: 0.3em; }
-li { margin: 0.35em 0; }
-kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
-.tip { background: #eef5ff; border-left: 4px solid #2c5aa0; padding: 8px 12px; margin: 12px 0; }
-footer { margin-top: 2em; padding-top: 0.5em; border-top: 1px solid #ccc; color: #666; font-size: 0.85em; text-align: center; }
-</style>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
 </head>
 <body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="speech_navigation.html" rel="prev">Previous: Reading Aloud and Moving Around</a></li>
+<li><a href="ai_features.html" rel="next">Next: AI Features</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
 <h1>Comments and Review</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#add-a-comment">Add a comment</a></li>
+<li><a href="#move-between-comments">Move between comments</a></li>
+<li><a href="#check-your-heading-structure">Check your heading structure</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
 <p>The <strong>Review</strong> menu lets you leave notes on your document without changing the
 text itself, and check that your heading structure makes sense before you publish or export.</p>
 
-<h2>Add a comment</h2>
+<h2 id="add-a-comment">Add a comment</h2>
 <ol>
   <li>Select the text the comment is about (or just place the cursor where it applies).</li>
   <li>Choose <strong>Review &rsaquo; Insert Comment…</strong> (<kbd>Ctrl+Alt+M</kbd>).</li>
@@ -28,7 +47,7 @@ text itself, and check that your heading structure makes sense before you publis
       announces &ldquo;Comment: your note&rdquo; when the cursor passes over it.</li>
 </ol>
 
-<h2>Move between comments</h2>
+<h2 id="move-between-comments">Move between comments</h2>
 <ul>
   <li><strong>Review &rsaquo; Next Comment</strong> / <strong>Previous Comment</strong> — jump the
       cursor to each comment in turn.</li>
@@ -36,20 +55,30 @@ text itself, and check that your heading structure makes sense before you publis
       document; choose one to jump straight to it, edit its text, or delete it.</li>
 </ul>
 
-<h2>Check your heading structure</h2>
+<h2 id="check-your-heading-structure">Check your heading structure</h2>
 <p>Good heading structure (a single Heading 1, no skipped levels, headings that actually
 describe the section under them) is one of the biggest accessibility wins you can make, since
 screen reader users jump around long documents by heading.</p>
 <ol>
-  <li>Choose <strong>Review &rsaquo; Check Heading Structure…</strong>.</li>
+  <li>Choose <strong>Review &rsaquo; Check Heading Structure</strong>.</li>
   <li>Scan Master lists any problems it finds — for example a Heading 3 that follows a Heading 1
       with no Heading 2 in between, or a document with no headings at all.</li>
   <li>Select an item in the list and press <strong>Go to Heading</strong> to jump straight to it
       and fix it.</li>
 </ol>
-
-<p><strong>Next:</strong> <a href="ai_features.html">AI Features</a>.</p>
-
-<footer>&copy; 2026 Deenadayalan Moodley. All rights reserved.</footer>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="speech_navigation.html" rel="prev"><span class="label">Previous</span> Reading Aloud and Moving Around</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="ai_features.html" rel="next"><span class="label">Next</span> AI Features</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
 </body>
 </html>

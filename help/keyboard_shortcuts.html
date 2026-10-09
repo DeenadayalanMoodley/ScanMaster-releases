@@ -2,22 +2,50 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Keyboard Shortcuts Reference — Scan Master Help</title>
-<style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
-h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
-kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
-table { border-collapse: collapse; width: 100%; margin-bottom: 16px; }
-td, th { border: 1px solid #ccc; padding: 6px 10px; text-align: left; }
-th { background: #f0f0f0; font-weight: bold; }
-tr:nth-child(even) { background: #fafafa; }
-.tip { background: #eef5ff; border-left: 4px solid #2c5aa0; padding: 8px 12px; margin: 12px 0; }
-em.none { color: #777; font-style: italic; }
-</style>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
 </head>
 <body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="keyboard_manager.html" rel="prev">Previous: Keyboard Manager and Profiles</a></li>
+<li><a href="system_requirements.html" rel="next">Next: System Requirements</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
 <h1>Keyboard Shortcuts Reference</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#file">File</a></li>
+<li><a href="#edit">Edit</a></li>
+<li><a href="#view">View</a></li>
+<li><a href="#insert">Insert</a></li>
+<li><a href="#format">Format</a></li>
+<li><a href="#pages">Pages</a></li>
+<li><a href="#heading-navigation">Heading navigation</a></li>
+<li><a href="#browse-mode">Browse mode</a></li>
+<li><a href="#speech">Speech</a></li>
+<li><a href="#scan">Scan</a></li>
+<li><a href="#tools">Tools</a></li>
+<li><a href="#review">Review</a></li>
+<li><a href="#help">Help</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
 <p>Every command in Scan Master is a named <em>feature</em> (shown here in
 <code>category.name</code> form) with a default key chord. Any of them can be
 reassigned in <strong>Tools &rsaquo; Keyboard Manager…</strong>
@@ -30,7 +58,7 @@ reachable only from the menus unless you assign a shortcut. That's normal:
 the Keyboard Manager exists precisely so you can promote the commands you use
 most to a key of your choosing.</div>
 
-<h2>File</h2>
+<h2 id="file">File</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>New document (new tab)</td><td><kbd>Ctrl+N</kbd></td></tr>
@@ -49,7 +77,7 @@ most to a key of your choosing.</div>
   <tr><td>Exit</td><td><kbd>Alt+F4</kbd></td></tr>
 </table>
 
-<h2>Edit</h2>
+<h2 id="edit">Edit</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>Undo</td><td><kbd>Ctrl+Z</kbd></td></tr>
@@ -71,7 +99,7 @@ most to a key of your choosing.</div>
   <tr><td>Go to Line…</td><td><em class="none">none</em></td></tr>
 </table>
 
-<h2>View</h2>
+<h2 id="view">View</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>Read status bar aloud</td><td><em class="none">none — View menu</em></td></tr>
@@ -87,7 +115,7 @@ most to a key of your choosing.</div>
   <tr><td>Toggle Standard/Formatting toolbar, Status bar, Page sidebar, Navigation panel, view modes, Accessibility templates</td><td><em class="none">none — View menu</em></td></tr>
 </table>
 
-<h2>Insert</h2>
+<h2 id="insert">Insert</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>Hyperlink…</td><td><kbd>Ctrl+K</kbd></td></tr>
@@ -101,7 +129,7 @@ most to a key of your choosing.</div>
   <tr><td>Insert / Next / Previous / Manage Bookmarks</td><td><em class="none">none — Insert &rsaquo; Bookmark submenu</em></td></tr>
 </table>
 
-<h2>Format</h2>
+<h2 id="format">Format</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>Bold</td><td><kbd>Ctrl+B</kbd></td></tr>
@@ -126,7 +154,7 @@ most to a key of your choosing.</div>
   <tr><td>Remove character style</td><td><kbd>Ctrl+Alt+Shift+0</kbd></td></tr>
 </table>
 
-<h2>Pages</h2>
+<h2 id="pages">Pages</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>Next page</td><td><kbd>Ctrl+Page Down</kbd></td></tr>
@@ -139,7 +167,7 @@ most to a key of your choosing.</div>
   <tr><td>Insert page after/before, Copy page, Delete page, Reorder pages…</td><td><em class="none">none — Pages menu</em></td></tr>
 </table>
 
-<h2>Heading navigation</h2>
+<h2 id="heading-navigation">Heading navigation</h2>
 <p>Also exposed as <strong>Pages &rsaquo; Navigate by Heading</strong>.</p>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
@@ -147,7 +175,7 @@ most to a key of your choosing.</div>
   <tr><td>Previous heading at level 1–6</td><td><kbd>Alt+Shift+1</kbd> … <kbd>Alt+Shift+6</kbd></td></tr>
 </table>
 
-<h2>Browse mode</h2>
+<h2 id="browse-mode">Browse mode</h2>
 <p>Toggle with <kbd>Ctrl+Shift+`</kbd> or <strong>View &rsaquo; Browse Mode</strong>.
 While on, the active editor is read-only and bare letter keys navigate elements;
 a live announcement confirms entry, exit, and each jump. Add <kbd>Shift</kbd>
@@ -163,7 +191,7 @@ editing shortcuts) still passes through untouched.</p>
   <tr><td><kbd>G</kbd></td><td>Next graphic (image)</td></tr>
 </table>
 
-<h2>Speech</h2>
+<h2 id="speech">Speech</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>Read all</td><td><kbd>Ctrl+F2</kbd></td></tr>
@@ -186,7 +214,7 @@ editing shortcuts) still passes through untouched.</p>
   <tr><td>Save book as audio…, Batch Convert to Audio…</td><td><em class="none">none — Speech menu</em></td></tr>
 </table>
 
-<h2>Scan</h2>
+<h2 id="scan">Scan</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>Scan Document…</td><td><kbd>Ctrl+Shift+Q</kbd></td></tr>
@@ -195,7 +223,7 @@ editing shortcuts) still passes through untouched.</p>
   <tr><td>OCR All Pages, Scan Only, Scan and Recognize, Recognize Pages, Scan Before/After/at Beginning/at End, Manage OCR Languages…</td><td><em class="none">none — Scan menu</em></td></tr>
 </table>
 
-<h2>Tools</h2>
+<h2 id="tools">Tools</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>Spelling…</td><td><kbd>F7</kbd></td></tr>
@@ -206,14 +234,14 @@ editing shortcuts) still passes through untouched.</p>
   <tr><td>Grammar…, Word Count…, Autocorrect…, Manage Clips…, AI Assistant…, Plugin Manager…, Preferences…</td><td><em class="none">none — Tools menu</em></td></tr>
 </table>
 
-<h2>Review</h2>
+<h2 id="review">Review</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>Insert Comment…</td><td><kbd>Ctrl+Alt+M</kbd></td></tr>
   <tr><td>Next Comment, Previous Comment, Manage Comments…, Check Heading Structure…</td><td><em class="none">none — Review menu</em></td></tr>
 </table>
 
-<h2>Help</h2>
+<h2 id="help">Help</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>User Manual</td><td><kbd>F1</kbd></td></tr>
@@ -223,5 +251,19 @@ editing shortcuts) still passes through untouched.</p>
 <footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">
   &copy; 2026 Deenadayalan Moodley. All rights reserved.
 </footer>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="keyboard_manager.html" rel="prev"><span class="label">Previous</span> Keyboard Manager and Profiles</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="system_requirements.html" rel="next"><span class="label">Next</span> System Requirements</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
 </body>
 </html>

@@ -2,30 +2,53 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Scan Master Help</title>
-<style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; max-width: 820px; }
-h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; margin-top: 1.4em; }
-a { color: #2c5aa0; }
-ul, ol { margin-top: 0.3em; }
-li { margin: 0.25em 0; }
-kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
-.tip { background: #eef5ff; border-left: 4px solid #2c5aa0; padding: 8px 12px; margin: 12px 0; }
-footer { margin-top: 2em; padding-top: 0.5em; border-top: 1px solid #ccc; color: #666; font-size: 0.85em; text-align: center; }
-</style>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
 </head>
 <body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="getting_started.html" rel="next">Next: Getting Started</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
 <h1>Welcome to Scan Master</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#step-by-step-guides">Step-by-step guides</a></li>
+<li><a href="#the-five-things-to-remember">The five things to remember</a></li>
+<li><a href="#security-notes-in-this-release">Security notes in this release</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
 <p>Scan Master is an accessible word processor and document scanner for Windows. You can type and
 format documents, scan paper pages, turn pictures of text into editable text (this is called OCR),
 have your document read aloud or saved as an audiobook, and even call on AI to help proofread scans,
 describe images, and answer questions about what you're reading. Everything works with the keyboard
 and with screen readers such as Narrator, NVDA, and JAWS.</p>
 
-<p>This help is written as simple, step-by-step guides. Pick a topic below.</p>
+<p>This help is written as simple, step-by-step guides. Pick a topic below, or open the <a href="contents.html">Contents</a> to go straight to any section of any topic.</p>
 
-<h2>Step-by-step guides</h2>
+<p>To make the help easier to read, use <a href="#display-settings">Display settings</a> at the top of every
+page: larger text, high-contrast or softer colours, a clearer or dyslexia-friendly font, wider spacing, and
+underlined links, with ready-made settings for low vision, dyslexia and light sensitivity. Your choices are
+kept for every page.</p>
+
+<h2 id="step-by-step-guides">Step-by-step guides</h2>
 <ol>
   <li><a href="getting_started.html">Getting Started</a> — open the app, learn the screen, create and save your first document, and save accessible (tagged) PDFs.</li>
   <li><a href="formatting.html">Writing and Formatting</a> — type, apply headings and styles, make lists and tables, add headers and footers (for all, even, odd or single pages), insert files, symbols, equations and bookmarks, mark and detect languages, add links, check spelling and grammar, and use AutoCorrect.</li>
@@ -40,16 +63,18 @@ and with screen readers such as Narrator, NVDA, and JAWS.</p>
   <li><a href="system_requirements.html">System Requirements</a> — the Windows version, disk space, and memory Scan Master needs.</li>
 </ol>
 
-<h2>The five things to remember</h2>
+<h2 id="the-five-things-to-remember">The five things to remember</h2>
 <ul>
-  <li>Press <kbd>F1</kbd> at any time to open this help.</li>
+  <li>Press <kbd>F1</kbd> at any time to open this help. It opens in your web browser, so you can move by
+      heading (<kbd>H</kbd> with NVDA or JAWS), follow links, read the tables, and search with the browser's own
+      find (<kbd>Ctrl+F</kbd>).</li>
   <li>Press <kbd>F6</kbd> to move between the main areas (toolbars, editor, page viewer, status bar).</li>
   <li>Press <kbd>Ctrl+F2</kbd> to have Scan Master read the whole document aloud.</li>
   <li>Press <kbd>F4</kbd> or <kbd>Escape</kbd> to stop reading.</li>
   <li>Press <kbd>Ctrl+S</kbd> often to save your work.</li>
 </ul>
 
-<h2>Security notes in this release</h2>
+<h2 id="security-notes-in-this-release">Security notes in this release</h2>
 <ul>
   <li>Preferences and API key settings are encrypted at rest in the settings database; a portable copy
       keeps them readable on any computer it is taken to.</li>
@@ -58,7 +83,18 @@ and with screen readers such as Narrator, NVDA, and JAWS.</p>
 
 <div class="tip"><strong>New here?</strong> Start with <a href="getting_started.html">Getting Started</a>.
 It walks you through everything you need for your first document.</div>
-
-<footer>&copy; 2026 Deenadayalan Moodley. All rights reserved.</footer>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="getting_started.html" rel="next"><span class="label">Next</span> Getting Started</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
 </body>
 </html>

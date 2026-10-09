@@ -2,18 +2,43 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Keyboard Manager — Scan Master Help</title>
-<style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
-h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
-kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
-</style>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
 </head>
 <body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="preferences.html" rel="prev">Previous: Preferences Reference</a></li>
+<li><a href="keyboard_shortcuts.html" rel="next">Next: Keyboard Shortcuts Reference</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
 <h1>Keyboard Manager and Profiles</h1>
-
-<h2>Overview</h2>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#overview">Overview</a></li>
+<li><a href="#reassigning-a-shortcut">Reassigning a Shortcut</a></li>
+<li><a href="#feature-categories">Feature Categories</a></li>
+<li><a href="#managing-profiles">Managing Profiles</a></li>
+<li><a href="#tips">Tips</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
+<h2 id="overview">Overview</h2>
 <p>Every feature in Scan Master is registered by a dot-notation name (e.g.
 <code>format.bold</code>, <code>speech.read_all</code>) and has a default key chord.
 The Keyboard Manager lets you reassign any shortcut and save named profiles
@@ -21,7 +46,7 @@ The Keyboard Manager lets you reassign any shortcut and save named profiles
 <p>Open the Keyboard Manager with <strong>Tools &rsaquo; Keyboard Manager…</strong>
 (<kbd>Ctrl+Alt+K</kbd>).</p>
 
-<h2>Reassigning a Shortcut</h2>
+<h2 id="reassigning-a-shortcut">Reassigning a Shortcut</h2>
 <p>Every command in Scan Master's menus is in the Keyboard Manager, and every shortcut shown in a menu is
 the one that works: menus show the current shortcut and change as soon as you change it.</p>
 <ol>
@@ -42,7 +67,7 @@ the one that works: menus show the current shortcut and change as soon as you ch
   <li><strong>Reset</strong> restores the command's original shortcut; <strong>Clear</strong> removes it.</li>
 </ul>
 
-<h2>Feature Categories</h2>
+<h2 id="feature-categories">Feature Categories</h2>
 <ul>
   <li><strong>file</strong> — New, Open, Save, Save As, Close Tab, Print</li>
   <li><strong>edit</strong> — Undo, Redo, Find, Find &amp; Replace, Go to Page, Select All</li>
@@ -56,7 +81,7 @@ the one that works: menus show the current shortcut and change as soon as you ch
   <li><strong>doc</strong> — Next Tab, Previous Tab</li>
 </ul>
 
-<h2>Managing Profiles</h2>
+<h2 id="managing-profiles">Managing Profiles</h2>
 <p>A profile is a complete set of key bindings saved under a name. Profiles are
 stored in the SQLite database and persist across sessions.</p>
 <ul>
@@ -66,7 +91,7 @@ stored in the SQLite database and persist across sessions.</p>
   <li><em>Delete Profile</em> — removes the selected profile (the Default profile cannot be deleted)</li>
 </ul>
 
-<h2>Tips</h2>
+<h2 id="tips">Tips</h2>
 <ul>
   <li>If you use a screen reader that intercepts keys like <kbd>Insert</kbd> or numpad keys,
   create a "Screen Reader" profile with alternative chords for speech commands.</li>
@@ -77,5 +102,19 @@ stored in the SQLite database and persist across sessions.</p>
 <footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">
   &copy; 2026 Deenadayalan Moodley. All rights reserved.
 </footer>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="preferences.html" rel="prev"><span class="label">Previous</span> Preferences Reference</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="keyboard_shortcuts.html" rel="next"><span class="label">Next</span> Keyboard Shortcuts Reference</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
 </body>
 </html>

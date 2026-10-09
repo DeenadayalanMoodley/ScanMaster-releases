@@ -2,25 +2,64 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Preferences Reference — Scan Master Help</title>
-<style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
-h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
-h3 { color: #555; }
-kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
-dt { font-weight: bold; margin-top: 6px; }
-dd { margin-left: 20px; }
-</style>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
 </head>
 <body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="ai_features.html" rel="prev">Previous: AI Features</a></li>
+<li><a href="keyboard_manager.html" rel="next">Next: Keyboard Manager and Profiles</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
 <h1>Preferences Reference</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#general">General</a></li>
+<li><a href="#appearance">Appearance</a></li>
+<li><a href="#languages">Languages</a></li>
+<li><a href="#spelling">Spelling</a></li>
+<li><a href="#grammar">Grammar</a></li>
+<li><a href="#ocr">OCR</a></li>
+<li><a href="#cloud-ocr">Cloud OCR</a><ul>
+<li><a href="#cloud-ocr-account">Account and limits</a></li>
+</ul></li>
+<li><a href="#speech">Speech</a><ul>
+<li><a href="#mathematics-equations">Mathematics (equations)</a></li>
+</ul></li>
+<li><a href="#effect-presets">Effect Presets</a></li>
+<li><a href="#scanning">Scanning</a></li>
+<li><a href="#keyboard">Keyboard</a></li>
+<li><a href="#autocorrect">Autocorrect</a></li>
+<li><a href="#ai">AI</a><ul>
+<li><a href="#ai-account">Account and limits</a></li>
+</ul></li>
+<li><a href="#ai-tasks">AI Tasks</a></li>
+<li><a href="#advanced">Advanced</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
 <p>Open Preferences with <strong>Tools &rsaquo; Preferences…</strong> (<kbd>Ctrl+,</kbd>).
 Settings are organised into tabs on the left. All changes are saved to
 <code>scan_master.db</code> in the application directory and take effect immediately
 unless noted.</p>
 
-<h2>General</h2>
+<h2 id="general">General</h2>
 <dl>
   <dt>Default zoom</dt>
   <dd>The zoom percentage used for documents.</dd>
@@ -31,7 +70,7 @@ unless noted.</p>
   <dd>Saves open documents that already have a file name at this interval.</dd>
 </dl>
 
-<h2>Appearance</h2>
+<h2 id="appearance">Appearance</h2>
 <dl>
   <dt>Theme</dt>
   <dd><strong>Light</strong>, <strong>Dark</strong>, or <strong>System</strong> (follows the Windows
@@ -49,7 +88,7 @@ unless noted.</p>
 <p>Beyond these, <strong>View &rsaquo; Accessibility Template</strong> changes the open document's font
 and colours in one step (see <a href="getting_started.html">Getting Started</a>).</p>
 
-<h2>Languages</h2>
+<h2 id="languages">Languages</h2>
 <dl>
   <dt>Document language</dt>
   <dd>The language of new documents. It is saved with the document (for example as the language of a
@@ -62,7 +101,7 @@ and colours in one step (see <a href="getting_started.html">Getting Started</a>)
 Languages with AI marks them for you. The spell-check language is on the <em>Spelling</em> page and OCR
 language packs on the <em>OCR</em> page.</p>
 
-<h2>Spelling</h2>
+<h2 id="spelling">Spelling</h2>
 <dl>
   <dt>Spell check language</dt>
   <dd>The Hunspell language used by the interactive spell checker (F7).</dd>
@@ -71,7 +110,7 @@ language packs on the <em>OCR</em> page.</p>
 </dl>
 <p>The spell checker (Tools &rsaquo; Spelling, F7) always skips words written in capitals.</p>
 
-<h2>Grammar</h2>
+<h2 id="grammar">Grammar</h2>
 <dl>
   <dt>Enable grammar check</dt>
   <dd>Turns on Tools &rsaquo; Grammar, which uses LanguageTool. Scan Master comes with LanguageTool and starts
@@ -82,7 +121,7 @@ language packs on the <em>OCR</em> page.</p>
   Master. Change them only to use a LanguageTool server of your own.</dd>
 </dl>
 
-<h2>OCR</h2>
+<h2 id="ocr">OCR</h2>
 <dl>
   <dt>Default OCR engine</dt>
   <dd>Windows OCR (built-in, the default), Tesseract, or PaddleOCR — used by OCR Current Page,
@@ -95,7 +134,7 @@ language packs on the <em>OCR</em> page.</p>
   and PaddleOCR language data.</dd>
 </dl>
 
-<h2>Cloud OCR</h2>
+<h2 id="cloud-ocr">Cloud OCR</h2>
 <p>API keys for the cloud OCR engines. The key is stored locally in your
 preferences database and sent only to the named provider's endpoint.</p>
 <dl>
@@ -164,7 +203,7 @@ preferences database and sent only to the named provider's endpoint.</p>
   filled in after the first use.</li>
 </ul>
 
-<h2>Speech</h2>
+<h2 id="speech">Speech</h2>
 <dl>
   <dt>Speech engine</dt>
   <dd>SAPI5 and WinRT are always available. Supertonic, Kokoro, and Piper are on-device neural engines
@@ -202,7 +241,7 @@ preferences database and sent only to the named provider's endpoint.</p>
       between paragraphs).</dd>
 </dl>
 
-<h3>Mathematics (equations)</h3>
+<h3 id="mathematics-equations">Mathematics (equations)</h3>
 <dl>
   <dt>Math speech style</dt>
   <dd>How MathCAT reads equations: <strong>ClearSpeak</strong> (the default; plain, natural wording),
@@ -214,7 +253,7 @@ preferences database and sent only to the named provider's endpoint.</p>
   <dd>The braille code shown while exploring an equation: Nemeth (the default) or Unified English Braille (UEB).</dd>
 </dl>
 
-<h2>Effect Presets</h2>
+<h2 id="effect-presets">Effect Presets</h2>
 <p>Named settings for the eight voice effects (Reverb, Echo, Compression, Chorus, Distortion, Flanger,
 Gargle and Equalizer). Speech Settings offers these presets for a voice or a document element.</p>
 <dl>
@@ -236,7 +275,7 @@ Gargle and Equalizer). Speech Settings offers these presets for a voice or a doc
 </dl>
 <p>These buttons save straight away; OK and Cancel don't affect them.</p>
 
-<h2>Scanning</h2>
+<h2 id="scanning">Scanning</h2>
 <dl>
   <dt>Driver, resolution, colour, scan mode</dt>
   <dd>The starting choices in the Scan dialog. The resolution list offers what your scanner reports.</dd>
@@ -259,14 +298,14 @@ Gargle and Equalizer). Speech Settings offers these presets for a voice or a doc
   remove color marks. All are off at first.</dd>
 </dl>
 
-<h2>Keyboard</h2>
+<h2 id="keyboard">Keyboard</h2>
 <dl>
   <dt>Profile</dt>
   <dd>The key-binding profile in use. Make, delete and edit profiles in Tools &rsaquo; Keyboard
   Manager.</dd>
 </dl>
 
-<h2>Autocorrect</h2>
+<h2 id="autocorrect">Autocorrect</h2>
 <dl>
   <dt>Enable autocorrect</dt>
   <dd>Master switch. When off, no trigger substitutions are applied.</dd>
@@ -276,7 +315,7 @@ Gargle and Equalizer). Speech Settings offers these presets for a voice or a doc
   <kbd>Shift+F10</kbd> context menu.</dd>
 </dl>
 
-<h2>AI</h2>
+<h2 id="ai">AI</h2>
 <dl>
   <dt>Enable AI features</dt>
   <dd>Master switch for AI proofread, image-description, and the AI Assistant dialog.</dd>
@@ -368,7 +407,7 @@ there is a <strong>provider</strong> list and a <strong>model</strong> box:</p>
   <dd>Fetches the models of every provider the jobs use (the lists are kept for next time).</dd>
 </dl>
 
-<h2>Advanced</h2>
+<h2 id="advanced">Advanced</h2>
 <dl>
   <dt>Maximum recent files</dt>
   <dd>How many files appear in File &rsaquo; Recent Files.</dd>
@@ -390,5 +429,19 @@ there is a <strong>provider</strong> list and a <strong>model</strong> box:</p>
 <footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">
   &copy; 2026 Deenadayalan Moodley. All rights reserved.
 </footer>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="ai_features.html" rel="prev"><span class="label">Previous</span> AI Features</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="keyboard_manager.html" rel="next"><span class="label">Next</span> Keyboard Manager and Profiles</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
 </body>
 </html>

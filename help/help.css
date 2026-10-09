@@ -1,0 +1,457 @@
+/* Scan Master Help - shared style sheet for every help page.
+   Light and dark (following Windows), high contrast, print, and narrow windows. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1f2328;
+  --muted: #59636e;
+  --heading: #12355b;
+  --accent: #0b5cad;
+  --accent-hover: #084a8c;
+  --border: #d1d9e0;
+  --surface: #f6f8fa;
+  --row: #fafbfc;
+  --tip-bg: #edf4fc;
+  --tip-border: #0b5cad;
+  --header-bg: #12355b;
+  --header-fg: #ffffff;
+  --header-link: #d6e6f8;
+  --focus: #f59e0b;
+  --radius: 8px;
+  --measure: 52rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1419;
+    --fg: #e6edf3;
+    --muted: #9ba7b4;
+    --heading: #9cc7f5;
+    --accent: #7cb8ff;
+    --accent-hover: #a8d0ff;
+    --border: #2f3a46;
+    --surface: #161d25;
+    --row: #121920;
+    --tip-bg: #13243a;
+    --tip-border: #5aa2f0;
+    --header-bg: #0a1d33;
+    --header-fg: #ffffff;
+    --header-link: #bcd6f5;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { scroll-padding-top: 1rem; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 1.0625rem;
+  line-height: 1.65;
+  -webkit-text-size-adjust: 100%;
+  /* The footer sits at the bottom of the window on short pages. */
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+body > main { flex: 1 0 auto; width: 100%; min-width: 0; overflow-wrap: break-word; }
+
+/* ---- Skip link ---- */
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -10rem;
+  z-index: 10;
+  padding: 0.6rem 1rem;
+  background: var(--bg);
+  color: var(--accent);
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  font-weight: 600;
+}
+.skip-link:focus { top: 1rem; }
+
+/* ---- Header ---- */
+.site-header {
+  background: var(--header-bg);
+  color: var(--header-fg);
+  border-bottom: 4px solid var(--accent);
+}
+.site-header .bar {
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: 0.85rem 1.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+}
+.brand {
+  color: var(--header-fg);
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+}
+.brand span { font-weight: 400; opacity: 0.85; }
+.site-header nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.site-header nav a {
+  color: var(--header-link);
+  font-size: 0.95rem;
+  text-decoration: none;
+}
+.site-header a:hover { color: var(--header-fg); text-decoration: underline; }
+
+/* ---- Main text ---- */
+main {
+  display: block;
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: 2.25rem 1.5rem 3rem;
+}
+
+h1, h2, h3, h4 { color: var(--heading); line-height: 1.3; }
+h1 { font-size: 2.1rem; margin: 0 0 1rem; font-weight: 700; }
+h2 {
+  font-size: 1.5rem;
+  margin: 2.75rem 0 0.85rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+h3 { font-size: 1.2rem; margin: 2rem 0 0.6rem; font-weight: 600; }
+h4 { font-size: 1.05rem; margin: 1.5rem 0 0.5rem; font-weight: 600; }
+
+p { margin: 0 0 1rem; }
+ul, ol { margin: 0.3rem 0 1rem; padding-left: 1.6rem; }
+li { margin: 0.35rem 0; }
+li > ul, li > ol { margin: 0.3rem 0 0.3rem; }
+
+a { color: var(--accent); text-underline-offset: 0.18em; }
+a:hover { color: var(--accent-hover); }
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+strong { font-weight: 600; }
+
+kbd {
+  display: inline-block;
+  font-family: "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-size: 0.82em;
+  line-height: 1.3;
+  padding: 0.08em 0.45em;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+code {
+  font-family: "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-size: 0.9em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.05em 0.35em;
+  overflow-wrap: anywhere;
+}
+
+em.none { color: var(--muted); }
+
+/* Tips and notes. */
+.tip {
+  margin: 1.5rem 0;
+  padding: 0.9rem 1.1rem 0.9rem 1.2rem;
+  background: var(--tip-bg);
+  border-left: 5px solid var(--tip-border);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.tip > :last-child { margin-bottom: 0; }
+
+/* Tables (keyboard shortcuts and others). */
+table {
+  width: 100%;
+  margin: 1rem 0 1.75rem;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  font-size: 0.97rem;
+}
+th, td {
+  padding: 0.55rem 0.85rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+th { background: var(--surface); font-weight: 600; color: var(--heading); }
+tr:last-child td { border-bottom: 0; }
+tbody tr:nth-child(even) td, table tr:nth-child(even) td { background: var(--row); }
+td + td, th + th { border-left: 1px solid var(--border); }
+
+/* Settings and terms. */
+dl { margin: 0.5rem 0 1.25rem; }
+dt { font-weight: 600; margin-top: 1rem; color: var(--heading); }
+dd { margin: 0.25rem 0 0 1.5rem; }
+
+/* ---- On this page ---- */
+.page-toc {
+  margin: 1.5rem 0 2.25rem;
+  padding: 1.1rem 1.5rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.page-toc h2 {
+  margin: 0 0 0.6rem;
+  padding: 0;
+  border: 0;
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.page-toc ul, .topic ul { margin: 0; padding: 0; list-style: none; }
+.page-toc li, .topic li { margin: 0.25rem 0; }
+.page-toc ul ul, .topic ul ul {
+  margin: 0.2rem 0 0.4rem 0.35rem;
+  padding-left: 1rem;
+  border-left: 2px solid var(--border);
+}
+.page-toc ul ul a, .topic ul ul a { font-size: 0.95em; }
+.page-toc a, .topic li a { text-decoration: none; }
+.page-toc a:hover, .topic li a:hover { text-decoration: underline; }
+
+/* ---- Contents page ---- */
+.lead { font-size: 1.1rem; color: var(--muted); margin-bottom: 2rem; }
+.topic {
+  margin: 0 0 1.25rem;
+  padding: 0.25rem 1.5rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.topic h2 { margin: 0.9rem 0 0.6rem; font-size: 1.3rem; }
+.topic h2 a { text-decoration: none; }
+.topic h2 a:hover { text-decoration: underline; }
+
+/* ---- Footer ---- */
+.site-footer {
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.site-footer .inner {
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: 1.5rem 1.5rem 1.25rem;
+}
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.75rem;
+}
+.pager a {
+  flex: 1 1 10rem;
+  padding: 0.7rem 1rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  text-decoration: none;
+  font-weight: 600;
+}
+.pager a:hover { border-color: var(--accent); }
+.pager .label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pager .next { text-align: right; }
+.pager .contents, .pager .to-top { flex: 0 1 auto; align-self: center; }
+.copyright {
+  margin: 1.25rem 0 0;
+  text-align: center;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+/* ---- Narrow windows ---- */
+@media (max-width: 40rem) {
+  body { font-size: 1rem; }
+  h1 { font-size: 1.7rem; }
+  h2 { font-size: 1.3rem; }
+  main, .site-header .bar, .site-footer .inner { padding-left: 1rem; padding-right: 1rem; }
+  .pager .next { text-align: left; }
+  /* A table wider than the window scrolls on its own; the page never does. */
+  table { display: block; max-width: 100%; overflow-x: auto; }
+  kbd { white-space: normal; }
+}
+
+/* ---- Windows high contrast ---- */
+@media (forced-colors: active) {
+  .site-header, .tip, .page-toc, .topic, .pager a, kbd, code, table { border: 1px solid CanvasText; }
+  .skip-link:focus { outline: 2px solid Highlight; }
+}
+
+/* ---- Print ---- */
+@media print {
+  .skip-link, .site-header nav, .page-toc, .pager { display: none; }
+  .site-header { background: none; color: #000; border-bottom: 2px solid #000; }
+  .brand { color: #000; }
+  body { font-size: 11pt; background: #fff; color: #000; }
+  main { max-width: none; padding: 0; }
+  a { color: #000; }
+  h2, h3 { break-after: avoid; }
+  table, .tip { break-inside: avoid; }
+  .site-footer { background: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
+
+/* =====================================================================
+   Display settings (help.js): colours, font, spacing, link underlining.
+   ===================================================================== */
+
+/* Light, whatever Windows uses. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --heading: #12355b;
+  --accent: #0b5cad; --accent-hover: #084a8c; --border: #d1d9e0; --surface: #f6f8fa;
+  --row: #fafbfc; --tip-bg: #edf4fc; --tip-border: #0b5cad;
+  --header-bg: #12355b; --header-fg: #ffffff; --header-link: #d6e6f8;
+}
+/* Dark, whatever Windows uses: muted, for light sensitivity. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1419; --fg: #dfe6ee; --muted: #9ba7b4; --heading: #9cc7f5;
+  --accent: #7cb8ff; --accent-hover: #a8d0ff; --border: #2f3a46; --surface: #161d25;
+  --row: #121920; --tip-bg: #13243a; --tip-border: #5aa2f0;
+  --header-bg: #0a1d33; --header-fg: #ffffff; --header-link: #bcd6f5;
+}
+/* High contrast: white text, yellow links on black. */
+:root[data-theme="contrast-dark"] {
+  color-scheme: dark;
+  --bg: #000000; --fg: #ffffff; --muted: #ffffff; --heading: #ffffff;
+  --accent: #ffff00; --accent-hover: #ffffff; --border: #ffffff; --surface: #000000;
+  --row: #000000; --tip-bg: #000000; --tip-border: #ffff00;
+  --header-bg: #000000; --header-fg: #ffffff; --header-link: #ffff00; --focus: #00ffff;
+}
+/* High contrast: black on white. */
+:root[data-theme="contrast-light"] {
+  color-scheme: light;
+  --bg: #ffffff; --fg: #000000; --muted: #000000; --heading: #000000;
+  --accent: #0000cc; --accent-hover: #000000; --border: #000000; --surface: #ffffff;
+  --row: #ffffff; --tip-bg: #ffffff; --tip-border: #000000;
+  --header-bg: #000000; --header-fg: #ffffff; --header-link: #ffffff; --focus: #c00000;
+}
+/* Cream: a soft, low-glare background (often easier with dyslexia). */
+:root[data-theme="cream"] {
+  color-scheme: light;
+  --bg: #fbf6e9; --fg: #22201c; --muted: #5c564b; --heading: #2b3a55;
+  --accent: #1d4f91; --accent-hover: #12365f; --border: #d9cfb8; --surface: #f3ecda;
+  --row: #f7f1e1; --tip-bg: #f0e7d0; --tip-border: #1d4f91;
+  --header-bg: #2b3a55; --header-fg: #ffffff; --header-link: #e8eef8;
+}
+:root[data-theme="contrast-dark"] .tip, :root[data-theme="contrast-light"] .tip,
+:root[data-theme="contrast-dark"] .page-toc, :root[data-theme="contrast-light"] .page-toc,
+:root[data-theme="contrast-dark"] table, :root[data-theme="contrast-light"] table { border-width: 2px; }
+
+/* Fonts. */
+:root[data-font="large-print"] body { font-family: Verdana, Tahoma, "Segoe UI", sans-serif; }
+:root[data-font="dyslexia"] body { font-family: "Comic Sans MS", "Comic Neue", "OpenDyslexic", Verdana, sans-serif; }
+:root[data-font="serif"] body { font-family: Georgia, Cambria, "Times New Roman", serif; }
+:root[data-font="dyslexia"] h1, :root[data-font="dyslexia"] h2, :root[data-font="dyslexia"] h3 { font-weight: 600; }
+:root[data-font="dyslexia"] em { font-style: normal; font-weight: 600; }
+
+/* Wider spacing for easier reading (the page also holds together at WCAG 1.4.12's test spacing). */
+:root[data-spacing="wide"] body { line-height: 1.9; letter-spacing: 0.05em; word-spacing: 0.12em; }
+:root[data-spacing="wide"] h1, :root[data-spacing="wide"] h2, :root[data-spacing="wide"] h3, :root[data-spacing="wide"] h4,
+:root[data-spacing="wide"] .site-header { letter-spacing: 0.02em; }
+:root[data-spacing="wide"] p, :root[data-spacing="wide"] li, :root[data-spacing="wide"] dd { margin-bottom: 1.2em; }
+:root[data-spacing="wide"] main { text-align: left; }
+:root[data-spacing="wide"] kbd, :root[data-spacing="wide"] code { letter-spacing: 0.05em; }
+
+/* Links underlined everywhere (not only in running text). */
+:root[data-underline="yes"] a { text-decoration: underline !important; text-decoration-thickness: 0.08em; }
+
+/* ---- The display settings button and panel ---- */
+.display-button {
+  font: inherit;
+  font-size: 0.95rem;
+  color: var(--header-link);
+  background: transparent;
+  border: 1px solid var(--header-link);
+  border-radius: 999px;
+  padding: 0.15rem 0.8rem;
+  cursor: pointer;
+}
+.display-button:hover, .display-button[aria-expanded="true"] { color: var(--header-bg); background: var(--header-link); }
+.display-panel {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.display-panel .inner {
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: 1.25rem 1.5rem 1rem;
+}
+.display-panel h2 { margin: 0 0 0.35rem; padding: 0; border: 0; font-size: 1.2rem; }
+.display-panel p { color: var(--muted); margin-bottom: 1rem; }
+.display-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.9rem 1.5rem;
+}
+.display-field { display: flex; flex-direction: column; gap: 0.3rem; }
+.display-field label { font-weight: 600; color: var(--heading); }
+.display-field select {
+  font: inherit;
+  font-size: 0.95rem;
+  padding: 0.4rem 0.5rem;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.display-check { flex-direction: row; align-items: center; gap: 0.6rem; }
+.display-check input { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); }
+.display-check label { font-weight: 400; color: var(--fg); }
+.display-actions { display: flex; gap: 0.75rem; margin-top: 1.1rem; flex-wrap: wrap; }
+.display-actions button {
+  font: inherit;
+  font-size: 0.95rem;
+  padding: 0.4rem 1rem;
+  color: var(--accent);
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.display-actions button:hover { color: var(--bg); background: var(--accent); }
+.display-status { margin: 0.75rem 0 0; min-height: 1.5em; font-size: 0.95rem; }
+@media print { .display-button, .display-panel { display: none !important; } }

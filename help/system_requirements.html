@@ -2,25 +2,46 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>System Requirements — Scan Master Help</title>
-<style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; max-width: 820px; }
-h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; margin-top: 1.4em; }
-a { color: #2c5aa0; }
-kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
-dt { font-weight: bold; margin-top: 6px; }
-dd { margin-left: 20px; }
-.tip { background: #eef5ff; border-left: 4px solid #2c5aa0; padding: 8px 12px; margin: 12px 0; }
-footer { margin-top: 2em; padding-top: 0.5em; border-top: 1px solid #ccc; color: #666; font-size: 0.85em; text-align: center; }
-</style>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
 </head>
 <body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="keyboard_shortcuts.html" rel="prev">Previous: Keyboard Shortcuts Reference</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
 <h1>System Requirements</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#operating-system">Operating system</a></li>
+<li><a href="#disk-space">Disk space</a></li>
+<li><a href="#memory-ram">Memory (RAM)</a></li>
+<li><a href="#processor-and-graphics">Processor and graphics</a></li>
+<li><a href="#administrator-rights">Administrator rights</a></li>
+<li><a href="#other-bundled-components">Other bundled components</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
 <p>Scan Master is a self-contained Windows application. Everything it needs, including its Qt-based editor, comes with it, so
 there is nothing else to install first.</p>
 
-<h2>Operating system</h2>
+<h2 id="operating-system">Operating system</h2>
 <dl>
   <dt>Windows version</dt>
   <dd>Windows 10, version 2004 (build 19041) or later, including Windows 11.</dd>
@@ -31,7 +52,7 @@ there is nothing else to install first.</p>
   <dd>Works with Narrator, NVDA, and JAWS.</dd>
 </dl>
 
-<h2>Disk space</h2>
+<h2 id="disk-space">Disk space</h2>
 <dl>
   <dt>Installer download</dt>
   <dd>Approximately 700 MB.</dd>
@@ -51,7 +72,7 @@ there is nothing else to install first.</p>
   <a href="scanning_ocr.html">Scanning and OCR</a>.</dd>
 </dl>
 
-<h2>Memory (RAM)</h2>
+<h2 id="memory-ram">Memory (RAM)</h2>
 <dl>
   <dt>Minimum</dt>
   <dd>8 GB.</dd>
@@ -64,18 +85,18 @@ there is nothing else to install first.</p>
   itself.</dd>
 </dl>
 
-<h2>Processor and graphics</h2>
+<h2 id="processor-and-graphics">Processor and graphics</h2>
 <p>Scan Master runs entirely on the CPU. Optical character recognition (Tesseract, PaddleOCR),
 Docling's layout analysis, and the on-device neural speech engines all use CPU-based inference — no graphics card or GPU
 driver is required or used.</p>
 
-<h2>Administrator rights</h2>
+<h2 id="administrator-rights">Administrator rights</h2>
 <p>The standard installer requests administrator rights to install into Program Files and
 register a Start Menu shortcut. If you don't have administrator rights, or prefer not to touch
 the system, choose the <strong>portable install</strong> option instead — it runs from any
 writable folder (including a USB drive) with no registry changes and no elevation needed.</p>
 
-<h2>Other bundled components</h2>
+<h2 id="other-bundled-components">Other bundled components</h2>
 <div class="tip">Everything below is bundled or downloaded automatically — none of it needs to
 be installed separately.</div>
 <dl>
@@ -85,7 +106,18 @@ be installed separately.</div>
   <dt>Audio export</dt>
   <dd>Uses a bundled copy of ffmpeg for every audio format except WAV.</dd>
 </dl>
-
-<footer>&copy; 2026 Deenadayalan Moodley. All rights reserved.</footer>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="keyboard_shortcuts.html" rel="prev"><span class="label">Previous</span> Keyboard Shortcuts Reference</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
 </body>
 </html>
