@@ -100,6 +100,56 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.29] - 2026-10-09
+
+### Added
+
+- **Talking books from Save as Audio: DAISY 2.02, DAISY 3 (ANSI/NISO
+  Z39.86-2005) and EPUB 3 with media overlays.** The text and its audio
+  together, read with the chosen speech profile (voice, rate, pauses,
+  styles, effects); each paragraph is timed exactly, so players highlight
+  it as it is spoken and move by heading. Also in Batch Convert.
+- **A voice for picture descriptions.** A new speech element, Image
+  Description (Speech Settings > Document Elements), reads every picture
+  description in its own voice, rate, pauses and effects: a picture's alt
+  text ("Image: ..."), long descriptions added by Describe Image and
+  Describe All Images, and PDF import's page descriptions - when reading
+  aloud, in Save as Audio and in talking books. Descriptions ScanMaster adds
+  are marked with the new Image Description character style; Format >
+  Character Style > Image Description (Ctrl+Alt+Shift+5) marks others.
+- **Talking books are checked.** Every book is checked when it is made
+  (each link, id and file, each paragraph's place in the audio, and the
+  heading outline), and an EPUB also with EPUBCheck, W3C's official EPUB
+  checker, now included (installer component "EPUBCheck", on the bundled
+  Java). The result is shown when the book is done; problems are listed.
+  Books made by Save as Audio were also checked during development with the
+  official DAISY validators (DAISY Pipeline 2's DAISY 2.02 and DTBook
+  validators, and every DAISY 3 file against its ANSI/NISO Z39.86-2005
+  DTD) and EPUBCheck: no problems (`scripts\validate-talking-books`).
+- **Heading structure is checked before a talking book is made**: a first
+  heading below level 1, a skipped level, an empty heading, a heading so
+  long it is probably a paragraph, or no headings are named, with the
+  choice to make the book anyway (its levels corrected) or fix them first.
+  An EPUB whose text starts before the first heading now starts with the
+  book's title as its level 1 heading, so its outline starts at level 1.
+- **Heading level is a spin box** in Save as Audio, stepping through the
+  heading levels the document actually has.
+- **Separate files go in a folder named after the document** (inside the
+  folder chosen), with an option to zip the folder too. A folder already
+  holding an earlier export gets a new name ("Book (2)") instead of being
+  mixed with it.
+
+### Fixed
+
+- **Picture descriptions were not read aloud.** Read All and Read From
+  Cursor skipped a picture's description (its alt text); they now read it
+  ("Image: ..."). PDF import's "Describe images" stored its descriptions
+  where nothing showed or read them; they now appear after the page's
+  text ("Image description: ...") and are read, in audio files too.
+- **An EPUB's identifier is a real UUID** (EPUBCheck warned about it).
+- **Save as Audio suggests the document's own file name** with the
+  format's extension (it used to start with an empty name).
+
 ## [2.22.0-beta.28] - 2026-10-08
 
 ### Added

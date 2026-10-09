@@ -110,6 +110,9 @@ for Heading 1.</p>
       Code, and any custom styles you have), followed by the character styles (Speaker 1–4 and your own).</li>
   <li>Choose a style, set its voice, rate, volume, and pitch, then click <strong>Save Element Style</strong>.</li>
   <li>Repeat for any other styles. When the document is read aloud, each style uses its own settings.</li>
+  <li>A picture is read as its description (&ldquo;Image: &hellip;&rdquo;), not skipped. To hear picture
+      descriptions in a voice of their own, set up the <strong>Image Description</strong> element (see
+      below).</li>
   <li>An equation is spoken as mathematics by MathCAT (&ldquo;the fraction with numerator…&rdquo;), not
       read symbol by symbol (see <a href="formatting.html">Equations</a>).</li>
   <li>A character style (a speaker in a dialogue, marked with <strong>Format &rsaquo; Character
@@ -137,6 +140,22 @@ before presets, or whose preset was deleted) show as <em>Custom</em> and are kep
       <em>Default</em>.</li>
 </ul>
 
+<h2>A voice for picture descriptions</h2>
+<p>Picture descriptions can be read in a voice of their own, so you always know when you are hearing a
+description rather than the book's text:</p>
+<ol>
+  <li>Open <strong>Speech &rsaquo; Speech Settings</strong>, then <strong>Document Elements</strong>.</li>
+  <li>Choose <strong>Image Description</strong> in the list and set its voice, and if you like its rate,
+      pauses and effects, as for any other element.</li>
+</ol>
+<p>It is used for every kind of description: a picture's own description (its alt text, read as
+&ldquo;Image: &hellip;&rdquo;); a long description added after a picture by <strong>Describe Image</strong>
+or <strong>Describe All Images</strong>; and a page description from PDF import's <strong>Describe
+images</strong>. Those last two are marked with the <strong>Image Description</strong> character style when
+they are added; to mark other text as a description (one added before this version, say), select it and
+choose <strong>Format &rsaquo; Character Style &rsaquo; Image Description</strong>
+(<kbd>Ctrl+Alt+Shift+5</kbd>). It works when reading aloud, in Save as Audio and in talking books.</p>
+
 <h2>Save your book as audio</h2>
 <p>You can turn the open document into an audio file (an audiobook) and listen to it later on any
 player or phone.</p>
@@ -147,7 +166,9 @@ player or phone.</p>
       <strong>Use the profile's style settings</strong> if it has any. Or choose <em>(Custom)</em> and set
       them yourself.</li>
   <li><strong>Format</strong> — MP3, M4A (AAC), M4B (AAC audiobook), FLAC (lossless), WAV (uncompressed)
-      or OGG (Vorbis). <strong>Bitrate</strong> sets the quality of MP3, M4A, M4B and OGG.</li>
+      or OGG (Vorbis); or a talking book, the text and its audio together (see
+      <a href="#talking-books">Talking books</a> below). <strong>Bitrate</strong> sets the quality of MP3,
+      M4A, M4B, OGG and a talking book's audio.</li>
   <li><strong>Split</strong> — how the book is divided:
     <ul>
       <li><strong>Single file</strong> — one continuous recording.</li>
@@ -155,11 +176,17 @@ player or phone.</p>
           chapter in an audiobook or podcast player; each heading at the <strong>Heading level</strong>
           you choose starts a chapter, named after the heading. Best as M4B; MP3 keeps the markers too.</li>
       <li><strong>Separate files by heading level</strong> — one file per chapter, numbered and named
-          after the heading (for example <code>01_Chapter 1.mp3</code>), in a folder you choose.</li>
+          after the heading (for example <code>01_Chapter 1.mp3</code>).</li>
       <li><strong>Separate files by page count</strong> — one file for every so many pages
           (<strong>Pages per file</strong>), named after the pages they hold (for example
           <code>01_Pages 1-20.mp3</code>).</li>
     </ul>
+    <strong>Heading level</strong> is a spin box: <kbd>Up</kbd> and <kbd>Down</kbd> step through the heading
+    levels the document actually has (in a book with Heading 1 and Heading 3 only, those two). Separate files
+    go in a folder named after the document's file, inside the folder you choose; tick <strong>Also put the
+    folder in a zip file</strong> to get a zip of it as well, ready to send or copy to a player. If that
+    folder already holds files from an earlier export, the new one is called, for example, &ldquo;My Book
+    (2)&rdquo;, so nothing is overwritten.
   </li>
   <li><strong>Engine</strong>, <strong>Voice</strong>, <strong>Rate</strong> and <strong>Volume</strong> —
       the voice for the book (100 is full volume). <strong>Use the profile's style settings</strong> gives
@@ -168,10 +195,48 @@ player or phone.</p>
       to the chosen engine).</li>
   <li><strong>Priority</strong> — how many pieces are made at once: higher is faster but uses more of the
       computer.</li>
-  <li>Press <strong>OK</strong>, then choose the file name, or, for separate files, the folder: type or
-      paste a folder in the <strong>Folder</strong> box and press <kbd>Enter</kbd> twice (once to open it,
-      once to choose it), or browse to it and press <strong>Select Folder</strong>.</li>
+  <li>Press <strong>OK</strong>, then choose the file name (it starts as the document's own file name with
+      the new extension, for example <code>My Book.mp3</code>), or, for separate files and DAISY books, the
+      folder to put the book's folder in: type or paste a folder in the <strong>Folder</strong> box and press
+      <kbd>Enter</kbd> twice (once to open it, once to choose it), or browse to it and press <strong>Select
+      Folder</strong>.</li>
 </ol>
+<p>Pictures are read as their descriptions (&ldquo;Image: &hellip;&rdquo;), in audio files and when
+reading aloud, in the voice of the <strong>Image Description</strong> element if you have set one up. A description made by PDF import's <strong>Describe images</strong> appears in the text
+after the page's own text, as &ldquo;Image description: &hellip;&rdquo;, so it is read too.</p>
+
+<h3 id="talking-books">Talking books: DAISY and EPUB 3</h3>
+<p>A talking book holds the text and its recording together: a DAISY player, a reading app or a
+braille display follows the text as it is read, highlights each paragraph as it is spoken, and lets you
+move by heading. Choose one of these in <strong>Format</strong>:</p>
+<ul>
+  <li><strong>DAISY 2.02 talking book</strong> — the most widely supported DAISY format (Victor Reader,
+      Plextalk, Dolphin EasyReader, Thorium, AMIS…): a folder with <code>ncc.html</code>, the text, and one
+      MP3 per section.</li>
+  <li><strong>DAISY 3 / ANSI/NISO Z39.86 talking book</strong> — the newer DAISY standard: a folder with the
+      book (<code>book.opf</code>), its navigation, the text as DTBook, and the audio.</li>
+  <li><strong>EPUB 3 with read-aloud (media overlays)</strong> — one <code>.epub</code> file; e-book readers
+      with read-aloud (Thorium, Apple Books, …) play it with the text highlighted.</li>
+</ul>
+<p>Every heading starts a section you can move to, at its own level; the speech profile, voice, rate,
+pauses and effects you choose are used just as for an audio file, and each paragraph is timed exactly so
+the highlight keeps up with the voice. DAISY books go in a folder named after the document's file (with
+the zip option, a zip of it too); an EPUB is saved where you choose.</p>
+<h4>Headings and checking</h4>
+<p>People move through a talking book by its headings, so the headings need a sound outline: the first
+heading at level 1, and no level skipped going down (a Heading 3 straight after a Heading 1). When you
+choose a talking book, Scan Master first checks the document's headings and tells you, by name, about a
+first heading below level 1, a skipped level, an empty heading, a heading so long it is probably a
+paragraph, or no headings at all. You can make the book anyway, and Scan Master corrects the levels in it
+(a skipped level becomes the next one down), or choose <strong>No</strong> and fix them first with
+<strong>Review &rsaquo; Check Heading Structure</strong>.</p>
+<p>Each book is checked when it is made: every link, id and file in it, that every paragraph's place in
+the audio is right, and that its headings form a sound outline. An EPUB is also checked with
+<strong>EPUBCheck</strong>, the official EPUB checker, when it is installed (it comes with the full
+installation and uses the Java that LanguageTool uses). The result is shown when the book is done, for
+example &ldquo;Checked with ScanMaster's book check and EPUBCheck: no problems found&rdquo;; anything found
+is listed (and written to the log). In Batch Convert, a book with problems is listed in the summary at the
+end.</p>
 <p>The pauses are the ones from <strong>Preferences &rsaquo; Speech</strong>: &ldquo;Pause after
 sentence&rdquo; between sentences and &ldquo;Pause after paragraph&rdquo; between paragraphs (a short breath
 when that is 0), as when reading aloud. Books whose paragraphs were split into one line per printed line
@@ -190,7 +255,8 @@ time it takes to listen to. Voices installed on the computer are much faster.</d
 Audio…</strong>: add the books (<strong>Add Files…</strong> or <strong>Add Folder…</strong>), pick an
 output folder, then press <strong>Convert</strong> and choose the audio settings as above; they apply to
 every book. The status line shows which book and part is being made, and a summary appears at the end.
-With separate files, each book gets its own folder.</div>
+With separate files and DAISY books, each book gets its own folder, named after it (and a zip, if
+ticked); an EPUB is named after the book.</div>
 <p>Audio export uses a helper program called <strong>ffmpeg</strong> for every format except WAV. If it
 is missing, only WAV will work; ask whoever installed Scan Master to add it (it ships in
 <code>tools\ffmpeg\</code>).</p>
