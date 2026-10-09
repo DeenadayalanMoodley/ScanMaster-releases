@@ -277,6 +277,7 @@ Name: "wordnet"; Description: "WordNet - offline word definitions for spell chec
 Name: "languagetool"; Description: "LanguageTool + JRE - offline grammar checking (~511 MB)"; Types: full
 Name: "languagetool\engine"; Description: "LanguageTool server"; Types: full; Flags: fixed
 Name: "languagetool\jre"; Description: "Bundled Java Runtime (Temurin 17)"; Types: full; Flags: fixed
+Name: "epubcheck"; Description: "EPUBCheck - checks EPUB talking books made by Save as Audio (uses the Java runtime above, ~35 MB)"; Types: full
 
 [Code]
 var
@@ -599,6 +600,7 @@ Source: "{#DistDir}\tools\languagetool\*"; DestDir: "{app}\tools\languagetool"; 
 
 ; --- JRE (for LanguageTool) ---
 Source: "{#DistDir}\tools\jre\*"; DestDir: "{app}\tools\jre"; Components: languagetool\jre; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#DistDir}\tools\epubcheck\*"; DestDir: "{app}\tools\epubcheck"; Components: epubcheck; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 ; --- PaddleOCR helper script ---
 Source: "{#DistDir}\tools\paddleocr\*"; DestDir: "{app}\tools\paddleocr"; Components: paddleocr; Flags: ignoreversion recursesubdirs createallsubdirs

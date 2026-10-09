@@ -213,8 +213,10 @@ impl RenderContext {
     /// dialogue): (text, style name when the profile has settings for it).
     fn char_segments(&self, block: &Block) -> Vec<(String, Option<String>)> {
         let mut out: Vec<(String, Option<String>)> = Vec::new();
+        // A picture's description, in the Image Description element's voice.
         if block.block_kind == scanmaster_core::BlockType::Image {
-            return vec![(block_text(block), None)];
+            let style = Some(scanmaster_core::builtin_styles::IMAGE_DESCRIPTION.to_string()).filter(|n| self.styles.contains_key(n));
+            return vec![(block_text(block), style)];
         }
         for run in block.runs.iter().filter(|r| r.note_ref.is_none()) {
             let style = run.char_style.clone().filter(|n| self.styles.contains_key(n));
@@ -791,6 +793,35 @@ mod part_tests {
     use super::*;
 
     #[test]
+    fn uuids_are_version_4() {
+        for _ in 0..50 {
+            let u = uuid_v4();
+            assert_eq!(u.len(), 36, "{u}");
+            assert_eq!(&u[14..15], "4", "{u}");
+            assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"), "{u}");
+        }
+    }
+
+    #[test]
+    fn a_used_folder_gets_a_new_name_and_zips_hold_the_folder() {
+        let base = std::env::temp_dir().join(format!("sm_fresh_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let book = base.join("Book");
+        assert_eq!(fresh_folder(book.clone()), book, "not there yet");
+        std::fs::create_dir_all(&book).unwrap();
+        assert_eq!(fresh_folder(book.clone()), book, "empty");
+        std::fs::write(book.join("a.mp3"), b"x").unwrap();
+        std::fs::write(book.join("ncc.html"), b"<html/>").unwrap();
+        assert_eq!(fresh_folder(book.clone()), base.join("Book (2)"));
+        let zip_path = zip_folder(&book).unwrap();
+        assert_eq!(zip_path, base.join("Book.zip"));
+        let names: Vec<String> = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap().file_names().map(String::from).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.iter().all(|n| n.starts_with("Book/")), "{names:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn chapters_split_into_parts_that_remember_their_chapter() {
         let block = |t: &str| Block { runs: vec![scanmaster_core::Run { text: t.into(), ..Default::default() }], ..Default::default() };
         let chapters = vec![
@@ -805,3 +836,340 @@ mod part_tests {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Talking books (DAISY 2.02, DAISY 3, EPUB 3 with media overlays)
+// ---------------------------------------------------------------------------
+
+/// The paragraphs a talking book reads, in order: the document's blocks
+/// with wrapped lines joined, a table read row by row, and blank ones left
+/// out. Each is (its kind, its text as shown, the block to speak).
+fn book_items(doc: &Document) -> Vec<(scanmaster_core::talking_book::ItemKind, String, Block)> {
+    use scanmaster_core::talking_book::ItemKind;
+    use scanmaster_core::BlockType;
+    let mut flat: Vec<Block> = Vec::new();
+    for b in doc.pages.iter().flat_map(|p| p.blocks.iter()) {
+        match &b.table_rows {
+            Some(rows) if b.block_kind == BlockType::Table => {
+                for row in rows {
+                    let text = row
+                        .iter()
+                        .map(|cell| cell.iter().map(block_text).collect::<Vec<_>>().join(" ").trim().to_string())
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if !text.is_empty() {
+                        flat.push(Block { runs: vec![scanmaster_core::Run { text, ..Default::default() }], ..Default::default() });
+                    }
+                }
+            }
+            _ => flat.push(b.clone()),
+        }
+    }
+    scanmaster_core::audio_export::join_wrapped_lines(&flat)
+        .into_iter()
+        .filter_map(|b| {
+            let text = block_text(&b).split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.is_empty() {
+                return None;
+            }
+            let (kind, shown) = match b.block_kind {
+                BlockType::Heading => (ItemKind::Heading(b.level.clamp(1, 6) as u8), text),
+                BlockType::List => (ItemKind::ListItem, text),
+                BlockType::Quote => (ItemKind::Quote, text),
+                BlockType::Image => (ItemKind::Image, format!("Image: {text}")),
+                _ => (ItemKind::Paragraph, text),
+            };
+            Some((kind, shown, b))
+        })
+        .collect()
+}
+
+/// Makes a talking book of `doc` read with `settings` (the chosen speech
+/// profile, voice, rate...): a DAISY book's files go in the folder `output`,
+/// an EPUB is the file `output`. Each paragraph is rendered on its own, so
+/// the book knows where it is in its section's audio and players can
+/// highlight it as it is read. The book is then checked (ScanMaster's own
+/// check of every kind; EPUBCheck too for an EPUB, when it is installed):
+/// returns what the check found, as a few lines to show.
+pub(crate) fn render_talking_book(
+    doc: &Document,
+    settings: &AudioRenderSettings,
+    kind: scanmaster_core::talking_book::BookKind,
+    output: &Path,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u32, u32) + Sync),
+) -> Result<String, String> {
+    use scanmaster_core::talking_book::{audio_file_name, book_files, BookInfo, BookKind, Item, ItemKind, Section};
+    let items = book_items(doc);
+    if items.is_empty() {
+        return Err("Nothing to export.".to_string());
+    }
+    let temp_dir = std::env::temp_dir().join(format!("scanmaster_talking_book_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+    let result = (|| -> Result<String, String> {
+        scanmaster_core::logging::log_info(
+            "AudioExport",
+            &format!("Talking book ({}): engine {}, {} paragraph(s)", kind.name(), settings.engine, items.len()),
+        );
+        // Every paragraph rendered on its own (several at once).
+        let ctx = RenderContext::new(settings.clone());
+        let parts: Vec<AudioChapter> = items.iter().map(|(_, _, b)| AudioChapter { title: String::new(), blocks: vec![b.clone()] }).collect();
+        let rendered = render_chapters_parallel(&ctx, &parts, &temp_dir, cancel, on_progress)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_string());
+        }
+
+        // Sections from heading to heading, each paragraph's clip in its
+        // section's audio.
+        let ffmpeg = crate::ffmpeg::find_ffmpeg();
+        let ffmpeg_available = crate::ffmpeg::is_ffmpeg_available(&ffmpeg);
+        let (ext, format) = if !ffmpeg_available {
+            ("wav", AudioFormat::Wav)
+        } else if matches!(settings.format, AudioFormat::M4a | AudioFormat::M4b) && kind != BookKind::Daisy202 {
+            ("m4a", AudioFormat::M4a)
+        } else {
+            ("mp3", AudioFormat::Mp3)
+        };
+        let mut sections: Vec<Section> = Vec::new();
+        let mut section_wavs: Vec<Vec<PathBuf>> = Vec::new();
+        for ((kind_of, shown, _), part) in items.iter().zip(&rendered) {
+            if part.duration_secs <= 0.0 {
+                continue;
+            }
+            if matches!(kind_of, ItemKind::Heading(_)) || sections.is_empty() {
+                let (title, level) = match kind_of {
+                    ItemKind::Heading(l) => (shown.clone(), *l),
+                    _ => (if doc.metadata.title.trim().is_empty() { "Start".to_string() } else { doc.metadata.title.trim().to_string() }, 1),
+                };
+                let index = sections.len();
+                sections.push(Section { title, level, audio: audio_file_name(kind, index, ext), duration: 0.0, items: Vec::new() });
+                section_wavs.push(Vec::new());
+            }
+            let section = sections.last_mut().unwrap();
+            let begin = section.duration;
+            section.duration += part.duration_secs;
+            section.items.push(Item { kind: *kind_of, text: shown.clone(), begin, end: section.duration });
+            section_wavs.last_mut().unwrap().push(part.temp_wav.clone());
+        }
+        if sections.is_empty() {
+            return Err("Nothing to export.".to_string());
+        }
+
+        // Each section's audio, encoded into the temp folder.
+        let audio_dir = temp_dir.join("book_audio");
+        std::fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
+        let mut audio_files: Vec<(String, PathBuf)> = Vec::new();
+        for (section, wavs) in sections.iter().zip(&section_wavs) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_string());
+            }
+            let file_name = section.audio.rsplit('/').next().unwrap_or(&section.audio).to_string();
+            let dest = audio_dir.join(&file_name);
+            if ffmpeg_available {
+                let list = temp_dir.join(format!("{file_name}.concat.txt"));
+                write_concat_list(&list, wavs.iter().map(|p| p.as_path()))?;
+                let opts = crate::ffmpeg::EncodeOptions {
+                    title: Some(&section.title),
+                    author: (!doc.metadata.author.trim().is_empty()).then_some(doc.metadata.author.as_str()),
+                    input_is_concat_list: true,
+                    ..Default::default()
+                };
+                crate::ffmpeg::encode(&ffmpeg, &list, &dest, format, &settings.bitrate, &opts)?;
+            } else {
+                let mut samples = Vec::new();
+                let mut rate = 22050;
+                for wav in wavs {
+                    let audio = scanmaster_core::audio_export::read_wav(&std::fs::read(wav).map_err(|e| e.to_string())?)?;
+                    rate = audio.sample_rate;
+                    samples.extend_from_slice(&audio.samples);
+                }
+                std::fs::write(&dest, write_wav(&samples, rate)).map_err(|e| e.to_string())?;
+            }
+            audio_files.push((section.audio.clone(), dest));
+        }
+
+        let now = chrono::Utc::now();
+        let narrator = settings
+            .voice_id
+            .as_deref()
+            .and_then(|id| crate::speech_manager::voices_for_engine(&settings.engine).into_iter().find(|(_, v)| v == id).map(|(name, _)| name))
+            .unwrap_or_else(|| settings.engine.clone());
+        let info = BookInfo {
+            title: if doc.metadata.title.trim().is_empty() { "Untitled".to_string() } else { doc.metadata.title.trim().to_string() },
+            author: doc.metadata.author.trim().to_string(),
+            lang: if doc.metadata.lang.trim().is_empty() { "en".to_string() } else { doc.metadata.lang.trim().to_string() },
+            identifier: format!("urn:uuid:{}", uuid_v4()),
+            date: now.format("%Y-%m-%d").to_string(),
+            modified: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            narrator,
+            generator: format!("ScanMaster {}", env!("CARGO_PKG_VERSION")),
+        };
+        let texts = book_files(kind, &info, &sections);
+
+        if kind == BookKind::Epub3 {
+            write_epub_zip(output, &texts, &audio_files)?;
+        } else {
+            std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
+            for (name, bytes) in &texts {
+                std::fs::write(output.join(name), bytes).map_err(|e| format!("{name}: {e}"))?;
+            }
+            for (name, path) in &audio_files {
+                std::fs::copy(path, output.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            }
+        }
+        scanmaster_core::logging::log_info(
+            "AudioExport",
+            &format!("Wrote {} ({} section(s), {:.0} s)", output.display(), sections.len(), sections.iter().map(|s| s.duration).sum::<f64>()),
+        );
+
+        // Checked: links, ids, clips, headings - and EPUBCheck for an EPUB.
+        let durations: Vec<(String, f64)> = sections.iter().map(|s| (s.audio.clone(), s.duration)).collect();
+        let mut problems = scanmaster_core::talking_book::check(kind, &texts, &durations);
+        let mut checked_by = vec!["ScanMaster's book check".to_string()];
+        if kind == BookKind::Epub3 {
+            match run_epubcheck(output) {
+                Some(Ok((version, found))) => {
+                    checked_by.push(format!("EPUBCheck {version}"));
+                    problems.extend(found);
+                }
+                Some(Err(e)) => problems.push(format!("EPUBCheck could not check the book: {e}")),
+                None => {}
+            }
+        }
+        for p in &problems {
+            scanmaster_core::logging::log_warn("AudioExport", &format!("Book check: {p}"));
+        }
+        let by = checked_by.join(" and ");
+        Ok(if problems.is_empty() {
+            format!("Checked with {by}: no problems found.")
+        } else {
+            let shown: Vec<String> = problems.iter().take(12).map(|p| format!("- {p}")).collect();
+            let more = if problems.len() > 12 { format!("\n(and {} more, in the log)", problems.len() - 12) } else { String::new() };
+            format!("Checked with {by}: {} problem(s) found.\n{}{more}", problems.len(), shown.join("\n"))
+        })
+    })();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    log_outcome(&result.as_ref().map(|_| ()).map_err(Clone::clone));
+    result
+}
+
+/// Runs EPUBCheck (`tools\epubcheck`, on the Java in `tools\jre`) on the
+/// EPUB at `path`: `None` when it isn't installed, else its version and the
+/// problems it reports (fatal errors, errors and warnings).
+fn run_epubcheck(path: &Path) -> Option<Result<(String, Vec<String>), String>> {
+    use crate::ffmpeg::NoWindow;
+    let home = crate::app_paths_for_dialogs().ok()?.home_directory;
+    let java = home.join("tools").join("jre").join("bin").join("java.exe");
+    let jar = home.join("tools").join("epubcheck").join("epubcheck.jar");
+    if !java.is_file() || !jar.is_file() {
+        return None;
+    }
+    let report = std::env::temp_dir().join(format!("scanmaster_epubcheck_{}.json", std::process::id()));
+    let mut cmd = std::process::Command::new(&java);
+    cmd.no_window();
+    let run = cmd.arg("-jar").arg(&jar).arg(path).arg("--json").arg(&report).output();
+    let json = std::fs::read_to_string(&report);
+    let _ = std::fs::remove_file(&report);
+    Some((|| {
+        let out = run.map_err(|e| e.to_string())?;
+        let json = json.map_err(|_| String::from_utf8_lossy(&out.stderr).trim().to_string())?;
+        let value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        let version = value["checker"]["checkerVersion"].as_str().unwrap_or("").to_string();
+        let problems = value["messages"]
+            .as_array()
+            .map(|messages| {
+                messages
+                    .iter()
+                    .filter(|m| matches!(m["severity"].as_str(), Some("FATAL" | "ERROR" | "WARNING")))
+                    .map(|m| {
+                        let place = m["locations"][0]["path"].as_str().unwrap_or("");
+                        format!("EPUBCheck {} {}: {} ({place})", m["severity"].as_str().unwrap_or("").to_lowercase(), m["ID"].as_str().unwrap_or(""), m["message"].as_str().unwrap_or(""))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok((version, problems))
+    })())
+}
+
+/// A random (version 4) UUID, as text: 8-4-4-4-12 hexadecimal digits.
+/// (EPUBCheck warned that the plain 32 digits used before were no UUID.)
+fn uuid_v4() -> String {
+    let n = (rand::random::<u128>() & !(0xF000u128 << 64) | (0x4000u128 << 64)) & !(0xC000u128 << 48) | (0x8000u128 << 48);
+    let h = format!("{n:032x}");
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+/// An EPUB file: `mimetype` first and uncompressed (the format requires
+/// it), the text compressed, the audio stored as it is.
+fn write_epub_zip(path: &Path, texts: &[(String, Vec<u8>)], audio: &[(String, PathBuf)]) -> Result<(), String> {
+    use std::io::Write;
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let deflated = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in texts {
+        zip.start_file(name.as_str(), if name == "mimetype" { stored } else { deflated }).map_err(|e| e.to_string())?;
+        zip.write_all(bytes).map_err(|e| e.to_string())?;
+    }
+    for (name, source) in audio {
+        zip.start_file(name.as_str(), stored).map_err(|e| e.to_string())?;
+        let mut f = std::fs::File::open(source).map_err(|e| e.to_string())?;
+        std::io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// `dir` if it doesn't exist yet or is empty, else "dir (2)", "dir (3)"...:
+/// an export never mixes its files with an earlier one's (a DAISY 3 book
+/// written where a DAISY 2.02 one was replaced half its files).
+pub(crate) fn fresh_folder(dir: PathBuf) -> PathBuf {
+    let used = |d: &Path| std::fs::read_dir(d).is_ok_and(|mut entries| entries.next().is_some());
+    if !used(&dir) {
+        return dir;
+    }
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    (2..)
+        .map(|n| dir.with_file_name(format!("{name} ({n})")))
+        .find(|d| !used(d) && !d.with_file_name(format!("{}.zip", d.file_name().unwrap_or_default().to_string_lossy())).exists())
+        .unwrap()
+}
+
+/// Zips the folder `dir` (its files, under a folder of the same name) as
+/// `dir` + ".zip" next to it; returns the zip's path. Audio is stored as it
+/// is (already compressed), the rest compressed.
+pub(crate) fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or("the folder has no name")?;
+    let zip_path = dir.with_file_name(format!("{name}.zip"));
+    let file = std::fs::File::create(&zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let mut stack = vec![dir.to_path_buf()];
+    let mut paths = Vec::new();
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).map_err(|e| e.to_string())?.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p)
+            } else {
+                paths.push(p)
+            }
+        }
+    }
+    paths.sort();
+    for p in paths {
+        let rel = p.strip_prefix(dir).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+        let already_compressed = matches!(
+            p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(),
+            Some("mp3" | "m4a" | "m4b" | "ogg" | "flac")
+        );
+        let method = if already_compressed { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+        zip.start_file(format!("{name}/{rel}"), zip::write::SimpleFileOptions::default().compression_method(method)).map_err(|e| e.to_string())?;
+        let mut f = std::fs::File::open(&p).map_err(|e| e.to_string())?;
+        std::io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(zip_path)
+}

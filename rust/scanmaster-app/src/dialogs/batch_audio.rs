@@ -311,9 +311,10 @@ fn do_convert(hwnd: HWND) {
         return;
     }
 
-    let Some(choice) = super::audio_export::show_audio_export_dialog(hwnd) else {
+    let Some(choice) = super::audio_export::show_audio_export_dialog(hwnd, None) else {
         return;
     };
+    let (book, zip_folder) = (choice.book, choice.zip_folder);
     let settings = AudioRenderSettings::from(&choice);
     let separate_files = matches!(
         choice.split_mode,
@@ -345,7 +346,11 @@ fn do_convert(hwnd: HWND) {
             post_status(hwnd_raw, &format!("Converting {base_name} ({}/{total_files})…", i + 1));
 
             let doc = match crate::import_document_from_path(file) {
-                Ok(doc) => doc,
+                // A page's AI description (PDF import) is read too.
+                Ok(mut doc) => {
+                    doc.show_page_descriptions();
+                    doc
+                }
                 Err(e) => { failures.push(format!("{base_name}: {e}")); continue; }
             };
             let has_content = doc.pages.iter().flat_map(|p| &p.blocks)
@@ -355,11 +360,18 @@ fn do_convert(hwnd: HWND) {
                 continue;
             }
 
-            let output = if separate_files {
-                let dir = out_dir.join(sanitize_book_folder_name(&base_name));
+            // Separate files and DAISY books: a folder named after the book.
+            let output = if separate_files || matches!(book, Some(scanmaster_core::talking_book::BookKind::Daisy202 | scanmaster_core::talking_book::BookKind::Daisy3)) {
+                let dir = audio_export_runner::fresh_folder(out_dir.join(sanitize_book_folder_name(&base_name)));
                 AudioOutputTarget::Folder(dir)
+            } else if book.is_some() {
+                AudioOutputTarget::SingleFile(out_dir.join(format!("{base_name}.epub")))
             } else {
                 AudioOutputTarget::SingleFile(out_dir.join(format!("{base_name}.{}", ext.trim_start_matches('.'))))
+            };
+            let folder = match &output {
+                AudioOutputTarget::Folder(dir) => Some(dir.clone()),
+                _ => None,
             };
 
             let hwnd_raw2 = hwnd_raw;
@@ -369,7 +381,25 @@ fn do_convert(hwnd: HWND) {
                     "Converting {file_label} ({}/{total_files}): part {done} of {chapter_total}…", i + 1
                 ));
             };
-            let result = audio_export_runner::render_document_to_audio(&doc, &settings, output, &cancel_flag, &on_progress);
+            let result = match (book, &output) {
+                (Some(kind), AudioOutputTarget::Folder(path) | AudioOutputTarget::SingleFile(path)) => {
+                    // A book whose check found problems is listed in the summary.
+                    audio_export_runner::render_talking_book(&doc, &settings, kind, path, &cancel_flag, &on_progress).map(|report| {
+                        if !report.contains("no problems found") {
+                            failures.push(format!("{base_name}: made, but {}", report.trim_start_matches("Checked with ").replacen(": ", " found ", 1)));
+                        }
+                        let issues = scanmaster_core::talking_book::heading_issues(&doc);
+                        if !issues.is_empty() {
+                            failures.push(format!("{base_name}: made, but its headings have {} problem(s) (Review > Check Heading Structure): {}", issues.len(), issues[0]));
+                        }
+                    })
+                }
+                (None, _) => audio_export_runner::render_document_to_audio(&doc, &settings, output, &cancel_flag, &on_progress),
+            };
+            let result = match (result, &folder) {
+                (Ok(()), Some(dir)) if zip_folder => audio_export_runner::zip_folder(dir).map(|_| ()),
+                (r, _) => r,
+            };
             match result {
                 Ok(()) => ok_count += 1,
                 Err(e) if e == "cancelled" => { failures.push(format!("{base_name}: cancelled")); break; }

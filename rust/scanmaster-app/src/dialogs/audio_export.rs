@@ -45,6 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use scanmaster_core::audio_export::{AudioExportPriority, AudioFormat, AudioSplitMode};
+use scanmaster_core::talking_book::BookKind;
 
 use super::framework;
 
@@ -69,17 +70,35 @@ pub(crate) const AE_ID_PER_STYLE_CHECK: i32 = 6411;
 /// styles) apply during rendering; "(Custom)" (index 0) means none of
 /// that - just the manually chosen controls below, no effects.
 pub(crate) const AE_ID_PROFILE_COMBO: i32 = 6412;
+/// The up-down arrows of the heading-level box (a spin box).
+pub(crate) const AE_ID_HEADING_SPIN: i32 = 6413;
+pub(crate) const AE_ID_ZIP_CHECK: i32 = 6414;
 pub(crate) const AE_ID_OK_BTN: i32 = 1;
 pub(crate) const AE_ID_CLOSE_BTN: i32 = 2;
 
-const FORMATS: &[(AudioFormat, &str)] = &[
-    (AudioFormat::Wav, "WAV (uncompressed)"),
-    (AudioFormat::Mp3, "MP3"),
-    (AudioFormat::M4a, "M4A (AAC)"),
-    (AudioFormat::M4b, "M4B (AAC audiobook)"),
-    (AudioFormat::Flac, "FLAC (lossless)"),
-    (AudioFormat::Ogg, "OGG (Vorbis)"),
+/// What Save as Audio makes: an audio file (or files), or a talking book -
+/// the text with its audio, read in sync (its audio MP3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutputKind {
+    Audio(AudioFormat),
+    Book(BookKind),
+}
+
+const FORMATS: &[(OutputKind, &str)] = &[
+    (OutputKind::Audio(AudioFormat::Wav), "WAV (uncompressed)"),
+    (OutputKind::Audio(AudioFormat::Mp3), "MP3"),
+    (OutputKind::Audio(AudioFormat::M4a), "M4A (AAC)"),
+    (OutputKind::Audio(AudioFormat::M4b), "M4B (AAC audiobook)"),
+    (OutputKind::Audio(AudioFormat::Flac), "FLAC (lossless)"),
+    (OutputKind::Audio(AudioFormat::Ogg), "OGG (Vorbis)"),
+    (OutputKind::Book(BookKind::Daisy202), "DAISY 2.02 talking book (text and audio)"),
+    (OutputKind::Book(BookKind::Daisy3), "DAISY 3 / ANSI/NISO Z39.86 talking book (text and audio)"),
+    (OutputKind::Book(BookKind::Epub3), "EPUB 3 with read-aloud (media overlays)"),
 ];
+
+fn selected_output(hwnd: HWND) -> OutputKind {
+    FORMATS.get(get_combo_sel(hwnd, AE_ID_FORMAT_COMBO).max(0) as usize).map(|f| f.0).unwrap_or(OutputKind::Audio(AudioFormat::Mp3))
+}
 
 const SPLIT_MODES: &[(AudioSplitMode, &str)] = &[
     (AudioSplitMode::SingleFile, "Single file"),
@@ -112,6 +131,10 @@ thread_local! {
     /// in the combo is always the synthetic "(Custom)" entry, with no
     /// counterpart here).
     static CURRENT_PROFILES: std::cell::RefCell<Vec<crate::preferences_db::SpeechProfile>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The heading levels the document has (sorted), which the heading-level
+    /// spin box steps through; `None` when any level may be chosen (a batch
+    /// of books).
+    static HEADING_LEVELS: std::cell::RefCell<Option<Vec<i32>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Result of the dialog, read by the caller after `show_audio_export_dialog`
@@ -132,6 +155,19 @@ pub(crate) struct AudioExportChoice {
     /// profile-level effects and, together with `use_per_style`,
     /// per-element voice/rate overrides); `None` for "(Custom)".
     pub profile_id: Option<i64>,
+    /// A talking book instead of audio files (its audio is `format`, MP3
+    /// unless M4A was chosen).
+    pub book: Option<BookKind>,
+    /// Also put the output folder (separate files, a DAISY book) in a zip.
+    pub zip_folder: bool,
+}
+
+impl AudioExportChoice {
+    /// The output is a folder of files (separate files or a DAISY book).
+    pub(crate) fn is_folder(&self) -> bool {
+        matches!(self.book, Some(BookKind::Daisy202 | BookKind::Daisy3))
+            || (self.book.is_none() && matches!(self.split_mode, AudioSplitMode::SeparateFilesByHeading | AudioSplitMode::SeparateFilesByPageCount))
+    }
 }
 
 thread_local! {
@@ -145,14 +181,41 @@ thread_local! {
 /// lazy-dialog pattern most other dialogs in this file use, since the
 /// caller needs the result synchronously before deciding whether to also
 /// prompt for an output path).
-pub(crate) fn show_audio_export_dialog(hwnd_owner: HWND) -> Option<AudioExportChoice> {
+/// `heading_levels`: the levels of the document's headings, which the
+/// heading-level spin box offers (`None`: any, for a batch of books).
+pub(crate) fn show_audio_export_dialog(hwnd_owner: HWND, heading_levels: Option<Vec<i32>>) -> Option<AudioExportChoice> {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     RESULT.with(|c| *c.borrow_mut() = None);
     DONE.with(|c| c.set(false));
+    let mut levels = heading_levels.map(|mut l| {
+        l.retain(|v| (1..=6).contains(v));
+        l.sort_unstable();
+        l.dedup();
+        l
+    });
     populate_combos(hwnd);
-    set_text(hwnd, AE_ID_HEADING_LEVEL_BOX, "1");
+    // The spin box runs over the document's own levels (1-6 for a batch).
+    let (low, high) = match &levels {
+        Some(l) if !l.is_empty() => (l[0], *l.last().unwrap()),
+        _ => (1, 6),
+    };
+    if levels.as_ref().is_some_and(|l| l.is_empty()) {
+        levels = Some(Vec::new());
+    }
+    HEADING_LEVELS.with(|c| *c.borrow_mut() = levels);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        if let Ok(spin) = GetDlgItem(Some(hwnd), AE_ID_HEADING_SPIN) {
+            let _ = SendMessageW(spin, UDM_SETRANGE32, Some(WPARAM(low as usize)), Some(LPARAM(high as isize)));
+            let _ = SendMessageW(spin, UDM_SETPOS32, Some(WPARAM(0)), Some(LPARAM(low as isize)));
+        }
+    }
+    set_text(hwnd, AE_ID_HEADING_LEVEL_BOX, &low.to_string());
     set_text(hwnd, AE_ID_PAGES_PER_FILE_BOX, "20");
+    set_checked(hwnd, AE_ID_ZIP_CHECK, false);
+    update_enablement(hwnd);
 
     unsafe {
         framework::place_dialog(hwnd);
@@ -193,7 +256,7 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 420, 470,
+                CW_USEDEFAULT, CW_USEDEFAULT, 440, 500,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(audio export) failed")
@@ -237,8 +300,19 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "&Split:", 0, 12, 76, 100, 18, 0);
     framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 74, 260, 200, AE_ID_SPLIT_COMBO);
 
-    framework::control(hwnd, instance, &static_class, "&Heading level (for split by heading):", 0, 12, 108, 260, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "1", framework::EDIT_STYLE, 280, 106, 60, 22, AE_ID_HEADING_LEVEL_BOX);
+    // A spin box: the arrow keys step through the heading levels the
+    // document has (it used to be a box to type a number in).
+    framework::control(hwnd, instance, &static_class, "&Heading level (split at headings of this level):", 0, 12, 108, 260, 18, 0);
+    let level_box = framework::control(hwnd, instance, &edit_class, "1", framework::EDIT_STYLE | 0x2000 /* ES_NUMBER */, 280, 106, 50, 22, AE_ID_HEADING_LEVEL_BOX);
+    let updown_class = framework::to_wide("msctls_updown32");
+    let spin = framework::control(hwnd, instance, &updown_class, "",
+        0x0002 /* UDS_SETBUDDYINT */ | 0x0004 /* UDS_ALIGNRIGHT */ | 0x0020 /* UDS_ARROWKEYS */ | 0x0080 /* UDS_NOTHOUSANDS */,
+        330, 106, 18, 22, AE_ID_HEADING_SPIN);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        let _ = SendMessageW(spin, UDM_SETBUDDY, Some(WPARAM(level_box.0 as usize)), Some(LPARAM(0)));
+    }
 
     framework::control(hwnd, instance, &static_class, "Pa&ges per file (for split by page count):", 0, 12, 136, 260, 18, 0);
     framework::control(hwnd, instance, &edit_class, "20", framework::EDIT_STYLE, 280, 134, 60, 22, AE_ID_PAGES_PER_FILE_BOX);
@@ -264,8 +338,12 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* BS_AUTOCHECKBOX */,
         12, 330, 380, 22, AE_ID_PER_STYLE_CHECK);
 
-    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 212, 400, 85, 26, AE_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 304, 400, 85, 26, AE_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &button_class, "Also put the folder in a &zip file (separate files, DAISY)",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* BS_AUTOCHECKBOX */,
+        12, 358, 400, 22, AE_ID_ZIP_CHECK);
+
+    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 232, 420, 85, 26, AE_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 324, 420, 85, 26, AE_ID_CLOSE_BTN);
 }
 
 fn populate_combos(hwnd: HWND) {
@@ -429,14 +507,24 @@ fn populate_voice_combo(hwnd: HWND, engine: &str) {
 /// only matter for their own split mode, and the per-style checkbox only
 /// makes sense (and is only honored by the renderer) with SAPI5 selected.
 fn update_enablement(hwnd: HWND) {
-    let format_idx = get_combo_sel(hwnd, AE_ID_FORMAT_COMBO);
-    let format = FORMATS.get(format_idx.max(0) as usize).map(|f| f.0).unwrap_or(AudioFormat::Mp3);
-    set_enabled(hwnd, AE_ID_BITRATE_COMBO, format != AudioFormat::Wav && format != AudioFormat::Flac);
+    let output = selected_output(hwnd);
+    let book = matches!(output, OutputKind::Book(_));
+    set_enabled(hwnd, AE_ID_BITRATE_COMBO, !matches!(output, OutputKind::Audio(AudioFormat::Wav | AudioFormat::Flac)));
 
+    // A talking book is split at every heading itself.
+    set_enabled(hwnd, AE_ID_SPLIT_COMBO, !book);
     let split_idx = get_combo_sel(hwnd, AE_ID_SPLIT_COMBO);
     let split_mode = SPLIT_MODES.get(split_idx.max(0) as usize).map(|s| s.0).unwrap_or(AudioSplitMode::SingleFile);
-    set_enabled(hwnd, AE_ID_HEADING_LEVEL_BOX, matches!(split_mode, AudioSplitMode::SingleFileWithChapters | AudioSplitMode::SeparateFilesByHeading));
-    set_enabled(hwnd, AE_ID_PAGES_PER_FILE_BOX, matches!(split_mode, AudioSplitMode::SeparateFilesByPageCount));
+    let by_heading = !book && matches!(split_mode, AudioSplitMode::SingleFileWithChapters | AudioSplitMode::SeparateFilesByHeading);
+    set_enabled(hwnd, AE_ID_HEADING_LEVEL_BOX, by_heading);
+    set_enabled(hwnd, AE_ID_HEADING_SPIN, by_heading);
+    set_enabled(hwnd, AE_ID_PAGES_PER_FILE_BOX, !book && matches!(split_mode, AudioSplitMode::SeparateFilesByPageCount));
+    let folder = matches!(output, OutputKind::Book(BookKind::Daisy202 | BookKind::Daisy3))
+        || (!book && matches!(split_mode, AudioSplitMode::SeparateFilesByHeading | AudioSplitMode::SeparateFilesByPageCount));
+    set_enabled(hwnd, AE_ID_ZIP_CHECK, folder);
+    if !folder {
+        set_checked(hwnd, AE_ID_ZIP_CHECK, false);
+    }
 
     let has_profile = get_combo_sel(hwnd, AE_ID_PROFILE_COMBO) > 0;
     set_enabled(hwnd, AE_ID_PER_STYLE_CHECK, has_profile);
@@ -446,11 +534,30 @@ fn update_enablement(hwnd: HWND) {
 }
 
 fn do_ok(hwnd: HWND) {
-    let format_idx = get_combo_sel(hwnd, AE_ID_FORMAT_COMBO);
     let split_idx = get_combo_sel(hwnd, AE_ID_SPLIT_COMBO);
-    let format = FORMATS.get(format_idx.max(0) as usize).map(|f| f.0).unwrap_or(AudioFormat::Mp3);
-    let split_mode = SPLIT_MODES.get(split_idx.max(0) as usize).map(|s| s.0).unwrap_or(AudioSplitMode::SingleFile);
-    let heading_level = get_text(hwnd, AE_ID_HEADING_LEVEL_BOX).trim().parse::<i32>().unwrap_or(1).max(1);
+    let output = selected_output(hwnd);
+    let (format, book) = match output {
+        OutputKind::Audio(f) => (f, None),
+        OutputKind::Book(k) => (AudioFormat::Mp3, Some(k)),
+    };
+    let split_mode = if book.is_some() {
+        AudioSplitMode::SingleFile
+    } else {
+        SPLIT_MODES.get(split_idx.max(0) as usize).map(|s| s.0).unwrap_or(AudioSplitMode::SingleFile)
+    };
+    let typed = get_text(hwnd, AE_ID_HEADING_LEVEL_BOX).trim().parse::<i32>().unwrap_or(1).clamp(1, 6);
+    let levels = HEADING_LEVELS.with(|c| c.borrow().clone());
+    let by_heading = matches!(split_mode, AudioSplitMode::SingleFileWithChapters | AudioSplitMode::SeparateFilesByHeading);
+    if by_heading && levels.as_ref().is_some_and(|l| l.is_empty()) {
+        framework::focus_control(hwnd, AE_ID_SPLIT_COMBO);
+        let _ = crate::show_message_box(hwnd, "This document has no headings to split at. Choose another way to split it.", WINDOW_TITLE);
+        return;
+    }
+    // A level the document has (the nearest one to what was typed).
+    let heading_level = match &levels {
+        Some(l) if !l.is_empty() => *l.iter().min_by_key(|v| ((**v - typed).abs(), **v)).unwrap(),
+        _ => typed,
+    };
     let pages_per_file = get_text(hwnd, AE_ID_PAGES_PER_FILE_BOX).trim().parse::<i32>().unwrap_or(20).max(1);
 
     let engine_idx = get_combo_sel(hwnd, AE_ID_ENGINE_COMBO);
@@ -474,6 +581,7 @@ fn do_ok(hwnd: HWND) {
     RESULT.with(|c| *c.borrow_mut() = Some(AudioExportChoice {
         format, split_mode, heading_level, pages_per_file,
         engine, voice_id, rate, volume, bitrate, priority, use_per_style, profile_id,
+        book, zip_folder: is_checked(hwnd, AE_ID_ZIP_CHECK),
     }));
     DONE.with(|c| c.set(true));
 }
@@ -486,6 +594,26 @@ unsafe extern "system" fn wndproc(
     match msg {
         WM_CLOSE => { DONE.with(|c| c.set(true)); windows::Win32::Foundation::LRESULT(0) }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { DONE.with(|c| c.set(true)); windows::Win32::Foundation::LRESULT(0) }
+        // The heading-level spin box steps only through the document's
+        // own heading levels (1, 2 and 4, say: not 3).
+        windows::Win32::UI::WindowsAndMessaging::WM_NOTIFY => {
+            let hdr = &*(lparam.0 as *const windows::Win32::UI::Controls::NMHDR);
+            if hdr.idFrom == AE_ID_HEADING_SPIN as usize && hdr.code == UDN_DELTAPOS {
+                let nm = &mut *(lparam.0 as *mut NmUpDown);
+                if let Some(levels) = HEADING_LEVELS.with(|c| c.borrow().clone()).filter(|l| !l.is_empty()) {
+                    let next = if nm.delta > 0 {
+                        levels.iter().copied().find(|&l| l > nm.pos)
+                    } else {
+                        levels.iter().rev().copied().find(|&l| l < nm.pos)
+                    };
+                    match next {
+                        Some(level) => nm.delta = level - nm.pos,
+                        None => return windows::Win32::Foundation::LRESULT(1), // no level that way
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = (wparam.0 >> 16) & 0xFFFF;
@@ -507,6 +635,20 @@ unsafe extern "system" fn wndproc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+const UDM_SETBUDDY: u32 = 0x0400 + 105;
+const UDM_SETRANGE32: u32 = 0x0400 + 111;
+const UDM_SETPOS32: u32 = 0x0400 + 113;
+/// UDN_FIRST (-721) - 1.
+const UDN_DELTAPOS: u32 = (-722i32) as u32;
+
+/// The up-down control's notification (NMUPDOWN).
+#[repr(C)]
+struct NmUpDown {
+    hdr: windows::Win32::UI::Controls::NMHDR,
+    pos: i32,
+    delta: i32,
 }
 
 fn get_combo_sel(hwnd: HWND, id: i32) -> i32 {

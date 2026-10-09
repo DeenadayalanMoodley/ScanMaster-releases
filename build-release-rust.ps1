@@ -234,6 +234,23 @@ if (-not (Test-Path $DtwainDll)) {
     }
 }
 
+# EPUBCheck (W3C's EPUB validator) checks every EPUB talking book Save as
+# Audio makes; it runs on tools\jre. Staged every build from tools\epubcheck
+# (installer\stage-epubcheck.ps1 downloads it there).
+$EpubcheckJar = Join-Path $ToolsDir "epubcheck\epubcheck.jar"
+if (-not (Test-Path $EpubcheckJar)) {
+    $epubcheckSrc = @(
+        (Join-Path $RepoRoot "tools\epubcheck"),
+        (Join-Path $RepoRoot "tools-src\epubcheck")
+    ) | Where-Object { Test-Path (Join-Path $_ "epubcheck.jar") } | Select-Object -First 1
+    if ($epubcheckSrc) {
+        Copy-Item $epubcheckSrc (Join-Path $ToolsDir "epubcheck") -Recurse -Force
+        Write-Host "  Staged tools\epubcheck (EPUB checking)"
+    } else {
+        Write-Warning "EPUBCheck not found - EPUB talking books get ScanMaster's own check only. Run installer\stage-epubcheck.ps1 first."
+    }
+}
+
 # ---------------------------------------------------------------------------
 # 4b. Stage the Qt6 editor shim + Qt runtime alongside the app exe.
 #     As of v2.22 the Qt backend is the default at runtime, so the

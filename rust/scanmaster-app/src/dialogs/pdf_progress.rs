@@ -53,6 +53,8 @@ const PROG_WM_STATUS: u32 = 0x8018;
 
 pub(crate) enum FinishOutcome {
     Success,
+    /// Finished, with something to tell (a talking book's check, say).
+    Done(String),
     Cancelled,
     Failed(String),
 }
@@ -462,6 +464,19 @@ fn on_finished(hwnd: HWND, outcome: FinishOutcome) {
             }
             set_text(hwnd, PROG_ID_ETA, "Complete");
             framework::hide_dialog(hwnd);
+        }
+        FinishOutcome::Done(message) => {
+            framework::hide_dialog(hwnd);
+            let title = TITLE.with(|c| c.borrow().clone());
+            let owner = OWNER_HWND.with(|c| *c.borrow()).unwrap_or(hwnd);
+            let _ = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                    Some(owner),
+                    PCWSTR(framework::to_wide(&message).as_ptr()),
+                    PCWSTR(framework::to_wide(&title).as_ptr()),
+                    windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
+                )
+            };
         }
         FinishOutcome::Cancelled => {
             framework::hide_dialog(hwnd);

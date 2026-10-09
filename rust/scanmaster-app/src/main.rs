@@ -319,6 +319,7 @@ const ID_FORMAT_CHAR_SPEAKER3: usize = 1442;
 const ID_FORMAT_CHAR_SPEAKER4: usize = 1443;
 const ID_FORMAT_CHAR_STYLES: usize = 1444;
 const ID_FORMAT_CHAR_REMOVE: usize = 1445;
+const ID_FORMAT_CHAR_IMAGE_DESCRIPTION: usize = 1446;
 
 // Tools menu. Word Count and Sort Lines are REAL, both composed from
 // existing text-op primitives (`get_text_range`/`replace_range`) with no
@@ -2456,6 +2457,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("format.char_speaker1", ID_FORMAT_CHAR_SPEAKER1), ("format.char_speaker2", ID_FORMAT_CHAR_SPEAKER2),
     ("format.char_speaker3", ID_FORMAT_CHAR_SPEAKER3), ("format.char_speaker4", ID_FORMAT_CHAR_SPEAKER4),
     ("format.char_styles", ID_FORMAT_CHAR_STYLES), ("format.char_remove", ID_FORMAT_CHAR_REMOVE),
+    ("format.char_image_description", ID_FORMAT_CHAR_IMAGE_DESCRIPTION),
     ("edit.delete", ID_EDIT_DELETE), ("edit.delete_prev_char", ID_EDIT_DELETE_PREV_CHAR),
     ("edit.delete_word", ID_EDIT_DELETE_WORD), ("edit.delete_prev_word", ID_EDIT_DELETE_PREV_WORD),
     ("edit.select_current_page", ID_EDIT_SELECT_CURRENT_PAGE),
@@ -2687,6 +2689,7 @@ unsafe fn char_style_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
     append_str(menu, ID_FORMAT_CHAR_SPEAKER2, "Speaker &2");
     append_str(menu, ID_FORMAT_CHAR_SPEAKER3, "Speaker &3");
     append_str(menu, ID_FORMAT_CHAR_SPEAKER4, "Speaker &4");
+    append_str(menu, ID_FORMAT_CHAR_IMAGE_DESCRIPTION, "&Image Description");
     append_sep(menu);
     append_str(menu, ID_FORMAT_CHAR_STYLES, "&Other Character Styles…");
     append_str(menu, ID_FORMAT_CHAR_REMOVE, "&Remove Character Style");
@@ -4498,6 +4501,11 @@ fn open_new_tab(
     file_path: Option<std::path::PathBuf>,
     tab_label: String,
 ) {
+    // A page's AI description (PDF import) is shown as text, so it is read.
+    let document = document.map(|mut d| {
+        d.show_page_descriptions();
+        d
+    });
     let handle = match create_tab_editor_handle(hwnd_frame) {
         Ok(h) => h,
         Err(e) => {
@@ -6557,6 +6565,25 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
     };
     // Equations are read as MathCAT speaks them.
     let blocks = speech_manager::with_math_blocks(editor, base_offset, blocks);
+    // Pictures are read as their descriptions.
+    let image_look = crate::preferences_db_for_dialogs().and_then(|db| {
+        let profile = db.get_active_speech_profile().ok().flatten()?;
+        let e = db
+            .get_element_speech_styles(profile.id)
+            .ok()?
+            .into_iter()
+            .find(|e| e.element.eq_ignore_ascii_case(scanmaster_core::builtin_styles::IMAGE_DESCRIPTION))?;
+        let voices: std::collections::HashSet<String> = speech_manager::voices_for_engine(&engine).into_iter().map(|(_, id)| id).collect();
+        Some(speech_manager::StyledTextBlock {
+            voice_id: Some(e.voice_id.clone()).filter(|v| voices.contains(v)),
+            rate: Some(e.rate).filter(|&r| r != 0),
+            pause_before_ms: e.pause_before_ms,
+            pause_after_ms: e.pause_after_ms,
+            effects: e.effects,
+            ..Default::default()
+        })
+    });
+    let blocks = speech_manager::with_image_blocks(editor, base_offset, &text, blocks, image_look.as_ref());
     speech_manager::mark_read_step("element styles checked");
 
     // Every engine, styled or not, is rendered ahead and played back to back
@@ -6981,24 +7008,66 @@ fn do_save_as_audio(hwnd: HWND) {
         return;
     }
 
-    let Some(choice) = dialogs::audio_export::show_audio_export_dialog(hwnd) else {
+    // The heading levels the document has, for the heading-level spin box.
+    let mut heading_levels: Vec<i32> = doc
+        .pages
+        .iter()
+        .flat_map(|p| &p.blocks)
+        .filter(|b| b.block_kind == scanmaster_core::BlockType::Heading)
+        .map(|b| b.level)
+        .collect();
+    heading_levels.sort_unstable();
+    heading_levels.dedup();
+    let Some(choice) = dialogs::audio_export::show_audio_export_dialog(hwnd, Some(heading_levels)) else {
         println!("[scanmaster-app] File > Save as Audio cancelled");
         return;
     };
 
-    use scanmaster_core::audio_export::AudioSplitMode;
-    let separate_files = matches!(choice.split_mode, AudioSplitMode::SeparateFilesByHeading | AudioSplitMode::SeparateFilesByPageCount);
+    // A book is moved through by heading: say what is wrong with the
+    // headings first (the book corrects skipped levels itself).
+    if choice.book.is_some() {
+        let issues = scanmaster_core::talking_book::heading_issues(&doc);
+        if !issues.is_empty() {
+            let shown: Vec<String> = issues.iter().take(8).map(|i| format!("- {i}")).collect();
+            let more = if issues.len() > 8 { format!("\n(and {} more)", issues.len() - 8) } else { String::new() };
+            let text = format!(
+                "The document's headings have problems, which make the book harder to move through by heading:\n\n{}{more}\n\n\
+                 Make the book anyway? ScanMaster corrects the levels in the book (a skipped level becomes the next one down).\n\
+                 Choose No to fix the headings first (Review > Check Heading Structure).",
+                shown.join("\n")
+            );
+            let yes = unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONWARNING, MB_YESNO};
+                MessageBoxW(Some(hwnd), PCWSTR(to_wide(&text).as_ptr()), PCWSTR(to_wide("Save as Audio").as_ptr()), MB_YESNO | MB_ICONWARNING) == IDYES
+            };
+            if !yes {
+                return;
+            }
+        }
+    }
 
-    let output = if separate_files {
-        let Some(dir) = dialogs::batch_audio::show_folder_dialog(hwnd, "Choose an output folder") else { return };
-        audio_export_runner::AudioOutputTarget::Folder(dir)
+    // Named after the document's own file (its title if it has no file yet).
+    let stem = with_active_tab(|t| t.file_path.clone())
+        .flatten()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .or_else(|| Some(doc.metadata.title.trim().to_string()).filter(|t| !t.is_empty()))
+        .map(|s| audio_export_runner::sanitize_for_filename(&s))
+        .unwrap_or_else(|| "Untitled".to_string());
+
+    use scanmaster_core::talking_book::BookKind;
+    // Separate files and DAISY books go in a folder named after the file,
+    // inside the folder chosen.
+    let output = if choice.is_folder() {
+        let Some(dir) = dialogs::batch_audio::show_folder_dialog(hwnd, "Choose where to put the folder") else { return };
+        audio_export_runner::AudioOutputTarget::Folder(audio_export_runner::fresh_folder(dir.join(&stem)))
     } else {
-        let ext = choice.format.extension().trim_start_matches('.');
-        let Some(path) = show_save_audio_dialog(hwnd, ext) else { return };
+        let ext = if choice.book == Some(BookKind::Epub3) { "epub" } else { choice.format.extension().trim_start_matches('.') };
+        let Some(path) = show_save_audio_dialog(hwnd, ext, &stem) else { return };
         audio_export_runner::AudioOutputTarget::SingleFile(path)
     };
 
     let settings = audio_export_runner::AudioRenderSettings::from(&choice);
+    let (book, zip_folder) = (choice.book, choice.zip_folder);
     // Progress counts the parts the export renders (see `render_document_to_audio`).
     let cancel_flag = dialogs::pdf_progress::show_pdf_progress_dialog(hwnd, "Exporting Audio", "", "Rendering part", 1);
     let progress_hwnd_raw = dialogs::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
@@ -7007,9 +7076,31 @@ fn do_save_as_audio(hwnd: HWND) {
         let on_progress = |done: u32, total: u32| {
             dialogs::pdf_progress::report_progress(progress_hwnd_raw, done, total);
         };
-        let result = audio_export_runner::render_document_to_audio(&doc, &settings, output, &cancel_flag, &on_progress);
+        let folder = match &output {
+            audio_export_runner::AudioOutputTarget::Folder(dir) => Some(dir.clone()),
+            _ => None,
+        };
+        let target = match &output {
+            audio_export_runner::AudioOutputTarget::Folder(p) | audio_export_runner::AudioOutputTarget::SingleFile(p) => p.clone(),
+        };
+        // A book's check is told when it is done.
+        let mut report = None;
+        let result = match book {
+            Some(kind) => audio_export_runner::render_talking_book(&doc, &settings, kind, &target, &cancel_flag, &on_progress).map(|r| {
+                report = Some(format!("The {} was made: {}\n\n{r}", kind.name(), target.display()));
+            }),
+            None => audio_export_runner::render_document_to_audio(&doc, &settings, output, &cancel_flag, &on_progress),
+        };
+        // The folder in a zip too, when asked.
+        let result = match (result, folder) {
+            (Ok(()), Some(dir)) if zip_folder => audio_export_runner::zip_folder(&dir).map(|_| ()),
+            (r, _) => r,
+        };
         let outcome = match result {
-            Ok(()) => dialogs::pdf_progress::FinishOutcome::Success,
+            Ok(()) => match report {
+                Some(r) => dialogs::pdf_progress::FinishOutcome::Done(r),
+                None => dialogs::pdf_progress::FinishOutcome::Success,
+            },
             Err(e) if e == "cancelled" => dialogs::pdf_progress::FinishOutcome::Cancelled,
             Err(e) => dialogs::pdf_progress::FinishOutcome::Failed(e),
         };
@@ -7157,10 +7248,14 @@ fn post_message_box(hwnd_raw: usize, text: &str, title: &str) {
 }
 
 /// Show a simple Save File dialog for audio output.
-fn show_save_audio_dialog(hwnd: HWND, ext: &str) -> Option<std::path::PathBuf> {
+/// `stem`: the file name offered (the document's own, with `ext`).
+fn show_save_audio_dialog(hwnd: HWND, ext: &str, stem: &str) -> Option<std::path::PathBuf> {
     use windows::Win32::UI::Controls::Dialogs::*;
     let mut buf = [0u16; 260];
-    let filter_text = format!("{0} Audio\0*.{0}\0All Files\0*.*\0\0", ext.to_uppercase());
+    let suggested: Vec<u16> = format!("{stem}.{ext}").encode_utf16().take(buf.len() - 1).collect();
+    buf[..suggested.len()].copy_from_slice(&suggested);
+    let kind = if ext.eq_ignore_ascii_case("epub") { "EPUB book" } else { "Audio" };
+    let filter_text = format!("{0} {kind}\0*.{0}\0All Files\0*.*\0\0", ext.to_uppercase());
     let filter = to_wide(&filter_text);
     let def_ext = to_wide(ext);
     let mut ofn = OPENFILENAMEW {
@@ -8257,6 +8352,12 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             if let Some(style) = char_styles::find(name) {
                 with_active_editor(|editor| char_styles::apply(editor, &style));
                 announce_for_screen_reader(format!("{name} applied"));
+            }
+        }
+        ID_FORMAT_CHAR_IMAGE_DESCRIPTION => {
+            if let Some(style) = char_styles::find(scanmaster_core::builtin_styles::IMAGE_DESCRIPTION) {
+                with_active_editor(|editor| char_styles::apply(editor, &style));
+                announce_for_screen_reader("Image Description applied".to_string());
             }
         }
         ID_FORMAT_CHAR_STYLES => dialogs::styles::show_styles_dialog(hwnd),

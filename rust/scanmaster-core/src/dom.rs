@@ -611,6 +611,39 @@ pub fn fill_header_fields(blocks: &[Block], page: usize, pages: usize, date: &st
 }
 
 impl Document {
+    /// Puts each page's description (`Page::image_alt`: PDF import's "Describe
+    /// images" describes the pictures on a scanned page there) into the page
+    /// as a paragraph, "Image description: ...", unless its text is already
+    /// on the page. Kept only on the page, it was never shown, read aloud or
+    /// put in audio.
+    pub fn show_page_descriptions(&mut self) {
+        fn squash(s: &str) -> String {
+            s.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+        for page in &mut self.pages {
+            let Some(description) = page.image_alt.as_deref().map(squash).filter(|d| !d.is_empty()) else { continue };
+            let page_text = squash(&page.blocks.iter().flat_map(|b| b.runs.iter().map(|r| r.text.as_str())).collect::<Vec<_>>().join(" "));
+            if page_text.contains(&description) {
+                continue;
+            }
+            page.blocks.push(Block {
+                block_kind: BlockType::Paragraph,
+                style: "Normal".to_string(),
+                // In the Image Description style, read in its own voice.
+                runs: vec![
+                    Run {
+                        text: "Image description: ".to_string(),
+                        bold: true,
+                        char_style: Some(crate::builtin_styles::IMAGE_DESCRIPTION.to_string()),
+                        ..Default::default()
+                    },
+                    Run { text: description, char_style: Some(crate::builtin_styles::IMAGE_DESCRIPTION.to_string()), ..Default::default() },
+                ],
+                ..Default::default()
+            });
+        }
+    }
+
     /// Whether any page gets a header or footer.
     pub fn has_headers_footers(&self) -> bool {
         let hf = &self.header_footer;
@@ -652,6 +685,25 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_descriptions_become_text_once() {
+        let mut doc = Document {
+            pages: vec![
+                Page { image_alt: Some("A bar chart of\nsales by year".into()), blocks: vec![Block { runs: vec![Run { text: "Sales".into(), ..Default::default() }], ..Default::default() }], ..Default::default() },
+                Page { image_alt: Some("  ".into()), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        doc.show_page_descriptions();
+        assert_eq!(doc.pages[0].blocks.len(), 2);
+        assert_eq!(doc.pages[0].blocks[1].runs[1].text, "A bar chart of sales by year");
+        assert_eq!(doc.pages[0].blocks[1].runs[1].char_style.as_deref(), Some("Image Description"));
+        assert!(doc.pages[1].blocks.is_empty(), "a blank description adds nothing");
+        // Opened again (it's now in the text): not added twice.
+        doc.show_page_descriptions();
+        assert_eq!(doc.pages[0].blocks.len(), 2);
+    }
 
     #[test]
     fn header_fields_are_filled_in_any_case() {

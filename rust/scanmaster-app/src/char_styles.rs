@@ -33,6 +33,23 @@ pub(crate) fn find(name: &str) -> Option<Style> {
 
 /// Puts `style` on the selection: its name, and whatever formatting it
 /// carries (only what it turns on - a plain style changes nothing visible).
+/// Inserts a long picture description (HTML) after the paragraph at the
+/// caret and marks it with the Image Description style, so it is read in
+/// that element's voice. The caret ends after it, as before.
+pub(crate) fn insert_image_description(editor: &dyn crate::editor_backend::EditorBackend, html: &str) -> bool {
+    use crate::editor_backend::SelectionRange;
+    let before = editor.document_length();
+    if !editor.insert_html_after_paragraph(html) {
+        return false;
+    }
+    let end = editor.selection().end;
+    let start = (end - (editor.document_length() - before)).max(0);
+    editor.set_selection(SelectionRange { start, end });
+    editor.set_char_style(Some(scanmaster_core::builtin_styles::IMAGE_DESCRIPTION));
+    editor.set_selection(SelectionRange { start: end, end });
+    true
+}
+
 pub(crate) fn apply(editor: &dyn crate::editor_backend::EditorBackend, style: &Style) {
     editor.set_char_style(Some(&style.name));
     if let Some(face) = style.font_face.as_deref().filter(|f| !f.is_empty()) {

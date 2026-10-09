@@ -281,7 +281,7 @@ fn do_apply(hwnd: HWND) {
             if editor.image_at(pos).is_some_and(|i| i.alt_text.as_deref().unwrap_or("").trim().is_empty()) {
                 editor.set_image_alt_text_at(pos, "Described in the text after the image.");
             }
-            Some(editor.insert_html_after_paragraph(&html))
+            Some(crate::char_styles::insert_image_description(editor, &html))
         })
         .flatten();
         match inserted {

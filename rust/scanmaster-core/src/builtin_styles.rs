@@ -85,8 +85,15 @@ pub fn all() -> Vec<Style> {
         character_style("Speaker 2", None, None, None, None, None),
         character_style("Speaker 3", None, None, None, None, None),
         character_style("Speaker 4", None, None, None, None, None),
+        // Descriptions of pictures (alt text, long descriptions, PDF
+        // import's page descriptions): a voice of their own in Speech
+        // Settings > Document Elements.
+        character_style(IMAGE_DESCRIPTION, None, None, None, None, None),
     ]
 }
+
+/// The character style of picture descriptions, read in its own voice.
+pub const IMAGE_DESCRIPTION: &str = "Image Description";
 
 /// Mirrors `BuiltinStyles.CreateDefault()`. Note: the C# dictionary is
 /// case-insensitive (`StringComparer.OrdinalIgnoreCase`); this map is

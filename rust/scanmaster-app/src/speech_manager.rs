@@ -455,6 +455,8 @@ pub(crate) struct StyledTextBlock {
     /// An equation's MathML: the stretch is read as MathCAT speaks it, not
     /// as its characters.
     pub math: Option<String>,
+    /// What to say instead of the stretch's text (an image: its alt text).
+    pub say: Option<String>,
 }
 
 /// Real port of C#'s `MainWindow.BuildStyledBlocksNative`: walks the
@@ -517,6 +519,7 @@ pub(crate) fn build_styled_blocks(
             pause_after_ms: elem.pause_after_ms,
             effects: elem.effects,
             math: None,
+            say: None,
         });
     }
     // Character (inline) styles - each speaker in a dialogue - inside
@@ -537,6 +540,7 @@ pub(crate) fn build_styled_blocks(
             pause_after_ms: elem.pause_after_ms,
             effects: elem.effects,
             math: None,
+            say: None,
         });
     }
     overlay_styled_blocks(blocks, inline)
@@ -572,6 +576,47 @@ pub(crate) fn with_math_blocks(editor: &dyn EditorBackend, start_from: i32, bloc
     overlay_styled_blocks(blocks, math)
 }
 
+/// The pictures in `text` (the text being read, from `start_from`) laid
+/// over `blocks`: each read as "Image: " and its alt text (its
+/// description) - in the Image Description element's voice, rate, pauses
+/// and effects (`look`) when the profile has them, else in the voice of the
+/// style it sits in. A picture is one object character in the text, so its
+/// description used to be skipped.
+pub(crate) fn with_image_blocks(
+    editor: &dyn EditorBackend,
+    start_from: i32,
+    text: &str,
+    blocks: Vec<StyledTextBlock>,
+    look: Option<&StyledTextBlock>,
+) -> Vec<StyledTextBlock> {
+    let mut images = Vec::new();
+    for (rel, unit) in text.encode_utf16().enumerate() {
+        if unit != 0xFFFC {
+            continue;
+        }
+        let rel = rel as i32;
+        let Some(alt) = editor.image_at(start_from + rel).and_then(|i| i.alt_text).map(|a| a.trim().to_string()).filter(|a| !a.is_empty()) else { continue };
+        let around = look.or_else(|| blocks.iter().find(|b| b.rel_start <= rel && b.rel_end > rel));
+        images.push(StyledTextBlock {
+            rel_start: rel,
+            rel_end: rel + 1,
+            voice_id: around.and_then(|b| b.voice_id.clone()),
+            rate: around.and_then(|b| b.rate),
+            effects: around.map(|b| b.effects).unwrap_or_default(),
+            pause_before_ms: look.map_or(0, |l| l.pause_before_ms),
+            pause_after_ms: look.map_or(0, |l| l.pause_after_ms),
+            say: Some(format!("Image: {alt}")),
+            ..Default::default()
+        });
+    }
+    if images.is_empty() {
+        return blocks;
+    }
+    let mut blocks = blocks;
+    blocks.sort_by_key(|b| b.rel_start);
+    overlay_styled_blocks(blocks, images)
+}
+
 /// `inline` styled stretches laid over `paragraphs` (both sorted, neither
 /// overlapping itself): a paragraph block is cut around each stretch in it,
 /// keeping its pause before on its first piece and its pause after on its
@@ -605,6 +650,7 @@ pub(crate) fn overlay_styled_blocks(paragraphs: Vec<StyledTextBlock>, mut inline
                 pause_after_ms: if k + 1 == n && e == p.rel_end { p.pause_after_ms } else { 0 },
                 effects: p.effects,
                 math: None,
+                say: None,
             });
         }
     }
@@ -682,7 +728,7 @@ fn plan_pieces(
     let mut chunk_styles: Vec<Option<usize>> = Vec::new();
     for (start, end, style) in segments {
         // An equation is spoken whole.
-        if style.is_some_and(|bi| blocks[bi].math.is_some()) {
+        if style.is_some_and(|bi| blocks[bi].math.is_some() || blocks[bi].say.is_some()) {
             chunks.push((start, end));
             chunk_styles.push(style);
             continue;
@@ -725,6 +771,7 @@ pub(crate) fn test_voice(engine: &str, voice_id: &str, text: &str, effects: scan
         pause_after_ms: 0,
         effects: Default::default(),
         math: None,
+        say: None,
     };
     let text = text.to_string();
     std::thread::spawn(move || speak_multi_engine_with_tracking(engine, text, 0, 0, cancel, output, rate, vec![block]));
@@ -966,7 +1013,11 @@ fn render_chunks(
         let piece = utf16_slice(text, start, end);
         // An equation: what MathCAT says for it. Its words can't be followed
         // in the text, so the caret stays at its start.
-        let equation = style.and_then(|b| b.math.as_deref()).map(|m| crate::math_speech::speak_or(m, &piece));
+        // (Or a picture: its description.)
+        let equation = style
+            .and_then(|b| b.math.as_deref())
+            .map(|m| crate::math_speech::speak_or(m, &piece))
+            .or_else(|| style.and_then(|b| b.say.clone()));
         let is_equation = equation.is_some();
         let piece = equation.unwrap_or(piece);
         let tags_before = if is_equation { Vec::new() } else { std::mem::take(&mut open_tags) };
@@ -2855,6 +2906,7 @@ mod plan_pieces_tests {
             pause_after_ms: 700,
             effects: Default::default(),
             math: None,
+            say: None,
         }];
         let (chunks, styles, pauses) = plan_pieces(text, &blocks, "sentence", 100, 300);
         let pieces: Vec<String> = chunks.iter().map(|&(s, e)| String::from_utf16_lossy(&units[s as usize..e as usize]).trim().to_string()).collect();
@@ -2875,7 +2927,7 @@ mod overlay_tests {
     use super::*;
 
     fn block(s: i32, e: i32, voice: &str, before: i32, after: i32) -> StyledTextBlock {
-        StyledTextBlock { rel_start: s, rel_end: e, voice_id: Some(voice.into()), rate: None, pause_before_ms: before, pause_after_ms: after, effects: Default::default(), math: None }
+        StyledTextBlock { rel_start: s, rel_end: e, voice_id: Some(voice.into()), rate: None, pause_before_ms: before, pause_after_ms: after, effects: Default::default(), math: None, say: None }
     }
 
     /// Two speakers inside a narrated paragraph: the paragraph is cut around

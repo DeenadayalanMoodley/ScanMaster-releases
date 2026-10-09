@@ -307,7 +307,7 @@ fn apply_pending(hwnd: HWND) {
                 let caret = editor.selection();
                 let before = editor.document_length();
                 editor.set_selection(crate::editor_backend::SelectionRange { start: position, end: position });
-                let inserted = editor.insert_html_after_paragraph(&super::describe_image::long_description_html(&text));
+                let inserted = crate::char_styles::insert_image_description(editor, &super::describe_image::long_description_html(&text));
                 let grown = editor.document_length() - before;
                 let shift = |p: i32| if p > position { p + grown } else { p };
                 editor.set_selection(crate::editor_backend::SelectionRange { start: shift(caret.start), end: shift(caret.end) });

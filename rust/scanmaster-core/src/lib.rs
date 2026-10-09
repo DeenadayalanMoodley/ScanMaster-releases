@@ -30,6 +30,7 @@ pub mod mobi;
 pub mod ocr;
 pub mod pdf;
 pub mod tagged_pdf;
+pub mod talking_book;
 pub mod piper;
 pub mod rtf;
 pub mod smdx;
