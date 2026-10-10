@@ -43,6 +43,9 @@
 <li><a href="#save-your-book-as-audio">Save your book as audio</a><ul>
 <li><a href="#talking-books">Talking books: DAISY and EPUB 3</a></li>
 </ul></li>
+<li><a href="#hear-formatting-with-earcons">Hear formatting with earcons</a><ul>
+<li><a href="#earcon-presets">Earcon presets</a></li>
+</ul></li>
 <li><a href="#fix-how-a-word-is-pronounced">Fix how a word is pronounced</a></li>
 <li><a href="#move-around-the-window-f6">Move around the window (F6)</a></li>
 <li><a href="#browse-mode-jump-between-elements-with-one-letter">Browse mode — jump between elements with one letter</a></li>
@@ -292,6 +295,39 @@ ticked); an EPUB is named after the book.</div>
 <p>Audio export uses a helper program called <strong>ffmpeg</strong> for every format except WAV. If it
 is missing, only WAV will work; ask whoever installed Scan Master to add it (it ships in
 <code>tools\ffmpeg\</code>).</p>
+
+<h2 id="hear-formatting-with-earcons">Hear formatting with earcons</h2>
+<p>Earcons are short sounds that tell you what the cursor has reached, without words getting in the
+way of what your screen reader says. As you move through the text you hear, for example:</p>
+<ul>
+  <li>a rising pair of notes where <strong>bold</strong> starts and a falling pair where it ends (and
+      their own sounds for italic, underline, strikethrough, superscript, subscript and highlighting);</li>
+  <li>a note for each heading level (higher for Heading 1, lower for Heading 6);</li>
+  <li>sounds where a list, a table or a quote starts and ends, at a link, at a picture, and where the
+      text colour changes;</li>
+  <li>a chime on a comment and a bell on a bookmark, with softer sounds when you move onto a line
+      that has one (see <a href="comments_and_review.html#hear-comments">Hear where comments are</a>).</li>
+</ul>
+<p>Earcons play when you move the cursor, not while you type, and (if you want) during Read All.</p>
+
+<h3 id="earcon-presets">Earcon presets</h3>
+<p>Which sound each event makes is an <strong>earcon preset</strong>. Choose and change them in
+<strong>Tools &rsaquo; Preferences &rsaquo; Earcons</strong>:</p>
+<ul>
+  <li><strong>Standard</strong> (built in) has a sound for nearly everything;
+      <strong>Essentials</strong> (built in) keeps only comments, bookmarks, headings, lists, tables,
+      links and pictures.</li>
+  <li>To change sounds, choose an event in the list and pick its <strong>Sound</strong>: one of the
+      built-in sounds, <em>None</em>, or a WAV file of your own (<strong>Browse</strong>). Each sound
+      plays as you choose it, and <strong>Play</strong> plays it again. Changing a built-in preset
+      first makes your own copy of it (for example &ldquo;My Standard&rdquo;), so the built-in ones
+      never change.</li>
+  <li><strong>New</strong> makes a copy of the preset shown under a new name; <strong>Rename</strong>
+      and <strong>Delete</strong> work on your own presets.</li>
+  <li><strong>Export</strong> saves a preset as a single <code>.smearcons</code> file, with any sound
+      files you chose inside it, to share with other people; <strong>Import</strong> adds a preset
+      someone has shared with you.</li>
+</ul>
 
 <h2 id="fix-how-a-word-is-pronounced">Fix how a word is pronounced</h2>
 <ol>

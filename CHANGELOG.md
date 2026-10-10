@@ -100,6 +100,85 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.31] - 2026-10-10
+
+### Added
+
+- **Earcons: hear formatting as you move.** Short sounds tell you what
+  the cursor has reached: bold, italic, underline, strikethrough,
+  superscript, subscript and highlighting starting and ending; each
+  heading level; lists, tables and quotes starting and ending; links,
+  pictures, text colour changes; comments and bookmarks. They play when
+  you move the cursor (not while typing), and during Read All if you
+  want. Preferences > Earcons turns them on or off, sets their volume,
+  and chooses the earcon preset.
+- **Earcon presets you can share.** Standard and Essentials are built
+  in; make your own (changing a built-in one makes your copy), with any
+  of 32 built-in sounds or your own WAV files for each event. Export saves
+  a preset as one .smearcons file, sound files and all, to share; Import
+  adds one.
+- **Bookmarks stay on their text and are saved.** A bookmark is now on
+  the character at the cursor, so it moves with the text, and it is saved
+  in .smdx files (it used to be a position that drifted and was lost on
+  closing). Inserting one plays its sound and says "Bookmark ... added"
+  (no message box); Next / Previous Bookmark name each one ("2 of 4"),
+  play the bookmark sound and wrap round; reaching a bookmark gives a bell
+  and its name, a line with one a soft tick. Manage Bookmarks lists them
+  in text order with their text; Enter goes to one, Escape closes.
+
+- **You can hear comments.** When the cursor moves onto commented text
+  you hear a short chime and the comment is read out ("Comment by Sam:
+  check this date"); moving to a line with a comment on it gives a softer
+  note; during Read All you hear just the sounds. Inserting a comment
+  plays the chime and says "Comment added" (no more message box to
+  dismiss). Preferences > Speech > Comment feedback picks sound and
+  speech, sound only, speech only or off. The speaker-style and equation
+  announcements also now work for plain arrow-key moves, not just
+  selections.
+
+- **Comments and bookmarks in Word, web pages, EPUB, RTF, Markdown and
+  PDF.** Word (.docx): real Word comments (author, date, resolved) and
+  bookmarks, both ways - ones made in Word come in too (checked in Word
+  itself). Web pages and EPUB: a numbered link after each commented
+  passage, the comments listed at the end (an EPUB page of their own) with
+  links back, bookmarks as link targets; reopening brings them back
+  (EPUBCheck: no errors). RTF: comments with author and date, and
+  bookmarks, as Word reads them. Markdown: comments as footnotes,
+  bookmarks as link targets. PDF: numbered comments listed at the end,
+  bookmarks in the PDF's outline.
+
+### Changed
+
+- **Comments stay on their text and are saved.** A comment is now kept
+  on the words it is about (the selection, or the word at the cursor), so
+  it moves with them as you edit; it used to be a fixed position that
+  drifted, and comments were lost when the document was closed. They are
+  saved in .smdx files, and saved web pages show each comment on its
+  text. Next / Previous Comment go in text order, say "2 of 5" and wrap
+  round.
+- **Manage Comments works from the keyboard.** Tab now reaches every
+  button (the comment text box used to keep it), the buttons are always
+  available, the first comment is selected when it opens, Enter or a
+  double-click goes to the comment, and Escape closes. New Add button;
+  Resolve becomes Reopen on a resolved comment; Delete also takes the
+  comment off its text. The list is in text order and shows the text each
+  comment is on.
+- **Check Heading Structure: Enter goes, Escape closes.** The first
+  problem is selected; Enter (or a double-click) closes the list and puts
+  the cursor on that heading; Escape closes without moving the cursor.
+
+### Fixed
+
+- **RTF export put a stray space before plain text** (every run without
+  formatting started with one, so "Two paragraphs" came out with double
+  spaces).
+- **EPUB export of a document without a title or author was invalid**
+  (empty title and creator); it now uses "Untitled" and leaves the
+  creator out.
+- **Text with "&", "<" or ">" lost those characters when a .smdx
+  document was reopened** ("Fish & Chips" came back as "Fish  Chips"),
+  as did characters written as references. The reader now keeps them.
+
 ## [2.22.0-beta.30] - 2026-10-10
 
 ### Changed

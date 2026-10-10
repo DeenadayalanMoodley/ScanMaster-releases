@@ -31,7 +31,10 @@
 <h2 id="on-this-page">On this page</h2>
 <ul>
 <li><a href="#add-a-comment">Add a comment</a></li>
+<li><a href="#hear-comments">Hear where comments are</a></li>
 <li><a href="#move-between-comments">Move between comments</a></li>
+<li><a href="#manage-comments">Manage Comments</a></li>
+<li><a href="#comments-in-other-formats">Comments and bookmarks in other formats</a></li>
 <li><a href="#check-your-heading-structure">Check your heading structure</a></li>
 </ul>
 </nav>
@@ -41,19 +44,74 @@ text itself, and check that your heading structure makes sense before you publis
 
 <h2 id="add-a-comment">Add a comment</h2>
 <ol>
-  <li>Select the text the comment is about (or just place the cursor where it applies).</li>
+  <li>Select the text the comment is about, or just put the cursor on the word it is about.</li>
   <li>Choose <strong>Review &rsaquo; Insert Comment…</strong> (<kbd>Ctrl+Alt+M</kbd>).</li>
-  <li>Type the comment text and confirm. The commented text is marked, and a screen reader
-      announces &ldquo;Comment: your note&rdquo; when the cursor passes over it.</li>
+  <li>Type the comment and press <kbd>Enter</kbd>. You hear the comment sound and
+      &ldquo;Comment added&rdquo;; the cursor stays where it was.</li>
 </ol>
+<p>The comment is kept on its text, so it moves with the text as you edit around it, and it is
+saved with the document (in Scan Master&rsquo;s own <code>.smdx</code> format). In a saved web
+page the commented text shows the comment when you point at it.</p>
+
+<h2 id="hear-comments">Hear where comments are</h2>
+<ul>
+  <li>When the cursor moves onto commented text you hear the comment sound (a short rising
+      chime) and the comment is read out: &ldquo;Comment by Sam: check this date&rdquo;.</li>
+  <li>When you move to a line that has a comment somewhere on it, you hear a softer single
+      note, so you know there is something to find on that line.</li>
+  <li>During <strong>Read All</strong> you hear the sounds only, so they don&rsquo;t talk over the
+      reading.</li>
+  <li>Choose what you get in <strong>Tools &rsaquo; Preferences &rsaquo; Speech &rsaquo; Comment
+      feedback</strong>: <em>Sound and speech</em> (the standard), <em>Sound only</em>,
+      <em>Speech only</em> (says &ldquo;Has comment&rdquo; for a line with one) or <em>Off</em>. The
+      same setting covers bookmarks.</li>
+  <li>The sounds themselves come from your earcon preset (Preferences &rsaquo; Earcons), where you can
+      choose others or your own WAV files; see
+      <a href="speech_navigation.html#hear-formatting-with-earcons">Hear formatting with earcons</a>.</li>
+</ul>
 
 <h2 id="move-between-comments">Move between comments</h2>
 <ul>
-  <li><strong>Review &rsaquo; Next Comment</strong> / <strong>Previous Comment</strong> — jump the
-      cursor to each comment in turn.</li>
-  <li><strong>Review &rsaquo; Manage Comments…</strong> — opens a list of every comment in the
-      document; choose one to jump straight to it, edit its text, or delete it.</li>
+  <li><strong>Review &rsaquo; Next Comment</strong> / <strong>Previous Comment</strong> move the
+      cursor to each open comment in the order they come in the text, and read it out with its
+      number (&ldquo;2 of 5&rdquo;). After the last one they wrap round to the first.</li>
 </ul>
+
+<h2 id="manage-comments">Manage Comments</h2>
+<p><strong>Review &rsaquo; Manage Comments…</strong> lists every comment in the order they
+come in the text, with who wrote it, the comment and the text it is on. The first comment is
+selected when the list opens, and its text is shown in the <strong>Comment text</strong> box.
+<kbd>Tab</kbd> moves from the list to the comment text and on through every button.</p>
+<ul>
+  <li><strong>Go To</strong> (or <kbd>Enter</kbd> on the list, or a double-click) closes the
+      dialog and puts the cursor on the comment.</li>
+  <li><strong>Add…</strong> puts a new comment on the text selected in the document (or the word
+      at the cursor).</li>
+  <li><strong>Update</strong> saves your changes to the comment text.</li>
+  <li><strong>Resolve</strong> marks the comment as dealt with (Next and Previous Comment then
+      skip it); on a resolved comment the button is <strong>Reopen</strong>.</li>
+  <li><strong>Delete</strong> removes the comment, after asking, and takes it off its text.</li>
+  <li><strong>Close</strong> or <kbd>Escape</kbd> closes the dialog.</li>
+</ul>
+
+<h2 id="comments-in-other-formats">Comments and bookmarks in other formats</h2>
+<p>Comments and bookmarks are kept when you save in, and open, these formats:</p>
+<ul>
+  <li><strong>Word (.docx)</strong>: as Word&rsquo;s own comments (with the author, date, and whether
+      each is resolved) and bookmarks, both ways: comments and bookmarks made in Word come into Scan
+      Master too.</li>
+  <li><strong>Web page (.html) and EPUB</strong>: each commented passage is followed by a numbered
+      link (&ldquo;[1]&rdquo;) to the comment, the comments are listed under a &ldquo;Comments&rdquo;
+      heading at the end (in an EPUB, on a page of their own) with a link back to the text, and each
+      bookmark is a place links can go to. Opening the file in Scan Master again brings them back as
+      comments and bookmarks.</li>
+  <li><strong>RTF</strong>: as comments (with author and date) and bookmarks Word can read.</li>
+  <li><strong>Markdown</strong>: comments as footnotes (<code>[^comment-1]</code>), bookmarks as
+      places links can go to.</li>
+  <li><strong>PDF</strong>: each commented passage is followed by its number and the comments are listed
+      at the end; bookmarks are in the PDF&rsquo;s bookmarks (outline) under &ldquo;Bookmarks&rdquo;.</li>
+</ul>
+<p>Plain text keeps neither.</p>
 
 <h2 id="check-your-heading-structure">Check your heading structure</h2>
 <p>Good heading structure (a single Heading 1, no skipped levels, headings that actually
@@ -61,10 +119,12 @@ describe the section under them) is one of the biggest accessibility wins you ca
 screen reader users jump around long documents by heading.</p>
 <ol>
   <li>Choose <strong>Review &rsaquo; Check Heading Structure</strong>.</li>
-  <li>Scan Master lists any problems it finds — for example a Heading 3 that follows a Heading 1
-      with no Heading 2 in between, or a document with no headings at all.</li>
-  <li>Select an item in the list and press <strong>Go to Heading</strong> to jump straight to it
-      and fix it.</li>
+  <li>Scan Master lists any problems it finds, for example a Heading 3 that follows a Heading 1
+      with no Heading 2 in between. The first problem is selected.</li>
+  <li>Press <kbd>Enter</kbd> (or <strong>Go To</strong>, or double-click) to close the list and
+      put the cursor on that heading so you can fix it.</li>
+  <li>Press <kbd>Escape</kbd> (or <strong>Close</strong>) to close the list without moving the
+      cursor.</li>
 </ol>
 <!-- help:begin bottom -->
 </main>
