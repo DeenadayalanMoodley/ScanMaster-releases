@@ -241,6 +241,10 @@ struct RawFns {
     move_cell: FnMoveToCell,
     get_math_at: FnGetAtStr,
     insert_math: FnSet2Str,
+    set_link: FnSetStr,
+    get_link_ranges: FnGetPlain,
+    get_link_at: FnGetAtStr,
+    insert_link: FnSet2Str,
     copy: FnVoidOp,
     paste: FnVoidOp,
     select_all: FnVoidOp,
@@ -398,6 +402,10 @@ impl QtHost {
         let move_cell = sym!(FnMoveToCell, "smqh_editor_move_cell");
         let get_math_at = sym!(FnGetAtStr, "smqh_editor_get_math_at");
         let insert_math = sym!(FnSet2Str, "smqh_editor_insert_math");
+        let set_link = sym!(FnSetStr, "smqh_editor_set_link");
+        let get_link_ranges = sym!(FnGetPlain, "smqh_editor_get_link_ranges");
+        let get_link_at = sym!(FnGetAtStr, "smqh_editor_get_link_at");
+        let insert_link = sym!(FnSet2Str, "smqh_editor_insert_link");
         let copy = sym!(FnVoidOp, "smqh_editor_copy");
         let paste = sym!(FnVoidOp, "smqh_editor_paste");
         let select_all = sym!(FnVoidOp, "smqh_editor_select_all");
@@ -459,7 +467,7 @@ impl QtHost {
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
-                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, copy, paste, select_all,
+                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_link, get_link_ranges, get_link_at, insert_link, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
             }),
@@ -1180,6 +1188,54 @@ impl Editor {
     /// The id of the comment on the character at `position` (empty if none).
     pub fn comment_at(&self, position: i32) -> String {
         let f = self.host.fns.get_comment_at;
+        let needed = unsafe { f(self.raw, position, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return String::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, position, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+    }
+
+    /// Puts a hyperlink to `url` on the selection; `None` takes it off.
+    pub fn set_link(&self, url: Option<&str>) {
+        let mut u: Vec<u16> = url.unwrap_or("").encode_utf16().collect();
+        u.push(0);
+        unsafe { (self.host.fns.set_link)(self.raw, u.as_ptr()); }
+    }
+
+    /// Replaces the selection with `text` as a hyperlink to `url`.
+    pub fn insert_link(&self, url: &str, text: &str) {
+        let mut u: Vec<u16> = url.encode_utf16().collect();
+        u.push(0);
+        let mut t: Vec<u16> = text.encode_utf16().collect();
+        t.push(0);
+        unsafe { (self.host.fns.insert_link)(self.raw, u.as_ptr(), t.as_ptr()); }
+    }
+
+    /// Every hyperlink: (start, end, address).
+    pub fn link_ranges(&self) -> Vec<(i32, i32, String)> {
+        let f = self.host.fns.get_link_ranges;
+        let needed = unsafe { f(self.raw, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return Vec::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let start = parts.next()?.parse().ok()?;
+                let end = parts.next()?.parse().ok()?;
+                Some((start, end, parts.next()?.to_string()))
+            })
+            .collect()
+    }
+
+    /// The address of the hyperlink on the character at `position` (empty if none).
+    pub fn link_at(&self, position: i32) -> String {
+        let f = self.host.fns.get_link_at;
         let needed = unsafe { f(self.raw, position, std::ptr::null_mut(), 0) };
         if needed <= 0 {
             return String::new();

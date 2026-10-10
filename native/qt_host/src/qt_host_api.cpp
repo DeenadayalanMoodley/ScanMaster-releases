@@ -411,6 +411,32 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_comment_at(smqh_editor_t* editor, int
     return copyOut(reinterpret_cast<SmqhEditor*>(editor)->markAt(SmqhEditor::kCommentMark, position), buffer, capacity);
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_link(smqh_editor_t* editor, const wchar_t* url_utf16_or_null)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setLink(url_utf16_or_null ? QString::fromWCharArray(url_utf16_or_null) : QString());
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_link(smqh_editor_t* editor, const wchar_t* url_utf16, const wchar_t* text_utf16)
+{
+    if (!editor || !url_utf16 || !text_utf16) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->insertLink(QString::fromWCharArray(url_utf16), QString::fromWCharArray(text_utf16));
+    return SMQH_OK;
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_link_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->markRanges(SmqhEditor::kLinkMark), buffer, capacity);
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_link_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->markAt(SmqhEditor::kLinkMark, position), buffer, capacity);
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_bookmark(smqh_editor_t* editor, const wchar_t* name_utf16_or_null)
 {
     if (!editor) return SMQH_ERR_INVALID_ARG;

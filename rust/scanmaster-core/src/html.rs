@@ -375,6 +375,9 @@ fn append_runs(out: &mut String, runs: &[Run]) {
         if let Some(cs) = r.char_style.as_deref().filter(|s| !s.is_empty()) {
             t = format!("<span data-char-style=\"{}\">{t}</span>", esc_attr(cs));
         }
+        if let Some(url) = r.link.as_deref().filter(|u| !u.is_empty()) {
+            t = format!("<a href=\"{}\">{t}</a>", esc_attr(url));
+        }
         t = mark_run(r, t);
         out.push_str(&t);
     }
@@ -674,6 +677,8 @@ struct InlineFmt {
     comment_id: Option<String>,
     /// A bookmark (`<span data-bookmark="NAME">`, from the editor).
     bookmark: Option<String>,
+    /// A hyperlink (`<a href="...">`).
+    link: Option<String>,
 }
 
 impl InlineFmt {
@@ -686,6 +691,11 @@ impl InlineFmt {
         }
         if let Some(name) = attr_of(node, "data-bookmark").filter(|s| !s.is_empty()) {
             self.bookmark = Some(name.to_string());
+        }
+        if tag == "a" {
+            if let Some(href) = attr_of(node, "href").map(str::trim).filter(|h| !h.is_empty() && !h.starts_with('#')) {
+                self.link = Some(href.to_string());
+            }
         }
         match tag {
             "b" | "strong" => self.bold = true,
@@ -705,6 +715,7 @@ impl InlineFmt {
             char_style: self.char_style.clone(),
             comment_id: self.comment_id.clone(),
             bookmark: self.bookmark.clone(),
+            link: self.link.clone(),
             bold: self.bold,
             italic: self.italic,
             underline: self.underline,

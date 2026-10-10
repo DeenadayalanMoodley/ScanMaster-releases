@@ -481,6 +481,7 @@ fn write_run<W: std::io::Write>(writer: &mut Writer<W>, r: &Run) -> std::io::Res
     push_str_opt(&mut attrs, "math", &r.math);
     push_str_opt(&mut attrs, "comment-id", &r.comment_id);
     push_str_opt(&mut attrs, "bookmark", &r.bookmark);
+    push_str_opt(&mut attrs, "link", &r.link);
     push_str_opt(&mut attrs, "note-ref", &r.note_ref);
     if r.bold {
         attrs.push(("bold".to_string(), "true".to_string()));
@@ -776,6 +777,7 @@ fn parse_run(e: &XmlNode) -> Run {
         math: e.attr("math").filter(|m| !m.is_empty()).map(str::to_string),
         comment_id: e.attr("comment-id").filter(|m| !m.is_empty()).map(str::to_string),
         bookmark: e.attr("bookmark").filter(|m| !m.is_empty()).map(str::to_string),
+        link: e.attr("link").filter(|m| !m.is_empty()).map(str::to_string),
         note_ref: e.attr("note-ref").map(str::to_string),
         bold: attr_bool(e, "bold"),
         italic: attr_bool(e, "italic"),

@@ -84,6 +84,9 @@ pub struct Run {
     /// The name of the bookmark on this text (Insert > Bookmark).
     pub bookmark: Option<String>,
 
+    /// The address this text links to (Insert > Hyperlink).
+    pub link: Option<String>,
+
     // Character formatting.
     pub bold: bool,
     pub italic: bool,

@@ -97,14 +97,16 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, DocxError> {
 
     let has_comments = !doc.comments.is_empty();
     prepare_write_marks(doc);
+    WRITE_LINKS.with(|l| l.borrow_mut().clear());
     let document_xml = build_document_xml(doc, &footnote_ids, &endnote_ids);
     WRITE_MARKS.with(|m| *m.borrow_mut() = WriteMarks::default());
+    let links = WRITE_LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
     let document_xml = document_xml?;
     let styles_xml = build_styles_xml(&doc.styles)?;
     let core_xml = build_core_props_xml(&doc.metadata)?;
     let content_types = content_types_xml(has_footnotes, has_endnotes, has_comments);
     let root_rels = root_rels_xml();
-    let document_rels = document_rels_xml(has_footnotes, has_endnotes, has_comments);
+    let document_rels = document_rels_xml(has_footnotes, has_endnotes, has_comments, &links);
 
     let mut zip_buf = Cursor::new(Vec::new());
     {
@@ -175,6 +177,16 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
         .and_then(|b| crate::xmltree::parse(&b).ok())
         .map(|root| image_relationships(&root))
         .unwrap_or_default();
+    let links = read_zip_entry(&mut zip, "word/_rels/document.xml.rels")
+        .and_then(|b| crate::xmltree::parse(&b).ok())
+        .map(|root| {
+            root.children_named("Relationship")
+                .filter(|r| r.attr("Type").is_some_and(|t| t.ends_with("/hyperlink")))
+                .filter_map(|r| Some((r.attr("Id")?.to_string(), r.attr("Target")?.to_string())))
+                .collect::<HashMap<_, _>>()
+        })
+        .unwrap_or_default();
+    READ_LINKS.with(|l| *l.borrow_mut() = links);
     let mut image_data: HashMap<String, Vec<u8>> = HashMap::new();
     let body = document_root
         .child("body")
@@ -232,6 +244,7 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
         flush(&mut pages, &mut blocks);
     }
     READ_MARKS.with(|m| *m.borrow_mut() = ReadMarks::default());
+    READ_LINKS.with(|l| l.borrow_mut().clear());
 
     let mut merged_styles = crate::builtin_styles::create_default();
     if let Some(styles_bytes) = &styles_bytes {
@@ -677,6 +690,7 @@ fn build_document_xml(
         .create_element("w:document")
         .with_attribute(("xmlns:w", W_NS))
         .with_attribute(("xmlns:m", M_NS))
+        .with_attribute(("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"))
         .write_inner_content(|w| {
             let mut wrote_any = false;
             w.create_element("w:body").write_inner_content(|w| {
@@ -765,6 +779,18 @@ fn write_block_runs<W: std::io::Write>(
                 _ => omml,
             };
             w.write_event(Event::Text(BytesText::from_escaped(omml)))?;
+        } else if let Some(url) = run.link.as_deref().filter(|u| !u.is_empty() && run.note_ref.is_none()) {
+            let rid = WRITE_LINKS.with(|l| {
+                let mut l = l.borrow_mut();
+                let i = l.iter().position(|u| u == url).unwrap_or_else(|| {
+                    l.push(url.to_string());
+                    l.len() - 1
+                });
+                100 + i
+            });
+            w.create_element("w:hyperlink").with_attribute(("r:id", format!("rId{rid}").as_str())).write_inner_content(|w| {
+                write_run(w, run, block.lang.as_deref(), footnote_ids, endnote_ids)
+            })?;
         } else {
             write_run(w, run, block.lang.as_deref(), footnote_ids, endnote_ids)?;
         }
@@ -1034,9 +1060,18 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
         match c.name.as_str() {
             "r" => runs.extend(convert_run(c).map(marked)),
             "hyperlink" | "ins" | "smartTag" => {
+                let link = (c.name == "hyperlink").then(|| {
+                    c.attr("r:id")
+                        .and_then(|id| READ_LINKS.with(|l| l.borrow().get(id).cloned()))
+                        .map(|u| if let Some(a) = c.attr("w:anchor") { format!("{u}#{a}") } else { u })
+                        .or_else(|| c.attr("w:anchor").map(|a| format!("#{a}")))
+                }).flatten().filter(|u| !u.starts_with('#'));
                 for inner in &c.children {
                     if inner.name == "r" {
-                        runs.extend(convert_run(inner).map(marked));
+                        runs.extend(convert_run(inner).map(|mut r| {
+                            r.link = link.clone();
+                            r
+                        }).map(marked));
                     } else {
                         read_marker(inner);
                     }
@@ -1263,7 +1298,7 @@ fn root_rels_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>"#.to_string()
 }
 
-fn document_rels_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool) -> String {
+fn document_rels_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool, links: &[String]) -> String {
     let mut rels = String::new();
     rels.push_str(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#);
     let mut next_id = 2;
@@ -1286,6 +1321,13 @@ fn document_rels_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool
         next_id += 1;
         rels.push_str(&format!(
             r#"<Relationship Id="rId{next_id}" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/>"#
+        ));
+    }
+    for (i, url) in links.iter().enumerate() {
+        let target = url.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+        rels.push_str(&format!(
+            r#"<Relationship Id="rId{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{target}" TargetMode="External"/>"#,
+            100 + i
         ));
     }
     format!(
@@ -1344,6 +1386,10 @@ struct WriteMarks {
 }
 
 thread_local! {
+    /// Hyperlink addresses written so far (relationship `rId{100+index}`).
+    static WRITE_LINKS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Hyperlink relationship id -> address, while reading.
+    static READ_LINKS: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
     static WRITE_MARKS: std::cell::RefCell<WriteMarks> = std::cell::RefCell::new(WriteMarks::default());
     static READ_MARKS: std::cell::RefCell<ReadMarks> = std::cell::RefCell::new(ReadMarks::default());
 }
@@ -2021,6 +2067,26 @@ mod tests {
         assert_eq!(back.pages.len(), 2, "page break must start a new page");
         assert_eq!(page_text(&back.pages[0]), "First page");
         assert_eq!(page_text(&back.pages[1]), "Second page");
+    }
+
+    #[test]
+    fn hyperlinks_round_trip() {
+        let run = |t: &str, l: Option<&str>| Run { text: t.into(), link: l.map(str::to_string), ..Default::default() };
+        let doc = Document {
+            pages: vec![Page {
+                blocks: vec![Block { runs: vec![run("See ", None), run("the site", Some("https://example.com/a?b=1&c=2")), run(".", None)], ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let bytes = write_docx(&doc).unwrap();
+        let back = read_docx(&bytes, "t").unwrap();
+        let runs = &back.pages[0].blocks[0].runs;
+        let linked: Vec<_> = runs.iter().filter(|r| r.link.is_some()).collect();
+        assert_eq!(linked.len(), 1, "{runs:?}");
+        assert_eq!(linked[0].text, "the site");
+        assert_eq!(linked[0].link.as_deref(), Some("https://example.com/a?b=1&c=2"));
+        assert!(runs.iter().filter(|r| r.link.is_none()).map(|r| r.text.as_str()).collect::<String>().contains("See"));
     }
 
     #[test]

@@ -416,6 +416,20 @@ constexpr int kCommentProperty = QTextFormat::UserProperty + 4;
 // Character property holding the name of the bookmark on the character
 // (Insert > Bookmark), so the bookmark moves with the text.
 constexpr int kBookmarkProperty = QTextFormat::UserProperty + 5;
+// Character property holding a hyperlink's address (Insert > Hyperlink).
+constexpr int kLinkProperty = QTextFormat::UserProperty + 6;
+
+// How a hyperlink is drawn: blue and underlined.
+void styleAsLink(QTextCharFormat& f, bool on)
+{
+    if (on) {
+        f.setForeground(QColor(0x05, 0x63, 0xC1));
+        f.setFontUnderline(true);
+    } else {
+        f.clearProperty(QTextFormat::ForegroundBrush);
+        f.setFontUnderline(false);
+    }
+}
 
 // The host marks text in a character style as <a name="smqhcs:LEN:NAME">,
 // and an equation as <a name="smqhmath:LEN:MATHML"> (LEN its length in
@@ -430,7 +444,8 @@ void applyCharStyleAnchors(QTextDocument* doc)
     static const QString mathPrefix = QStringLiteral("smqhmath:");
     static const QString commentPrefix = QStringLiteral("smqhcmt:");
     static const QString bookmarkPrefix = QStringLiteral("smqhbm:");
-    struct Span { int start; int end; QString name; QString math; QTextCharFormat first; int firstLen; QString comment; QString bookmark; };
+    static const QString linkPrefix = QStringLiteral("smqhlnk:");
+    struct Span { int start; int end; QString name; QString math; QTextCharFormat first; int firstLen; QString comment; QString bookmark; QString link; };
     QVector<Span> spans;
     // "LEN:VALUE" -> VALUE, setting `end` from LEN when there is one.
     auto value = [](const QString& rest, int start, int& end) {
@@ -447,7 +462,7 @@ void applyCharStyleAnchors(QTextDocument* doc)
             if (!f.isValid()) continue;
             const QTextCharFormat cf = f.charFormat();
             if (!cf.isAnchor()) continue;
-            Span sp{ f.position(), f.position() + f.length(), QString(), QString(), cf, f.length(), QString(), QString() };
+            Span sp{ f.position(), f.position() + f.length(), QString(), QString(), cf, f.length(), QString(), QString(), QString() };
             for (const QString& n : cf.anchorNames()) {
                 if (n.startsWith(prefix))
                     sp.name = value(n.mid(prefix.size()), sp.start, sp.end);
@@ -457,8 +472,10 @@ void applyCharStyleAnchors(QTextDocument* doc)
                     sp.comment = value(n.mid(commentPrefix.size()), sp.start, sp.end);
                 else if (n.startsWith(bookmarkPrefix))
                     sp.bookmark = value(n.mid(bookmarkPrefix.size()), sp.start, sp.end);
+                else if (n.startsWith(linkPrefix))
+                    sp.link = value(n.mid(linkPrefix.size()), sp.start, sp.end);
             }
-            if (!sp.name.isEmpty() || !sp.math.isEmpty() || !sp.comment.isEmpty() || !sp.bookmark.isEmpty()) spans.push_back(sp);
+            if (!sp.name.isEmpty() || !sp.math.isEmpty() || !sp.comment.isEmpty() || !sp.bookmark.isEmpty() || !sp.link.isEmpty()) spans.push_back(sp);
         }
     }
     for (const Span& sp : spans) {
@@ -480,6 +497,10 @@ void applyCharStyleAnchors(QTextDocument* doc)
         if (!sp.math.isEmpty()) f.setProperty(kMathProperty, sp.math);
         if (!sp.comment.isEmpty()) f.setProperty(kCommentProperty, sp.comment);
         if (!sp.bookmark.isEmpty()) f.setProperty(kBookmarkProperty, sp.bookmark);
+        if (!sp.link.isEmpty()) {
+            f.setProperty(kLinkProperty, sp.link);
+            styleAsLink(f, true);
+        }
         c.mergeCharFormat(f);
     }
 }
@@ -1714,6 +1735,67 @@ void SmqhEditor::setMark(int offset, const QString& id)
     c.endEditBlock();
 }
 
+// Puts a hyperlink to `url` on the selection (drawn blue and underlined); an
+// empty `url` takes it off.
+void SmqhEditor::setLink(const QString& url)
+{
+    if (!m_edit || m_edit->isReadOnly()) return;
+    QTextCursor c = m_edit->textCursor();
+    if (!c.hasSelection()) return;
+    QTextDocument* doc = m_edit->document();
+    const int s = c.selectionStart(), e = c.selectionEnd();
+    struct Piece { int start; int end; QTextCharFormat fmt; };
+    QVector<Piece> pieces;
+    for (QTextBlock b = doc->findBlock(s); b.isValid() && b.position() < e; b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            if (!f.isValid()) continue;
+            const int fs = qMax(f.position(), s), fe = qMin(f.position() + f.length(), e);
+            if (fe <= fs) continue;
+            QTextCharFormat cf = f.charFormat();
+            if (url.isEmpty()) {
+                if (!cf.hasProperty(kLinkProperty)) continue;
+                cf.clearProperty(kLinkProperty);
+                styleAsLink(cf, false);
+            } else {
+                cf.setProperty(kLinkProperty, url);
+                styleAsLink(cf, true);
+            }
+            pieces.push_back({ fs, fe, cf });
+        }
+    }
+    c.beginEditBlock();
+    for (const Piece& p : pieces) {
+        QTextCursor pc(doc);
+        pc.joinPreviousEditBlock();
+        pc.setPosition(p.start);
+        pc.setPosition(p.end, QTextCursor::KeepAnchor);
+        pc.setCharFormat(p.fmt);
+        pc.endEditBlock();
+    }
+    c.endEditBlock();
+}
+
+// Replaces the selection with `text` as a hyperlink to `url`. Text typed
+// straight after it is not part of the link.
+void SmqhEditor::insertLink(const QString& url, const QString& text)
+{
+    if (!m_edit || m_edit->isReadOnly() || text.isEmpty()) return;
+    QTextCursor c = m_edit->textCursor();
+    c.beginEditBlock();
+    QTextCharFormat base = c.charFormat();
+    base.clearProperty(kLinkProperty);
+    styleAsLink(base, false);
+    QTextCharFormat f = base;
+    f.setProperty(kLinkProperty, url);
+    styleAsLink(f, true);
+    c.insertText(text, f);
+    c.endEditBlock();
+    c.setCharFormat(base);
+    m_edit->setTextCursor(c);
+    m_edit->setCurrentCharFormat(base);
+}
+
 // "start\tend\tid\n" for every stretch of text with mark `offset`.
 QString SmqhEditor::markRanges(int offset) const
 {
@@ -1892,6 +1974,7 @@ QString SmqhEditor::formatAt(int position) const
     if (va == QTextCharFormat::AlignSuperScript) line("superscript", QStringLiteral("1"));
     if (va == QTextCharFormat::AlignSubScript) line("subscript", QStringLiteral("1"));
     if (cf.isAnchor() && !cf.anchorHref().isEmpty()) line("link", cf.anchorHref());
+    else if (cf.hasProperty(kLinkProperty)) line("link", cf.property(kLinkProperty).toString());
     if (cf.background().style() != Qt::NoBrush) line("highlight", cf.background().color().name());
     if (cf.foreground().style() != Qt::NoBrush) line("colour", cf.foreground().color().name());
     const QStringList families = cf.fontFamilies().toStringList();
@@ -2109,7 +2192,7 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
         const bool on[] = {
             !inHeading && cf.fontWeight() >= QFont::DemiBold,
             cf.fontItalic(),
-            cf.fontUnderline(),
+            cf.fontUnderline() && !cf.hasProperty(kLinkProperty), // a link's underline is its look
             cf.fontStrikeOut(),
             va == QTextCharFormat::AlignSuperScript,
             va == QTextCharFormat::AlignSubScript,
@@ -2119,6 +2202,12 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
         const QString math = cf.property(kMathProperty).toString();
         const QString comment = cf.property(kCommentProperty).toString();
         const QString bookmark = cf.property(kBookmarkProperty).toString();
+        const QString link = cf.property(kLinkProperty).toString();
+        if (!link.isEmpty()) {
+            out += QStringLiteral("<a href=\"");
+            appendEscaped(out, link);
+            out += QStringLiteral("\">");
+        }
         if (!bookmark.isEmpty()) {
             out += QStringLiteral("<span data-bookmark=\"");
             appendEscaped(out, bookmark);
@@ -2148,6 +2237,7 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
         if (!charStyle.isEmpty()) out += QStringLiteral("</span>");
         if (!comment.isEmpty()) out += QStringLiteral("</span>");
         if (!bookmark.isEmpty()) out += QStringLiteral("</span>");
+        if (!link.isEmpty()) out += QStringLiteral("</a>");
     }
 }
 

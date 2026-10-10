@@ -207,6 +207,10 @@ impl EditorBackend for QtEditorRef {
     fn move_cell(&self, direction: i32) -> bool { self.0.move_cell(direction) }
     fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
     fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
+    fn set_link(&self, url: Option<&str>) { self.0.set_link(url) }
+    fn insert_link(&self, url: &str, text: &str) { self.0.insert_link(url, text) }
+    fn link_ranges(&self) -> Vec<(i32, i32, String)> { self.0.link_ranges() }
+    fn link_at(&self, position: i32) -> Option<String> { self.0.link_at(position) }
     fn copy(&self) { self.0.copy() }
     fn paste(&self) { self.0.paste() }
     fn select_all(&self) { self.0.select_all() }
@@ -473,6 +477,9 @@ pub(crate) fn build_html_chunks<'a>(
                 }
                 if let Some(id) = run.comment_id.as_deref().filter(|s| !s.is_empty()) {
                     anchors.push(("smqhcmt:", id));
+                }
+                if let Some(url) = run.link.as_deref().filter(|s| !s.is_empty()) {
+                    anchors.push(("smqhlnk:", url));
                 }
                 match (math, char_style) {
                     (Some(m), _) => anchors.push(("smqhmath:", m)),
@@ -1399,6 +1406,17 @@ pub trait EditorBackend {
     fn insert_math(&self, _mathml: &str, text: &str) {
         self.insert_at_caret(text);
     }
+    /// Puts a hyperlink to `url` on the selection; `None` takes it off.
+    fn set_link(&self, _url: Option<&str>) {}
+    /// Replaces the selection with `text` as a hyperlink to `url`. Without
+    /// hyperlink support, plain text.
+    fn insert_link(&self, _url: &str, text: &str) {
+        self.insert_at_caret(text);
+    }
+    /// Every hyperlink: (start, end, address).
+    fn link_ranges(&self) -> Vec<(i32, i32, String)> { Vec::new() }
+    /// The address of the hyperlink on the character at `position`.
+    fn link_at(&self, _position: i32) -> Option<String> { None }
     fn copy(&self);
     fn paste(&self);
     fn select_all(&self);
@@ -1657,6 +1675,10 @@ impl EditorBackend for QtEditor {
     fn move_cell(&self, direction: i32) -> bool { self.inner.move_cell(direction) }
     fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
     fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
+    fn set_link(&self, url: Option<&str>) { self.inner.set_link(url); }
+    fn insert_link(&self, url: &str, text: &str) { self.inner.insert_link(url, text); }
+    fn link_ranges(&self) -> Vec<(i32, i32, String)> { self.inner.link_ranges() }
+    fn link_at(&self, position: i32) -> Option<String> { Some(self.inner.link_at(position)).filter(|s| !s.is_empty()) }
     fn copy(&self) { self.inner.copy(); }
     fn paste(&self) { self.inner.paste(); }
     fn select_all(&self) { self.inner.select_all(); }

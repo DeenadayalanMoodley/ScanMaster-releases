@@ -376,6 +376,10 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_math_ranges(smqh_editor_t* editor, wc
 // "start\tend\tid\n" lines; at gives the id at `position`.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_comment(smqh_editor_t* editor, const wchar_t* id_utf16_or_null);
 SMQH_API int32_t SMQH_CALL smqh_editor_get_comment_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_link(smqh_editor_t* editor, const wchar_t* url_utf16_or_null);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_link(smqh_editor_t* editor, const wchar_t* url_utf16, const wchar_t* text_utf16);
+SMQH_API int32_t SMQH_CALL smqh_editor_get_link_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+SMQH_API int32_t SMQH_CALL smqh_editor_get_link_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 SMQH_API int32_t SMQH_CALL smqh_editor_get_comment_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 
 // Bookmarks: the bookmark's name as a property of its character (loaded

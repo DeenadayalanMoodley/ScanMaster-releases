@@ -135,6 +135,11 @@ public:
     // + kBookmarkMark (a bookmark's name).
     static constexpr int kCommentMark = 4;
     static constexpr int kBookmarkMark = 5;
+    // A hyperlink: its address is the mark (UserProperty + kLinkMark); the
+    // text is also drawn blue and underlined.
+    static constexpr int kLinkMark = 6;
+    void setLink(const QString& url);
+    void insertLink(const QString& url, const QString& text);
     void setMark(int offset, const QString& id);
     QString markRanges(int offset) const;
     QString markAt(int offset, int position) const;

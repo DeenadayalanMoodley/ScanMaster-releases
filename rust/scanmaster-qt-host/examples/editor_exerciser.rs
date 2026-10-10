@@ -487,6 +487,36 @@ fn main() -> ExitCode {
             || format!("expected 0x000080, got 0x{fg:06X}"));
 
         // --- cleanup ---
+        // --- hyperlinks ---
+        editor.set_plain_text("See ").ok();
+        editor.set_selection(4, 4);
+        editor.insert_link("https://example.com/x?a=1&b=2", "the site");
+        pump(&host, 1);
+        editor.insert_at_caret(" now");
+        pump(&host, 1);
+        let lr = editor.link_ranges();
+        report.check("insert_link makes one link range", lr == vec![(4, 12, "https://example.com/x?a=1&b=2".to_string())],
+            || format!("got {lr:?}"));
+        report.check("link_at inside / outside", editor.link_at(6) == "https://example.com/x?a=1&b=2" && editor.link_at(2).is_empty() && editor.link_at(13).is_empty(),
+            || format!("in={:?} before={:?} after={:?}", editor.link_at(6), editor.link_at(2), editor.link_at(13)));
+        let html = editor.structured_html();
+        report.check("structured html carries the href", html.contains("<a href=\"https://example.com/x?a=1&amp;b=2\">the site</a>") && !html.contains("<u>"),
+            || format!("{html}"));
+        editor.set_selection(4, 12);
+        editor.set_link(None);
+        pump(&host, 1);
+        report.check("set_link(None) removes the link", editor.link_ranges().is_empty(), || format!("{:?}", editor.link_ranges()));
+        editor.set_selection(0, 3);
+        editor.set_link(Some("mailto:a@b.c"));
+        pump(&host, 1);
+        let lr = editor.link_ranges();
+        report.check("set_link(Some) on a selection", lr == vec![(0, 3, "mailto:a@b.c".to_string())], || format!("{lr:?}"));
+        let reload = editor.structured_html();
+        editor.load_html_document(&reload.replace("<a href=\"mailto:a@b.c\">", "<a name=\"smqhlnk:3:mailto%3Aa%40b%2Ec\">"), &[]).ok();
+        pump(&host, 2);
+        let lr = editor.link_ranges();
+        report.check("host html link anchor loads as a link", lr.len() == 1 && lr[0].2 == "mailto:a@b.c" && lr[0].1 - lr[0].0 == 3, || format!("{lr:?} html={reload}"));
+
         STATE.with(|st| { *st.borrow_mut() = None; });
         drop(editor);
         let _ = DestroyWindow(host_hwnd);

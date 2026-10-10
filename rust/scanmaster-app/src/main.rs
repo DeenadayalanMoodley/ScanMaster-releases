@@ -31,6 +31,7 @@ mod ai_upload;
 mod ai_describe;
 mod ai_tasks;
 mod char_styles;
+mod hyperlinks;
 mod math_speech;
 mod comment_feedback;
 mod earcons;
@@ -271,6 +272,15 @@ const ID_INSERT_BOOKMARK_PREV: usize = 1314;
 const ID_INSERT_BOOKMARK_MANAGE: usize = 1315;
 const ID_INSERT_FILE: usize = 1316;
 const ID_INSERT_EXPLORE_EQUATION: usize = 1317;
+// Context menu on a hyperlink in the text.
+const ID_LINK_OPEN: usize = 1330;
+const ID_LINK_EDIT: usize = 1331;
+const ID_LINK_SELECT: usize = 1332;
+const ID_LINK_COPY_ADDRESS: usize = 1333;
+const ID_LINK_REMOVE: usize = 1334;
+const ID_LINK_CUT: usize = 1335;
+const ID_LINK_COPY: usize = 1336;
+const ID_LINK_DELETE: usize = 1337;
 
 // Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
 // REAL toggles (read current formatting via `get_selection_formatting`/
@@ -2703,13 +2713,25 @@ fn show_editor_context_menu(hwnd: HWND) {
         DestroyMenu, EnableMenuItem, PostMessageW, TrackPopupMenu, MF_BYCOMMAND, MF_GRAYED, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_COMMAND,
     };
     let Some((x, y)) = with_active_editor(|e| e.context_menu_point()).flatten() else { return };
-    let (has_image, has_selection, on_equation) = with_active_editor(|e| {
+    let (has_image, has_selection, on_equation, on_link) = with_active_editor(|e| {
         let s = e.selection();
-        (e.image_at(s.start).is_some(), s.end > s.start, e.math_at(s.start).is_some())
+        (e.image_at(s.start).is_some(), s.end > s.start, e.math_at(s.start).is_some(), hyperlinks::at_caret(e).is_some())
     })
-    .unwrap_or((false, false, false));
+    .unwrap_or((false, false, false, false));
     unsafe {
         let menu = CreatePopupMenu_checked();
+        // On a hyperlink: its own commands first.
+        if on_link {
+            append_str(menu, ID_LINK_OPEN, "&Open Hyperlink");
+            append_str(menu, ID_LINK_EDIT, "&Edit Hyperlink…");
+            append_str(menu, ID_LINK_SELECT, "Select &Hyperlink");
+            append_str(menu, ID_LINK_COPY_ADDRESS, "Copy Hyperlink &Address");
+            append_str(menu, ID_LINK_CUT, "Cu&t Hyperlink");
+            append_str(menu, ID_LINK_COPY, "Copy Hyperlin&k");
+            append_str(menu, ID_LINK_DELETE, "&Delete Hyperlink");
+            append_str(menu, ID_LINK_REMOVE, "&Remove Hyperlink (keep the text)");
+            append_sep(menu);
+        }
         append_str(menu, ID_EDIT_UNDO, "&Undo");
         append_str(menu, ID_EDIT_REDO, "Re&do");
         append_sep(menu);
@@ -6748,6 +6770,10 @@ fn caret_feedback() {
         if let Some(name) = with_active_editor(|editor| char_styles::entered_style(editor)).flatten() {
             announce_for_screen_reader(name);
         }
+        // Moving onto a hyperlink says so, as a screen reader does on a web page.
+        if let Some(said) = with_active_editor(|editor| hyperlinks::entered_link(editor)).flatten() {
+            announce_for_screen_reader(said);
+        }
         // Moving onto an equation says it as MathCAT speaks it.
         if let Some(spoken) = with_active_editor(|editor| math_speech::entered_equation(editor)).flatten() {
             announce_for_screen_reader(spoken);
@@ -8609,6 +8635,51 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TOOLS_CLIPS_MANAGE => dialogs::clips::show_clips_dialog(hwnd),
         ID_TOOLS_KEYBOARD_MANAGER => dialogs::keyboard_manager::show_keyboard_manager_dialog(hwnd),
         ID_INSERT_HYPERLINK => dialogs::hyperlink::show_hyperlink_dialog(hwnd),
+        ID_LINK_OPEN => {
+            if let Some(link) = with_active_editor(|e| hyperlinks::at_caret(e)).flatten() {
+                hyperlinks::open(&link.url);
+            }
+        }
+        ID_LINK_EDIT => dialogs::hyperlink::show_edit_hyperlink_dialog(hwnd),
+        ID_LINK_SELECT => {
+            with_active_editor(|e| {
+                if let Some(link) = hyperlinks::at_caret(e) {
+                    hyperlinks::select(e, &link);
+                }
+                e.focus();
+            });
+            update_status_bar();
+        }
+        ID_LINK_COPY_ADDRESS => {
+            if let Some(link) = with_active_editor(|e| hyperlinks::at_caret(e)).flatten() {
+                let _ = set_clipboard_text(hwnd, &link.url);
+                announce_for_screen_reader("Hyperlink address copied".to_string());
+            }
+            with_active_editor(|e| e.focus());
+        }
+        ID_LINK_CUT | ID_LINK_COPY | ID_LINK_DELETE => {
+            with_active_editor(|e| {
+                if let Some(link) = hyperlinks::at_caret(e) {
+                    hyperlinks::select(e, &link);
+                    match id {
+                        ID_LINK_CUT => e.cut(),
+                        ID_LINK_COPY => e.copy(),
+                        _ => e.delete_action(crate::editor_backend::DeleteAction::Delete),
+                    }
+                }
+                e.focus();
+            });
+            update_status_bar();
+        }
+        ID_LINK_REMOVE => {
+            with_active_editor(|e| {
+                if let Some(link) = hyperlinks::at_caret(e) {
+                    hyperlinks::remove(e, &link);
+                }
+                e.focus();
+            });
+            update_status_bar();
+        }
         ID_INSERT_SYMBOL => dialogs::symbol::show_symbol_dialog(hwnd),
         ID_EDIT_GOTO_LINE => dialogs::goto_line::show_goto_line_dialog(hwnd),
         ID_FORMAT_TABS => dialogs::tabs::show_tabs_dialog(hwnd),

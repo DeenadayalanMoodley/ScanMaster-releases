@@ -28,20 +28,58 @@ pub(crate) const HL_ID_CLOSE_BTN: i32 = 2; // IDCANCEL
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
+    /// While editing an existing hyperlink: where it is in the text.
+    static EDITING: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
 }
 
+/// Insert > Hyperlink (Ctrl+K): on a hyperlink it edits that one, else it
+/// inserts a new one - over the selection, if there is one.
 pub(crate) fn show_hyperlink_dialog(hwnd_owner: HWND) {
+    if let Some(link) = crate::with_active_editor(|e| crate::hyperlinks::at_caret(e)).flatten() {
+        open_dialog(hwnd_owner, Some(link));
+        return;
+    }
+    open_dialog(hwnd_owner, None);
+}
+
+/// Edit the hyperlink the caret is on: its address or the text shown.
+pub(crate) fn show_edit_hyperlink_dialog(hwnd_owner: HWND) {
+    let link = crate::with_active_editor(|e| crate::hyperlinks::at_caret(e)).flatten();
+    open_dialog(hwnd_owner, link);
+}
+
+fn open_dialog(hwnd_owner: HWND, editing: Option<crate::hyperlinks::Link>) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
-    // Pre-fill with current selection if any
-    if let Some(text) = crate::with_active_editor(|editor| editor.selected_text()) {
-        if !text.is_empty() {
-            set_text(hwnd, HL_ID_TEXT_BOX, &text);
+    EDITING.with(|c| c.set(editing.as_ref().map(|l| (l.start, l.end))));
+    let (title, text, url) = match &editing {
+        Some(link) => {
+            let text = crate::with_active_editor(|e| {
+                e.text_range(crate::editor_backend::SelectionRange { start: link.start, end: link.end })
+            })
+            .unwrap_or_default();
+            ("Edit Hyperlink", text, link.url.clone())
         }
-    }
+        None => {
+            // Pre-fill with the current selection, if any; a selected
+            // address is the address as well as the text.
+            let text = crate::with_active_editor(|editor| editor.selected_text()).unwrap_or_default();
+            let t = text.trim();
+            let url = if !t.contains(char::is_whitespace) && (t.contains("://") || t.starts_with("www.") || t.starts_with("mailto:")) { t.to_string() } else { String::new() };
+            ("Insert Hyperlink", text, url)
+        }
+    };
+    set_window_title(hwnd, title);
+    set_text(hwnd, HL_ID_TEXT_BOX, &text);
+    set_text(hwnd, HL_ID_URL_BOX, &url);
     framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
+}
+
+fn set_window_title(hwnd: HWND, title: &str) {
+    let wide = framework::to_wide(title);
+    unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, PCWSTR(wide.as_ptr())); }
 }
 
 pub(crate) fn route_hyperlink_is_dialog_message(msg: &MSG) -> bool {
@@ -137,14 +175,21 @@ unsafe extern "system" fn hyperlink_wndproc(
                         return windows::Win32::Foundation::LRESULT(0);
                     }
                     let display = if text.trim().is_empty() { url.clone() } else { text };
-                    let hyperlink_text = format!("{display} ({url})");
-                    crate::with_active_editor(|editor| {
-                        // RichEdit's native hyperlink auto-detection
-                        // (CFE_LINK) turns the "text (url)" pattern into
-                        // a clickable link. On Qt this inserts plain text.
-                        editor.insert_at_caret(&hyperlink_text);
-                    });
+                    let editing = EDITING.with(|c| c.take());
                     framework::hide_dialog(hwnd);
+                    crate::with_active_editor(|editor| {
+                        // Editing replaces the whole old link; a new one
+                        // replaces the selection (if any).
+                        if let Some((start, end)) = editing {
+                            editor.set_selection(crate::editor_backend::SelectionRange { start, end });
+                        }
+                        // The text carries the address as a real hyperlink
+                        // (the editor draws it blue and underlined). A backend
+                        // without hyperlinks inserts it as plain text.
+                        editor.insert_link(&url, &display);
+                        editor.focus();
+                    });
+                    crate::update_status_bar();
                 }
                 _ => {}
             }
