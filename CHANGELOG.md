@@ -100,6 +100,29 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.32] - 2026-10-10
+
+### Added
+
+- **Tables are a real grid for screen readers.** The editor now tells
+  NVDA (through UI Automation) which table and cell the cursor is in:
+  moving into a table says its size, moving between cells says the row,
+  column and column header. Ctrl+Alt+arrow keys move by cell and say it
+  ("Edge of table" at an edge), like NVDA's table commands in Word (NVDA
+  only has those for Word and web pages, so ScanMaster provides them). Text in a table no longer reads Qt's hidden cell
+  markers, and the stop just after a table reads as blank instead of the
+  whole table.
+- **Header rows.** Insert > Table has "First row is a header row"
+  (ticked by default); header rows are the column headers screen readers
+  say, and are kept in .smdx, Word (repeated header rows), web pages and
+  EPUB (`<thead>`/`<th>`) and RTF, and read from Word and web pages.
+
+### Fixed
+
+- **Tab and Shift+Tab in a table move between cells** (the help said so,
+  but Tab typed a tab character); each cell is said ("Age: 31, row 2,
+  column 2"), and Tab in the last cell adds a row.
+
 ## [2.22.0-beta.31] - 2026-10-10
 
 ### Added

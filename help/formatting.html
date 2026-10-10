@@ -134,9 +134,18 @@ Character styles are kept when you save as a Scan Master document (.smdx), Word 
   <li>Place the cursor where you want the table.</li>
   <li>Choose <strong>Insert &rsaquo; Table</strong>, enter the number of rows and columns, and confirm. An
       empty table goes in at the cursor, as its own block (a paragraph the cursor is in the middle of is
-      split around it).</li>
-  <li>Move between cells with <kbd>Tab</kbd> (next) and <kbd>Shift+Tab</kbd> (previous).</li>
+      split around it). <strong>First row is a header row</strong> (ticked unless you clear it) makes the
+      first row the column headers.</li>
+  <li>Move between cells with <kbd>Tab</kbd> (next) and <kbd>Shift+Tab</kbd> (previous); each cell is
+      said with its column header, row and column (&ldquo;Age: 31, row 2, column 2&rdquo;).
+      <kbd>Tab</kbd> in the last cell adds a row.</li>
 </ol>
+<p>Tables are real tables for your screen reader. With NVDA, moving into a table says its size, moving
+between cells says the row and column (and the column header). <kbd>Ctrl+Alt+arrow keys</kbd> move left,
+right, up and down by cell and say the cell (&ldquo;Edge of table&rdquo; at an edge), as NVDA&rsquo;s table
+commands do in Word; in a table they take the place of Speech &rsaquo; Previous / Next Word. You hear an earcon where a table
+starts and ends. Header rows are kept when you save in Scan Master&rsquo;s own format, Word, web page,
+EPUB and RTF, and read from Word documents and web pages.</p>
 
 <h2 id="footnotes-and-endnotes">Footnotes and endnotes</h2>
 <ol>
