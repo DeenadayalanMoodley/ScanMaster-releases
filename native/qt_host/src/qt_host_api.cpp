@@ -392,6 +392,44 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_ranges(smqh_editor_t* edit
     return copyOut(reinterpret_cast<SmqhEditor*>(editor)->charStyleRanges(), buffer, capacity);
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_comment(smqh_editor_t* editor, const wchar_t* id_utf16_or_null)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setMark(SmqhEditor::kCommentMark, id_utf16_or_null ? QString::fromWCharArray(id_utf16_or_null) : QString());
+    return SMQH_OK;
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_comment_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->markRanges(SmqhEditor::kCommentMark), buffer, capacity);
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_comment_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->markAt(SmqhEditor::kCommentMark, position), buffer, capacity);
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_bookmark(smqh_editor_t* editor, const wchar_t* name_utf16_or_null)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setMark(SmqhEditor::kBookmarkMark, name_utf16_or_null ? QString::fromWCharArray(name_utf16_or_null) : QString());
+    return SMQH_OK;
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_bookmark_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->markRanges(SmqhEditor::kBookmarkMark), buffer, capacity);
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_format_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->formatAt(position), buffer, capacity);
+}
+
 SMQH_API int32_t SMQH_CALL smqh_editor_get_math_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
 {
     if (!editor) return 0;

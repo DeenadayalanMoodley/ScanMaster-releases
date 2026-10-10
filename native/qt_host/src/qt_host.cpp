@@ -221,10 +221,16 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
     // typing is changed (with a selection it would change the selection).
     QObject::connect(m_edit.data(), &QTextEdit::currentCharFormatChanged,
                      this, [this](const QTextCharFormat& f) {
+        // (Nor of a comment: typing after commented words doesn't join them.)
         const int mathProperty = QTextFormat::UserProperty + 3; // kMathProperty
-        if (!m_edit || !f.hasProperty(mathProperty) || m_edit->textCursor().hasSelection()) return;
+        const int commentProperty = QTextFormat::UserProperty + 4; // kCommentProperty
+        const int bookmarkProperty = QTextFormat::UserProperty + 5; // kBookmarkProperty
+        if (!m_edit || m_edit->textCursor().hasSelection()) return;
+        if (!f.hasProperty(mathProperty) && !f.hasProperty(commentProperty) && !f.hasProperty(bookmarkProperty)) return;
         QTextCharFormat typing = f;
         typing.clearProperty(mathProperty);
+        typing.clearProperty(commentProperty);
+        typing.clearProperty(bookmarkProperty);
         m_edit->setCurrentCharFormat(typing);
     });
 
@@ -404,6 +410,13 @@ constexpr int kCharStyleProperty = QTextFormat::UserProperty + 2;
 // equation's readable one-line form.
 constexpr int kMathProperty = QTextFormat::UserProperty + 3;
 
+// Character property holding the id of the comment on the text (Review >
+// Insert Comment): the comment stays on its words as the text is edited.
+constexpr int kCommentProperty = QTextFormat::UserProperty + 4;
+// Character property holding the name of the bookmark on the character
+// (Insert > Bookmark), so the bookmark moves with the text.
+constexpr int kBookmarkProperty = QTextFormat::UserProperty + 5;
+
 // The host marks text in a character style as <a name="smqhcs:LEN:NAME">,
 // and an equation as <a name="smqhmath:LEN:MATHML"> (LEN its length in
 // UTF-16 units, the rest percent-encoded): Qt's HTML reader keeps anchor
@@ -415,7 +428,9 @@ void applyCharStyleAnchors(QTextDocument* doc)
 {
     static const QString prefix = QStringLiteral("smqhcs:");
     static const QString mathPrefix = QStringLiteral("smqhmath:");
-    struct Span { int start; int end; QString name; QString math; QTextCharFormat first; int firstLen; };
+    static const QString commentPrefix = QStringLiteral("smqhcmt:");
+    static const QString bookmarkPrefix = QStringLiteral("smqhbm:");
+    struct Span { int start; int end; QString name; QString math; QTextCharFormat first; int firstLen; QString comment; QString bookmark; };
     QVector<Span> spans;
     // "LEN:VALUE" -> VALUE, setting `end` from LEN when there is one.
     auto value = [](const QString& rest, int start, int& end) {
@@ -432,14 +447,18 @@ void applyCharStyleAnchors(QTextDocument* doc)
             if (!f.isValid()) continue;
             const QTextCharFormat cf = f.charFormat();
             if (!cf.isAnchor()) continue;
-            Span sp{ f.position(), f.position() + f.length(), QString(), QString(), cf, f.length() };
+            Span sp{ f.position(), f.position() + f.length(), QString(), QString(), cf, f.length(), QString(), QString() };
             for (const QString& n : cf.anchorNames()) {
                 if (n.startsWith(prefix))
                     sp.name = value(n.mid(prefix.size()), sp.start, sp.end);
                 else if (n.startsWith(mathPrefix))
                     sp.math = value(n.mid(mathPrefix.size()), sp.start, sp.end);
+                else if (n.startsWith(commentPrefix))
+                    sp.comment = value(n.mid(commentPrefix.size()), sp.start, sp.end);
+                else if (n.startsWith(bookmarkPrefix))
+                    sp.bookmark = value(n.mid(bookmarkPrefix.size()), sp.start, sp.end);
             }
-            if (!sp.name.isEmpty() || !sp.math.isEmpty()) spans.push_back(sp);
+            if (!sp.name.isEmpty() || !sp.math.isEmpty() || !sp.comment.isEmpty() || !sp.bookmark.isEmpty()) spans.push_back(sp);
         }
     }
     for (const Span& sp : spans) {
@@ -459,6 +478,8 @@ void applyCharStyleAnchors(QTextDocument* doc)
         QTextCharFormat f;
         if (!sp.name.isEmpty()) f.setProperty(kCharStyleProperty, sp.name);
         if (!sp.math.isEmpty()) f.setProperty(kMathProperty, sp.math);
+        if (!sp.comment.isEmpty()) f.setProperty(kCommentProperty, sp.comment);
+        if (!sp.bookmark.isEmpty()) f.setProperty(kBookmarkProperty, sp.bookmark);
         c.mergeCharFormat(f);
     }
 }
@@ -1652,6 +1673,147 @@ void SmqhEditor::setCharStyle(const QString& name)
     c.endEditBlock();
 }
 
+// Puts mark `id` (a comment's id or a bookmark's name: the property
+// UserProperty + `offset`) on the selection; an empty id takes it off.
+void SmqhEditor::setMark(int offset, const QString& id)
+{
+    const int property = QTextFormat::UserProperty + offset;
+    if (!m_edit || m_edit->isReadOnly()) return;
+    QTextCursor c = m_edit->textCursor();
+    if (!c.hasSelection()) return;
+    QTextDocument* doc = m_edit->document();
+    const int s = c.selectionStart(), e = c.selectionEnd();
+    c.beginEditBlock();
+    if (!id.isEmpty()) {
+        QTextCharFormat f;
+        f.setProperty(property, id);
+        c.mergeCharFormat(f);
+    } else {
+        struct Piece { int start; int end; QTextCharFormat fmt; };
+        QVector<Piece> pieces;
+        for (QTextBlock b = doc->findBlock(s); b.isValid() && b.position() < e; b = b.next()) {
+            for (auto it = b.begin(); !it.atEnd(); ++it) {
+                const QTextFragment f = it.fragment();
+                if (!f.isValid()) continue;
+                const int fs = qMax(f.position(), s), fe = qMin(f.position() + f.length(), e);
+                if (fe <= fs || !f.charFormat().hasProperty(property)) continue;
+                QTextCharFormat cf = f.charFormat();
+                cf.clearProperty(property);
+                pieces.push_back({ fs, fe, cf });
+            }
+        }
+        for (const Piece& p : pieces) {
+            QTextCursor pc(doc);
+            pc.joinPreviousEditBlock();
+            pc.setPosition(p.start);
+            pc.setPosition(p.end, QTextCursor::KeepAnchor);
+            pc.setCharFormat(p.fmt);
+            pc.endEditBlock();
+        }
+    }
+    c.endEditBlock();
+}
+
+// "start\tend\tid\n" for every stretch of text with mark `offset`.
+QString SmqhEditor::markRanges(int offset) const
+{
+    const int property = QTextFormat::UserProperty + offset;
+    QString out;
+    if (!m_edit) return out;
+    int runStart = -1, runEnd = -1;
+    QString runId;
+    auto flush = [&]() {
+        if (!runId.isEmpty() && runEnd > runStart)
+            out += QStringLiteral("%1\t%2\t%3\n").arg(runStart).arg(runEnd).arg(runId);
+        runId.clear();
+    };
+    for (QTextBlock b = m_edit->document()->begin(); b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            if (!f.isValid()) continue;
+            const QString id = f.charFormat().property(property).toString();
+            const int fs = f.position(), fe = f.position() + f.length();
+            if (!id.isEmpty() && id == runId && fs <= runEnd + 1) {
+                runEnd = fe;
+            } else {
+                flush();
+                if (!id.isEmpty()) { runId = id; runStart = fs; runEnd = fe; }
+            }
+        }
+    }
+    flush();
+    return out;
+}
+
+// Mark `offset` on the character at `position` (empty if none).
+QString SmqhEditor::markAt(int offset, int position) const
+{
+    if (!m_edit) return QString();
+    QTextDocument* doc = m_edit->document();
+    if (position < 0 || position >= doc->characterCount() - 1) return QString();
+    QTextCursor c(doc);
+    c.setPosition(position + 1);
+    return c.charFormat().property(QTextFormat::UserProperty + offset).toString();
+}
+
+// What the text at `position` looks like, as "key=value" lines: the
+// character after the cursor (before it, at the end of a paragraph) and its
+// paragraph. For the earcons, which compare it as the cursor moves.
+QString SmqhEditor::formatAt(int position) const
+{
+    QString out;
+    if (!m_edit) return out;
+    QTextDocument* doc = m_edit->document();
+    const int count = doc->characterCount() - 1;
+    if (position < 0 || position > count) return out;
+    const QTextBlock block = doc->findBlock(position);
+    if (!block.isValid()) return out;
+    const bool emptyBlock = block.length() <= 1;
+    int at = position;
+    if (!emptyBlock && at >= block.position() + block.length() - 1) at = position - 1;
+    QTextCursor c(doc);
+    c.setPosition(qBound(0, at + 1, count));
+    const QTextCharFormat cf = emptyBlock ? block.charFormat() : c.charFormat();
+    auto line = [&](const char* key, const QString& value) {
+        out += QLatin1String(key);
+        out += QLatin1Char('=');
+        out += value;
+        out += QLatin1Char('\n');
+    };
+    const QTextBlockFormat bf = block.blockFormat();
+    const QString style = bf.property(QTextFormat::UserProperty).toString();
+    int heading = bf.headingLevel();
+    if (heading <= 0 && style.startsWith(QStringLiteral("Heading "))) heading = style.mid(8).toInt();
+    if (!style.isEmpty()) line("style", style);
+    if (heading > 0) line("heading", QString::number(heading));
+    if (QTextList* l = block.textList())
+        line("list", l->format().style() <= QTextListFormat::ListDecimal ? QStringLiteral("numbered") : QStringLiteral("bullet"));
+    if (c.currentTable()) line("table", QStringLiteral("1"));
+    const Qt::Alignment al = bf.alignment() & Qt::AlignHorizontal_Mask;
+    if (al & Qt::AlignHCenter) line("align", QStringLiteral("center"));
+    else if (al & Qt::AlignRight) line("align", QStringLiteral("right"));
+    else if (al & Qt::AlignJustify) line("align", QStringLiteral("justify"));
+    // Bold is a heading's look, not formatting of its own.
+    if (heading <= 0 && cf.fontWeight() >= QFont::DemiBold) line("bold", QStringLiteral("1"));
+    if (cf.fontItalic()) line("italic", QStringLiteral("1"));
+    if (cf.fontUnderline()) line("underline", QStringLiteral("1"));
+    if (cf.fontStrikeOut()) line("strike", QStringLiteral("1"));
+    const auto va = cf.verticalAlignment();
+    if (va == QTextCharFormat::AlignSuperScript) line("superscript", QStringLiteral("1"));
+    if (va == QTextCharFormat::AlignSubScript) line("subscript", QStringLiteral("1"));
+    if (cf.isAnchor() && !cf.anchorHref().isEmpty()) line("link", cf.anchorHref());
+    if (cf.background().style() != Qt::NoBrush) line("highlight", cf.background().color().name());
+    if (cf.foreground().style() != Qt::NoBrush) line("colour", cf.foreground().color().name());
+    const QStringList families = cf.fontFamilies().toStringList();
+    if (!families.isEmpty()) line("font", families.first());
+    if (cf.fontPointSize() > 0) line("size", QString::number(cf.fontPointSize()));
+    if (cf.isImageFormat()) line("image", QStringLiteral("1"));
+    const QString charStyle = cf.property(kCharStyleProperty).toString();
+    if (!charStyle.isEmpty()) line("charstyle", charStyle);
+    if (cf.hasProperty(kMathProperty)) line("math", QStringLiteral("1"));
+    return out;
+}
+
 // "start\tend\tname\n" for every stretch of text in a character style.
 QString SmqhEditor::charStyleRanges() const
 {
@@ -1865,6 +2027,18 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
         static const char* const tags[] = { "b", "i", "u", "s", "sup", "sub" };
         const QString charStyle = cf.property(kCharStyleProperty).toString();
         const QString math = cf.property(kMathProperty).toString();
+        const QString comment = cf.property(kCommentProperty).toString();
+        const QString bookmark = cf.property(kBookmarkProperty).toString();
+        if (!bookmark.isEmpty()) {
+            out += QStringLiteral("<span data-bookmark=\"");
+            appendEscaped(out, bookmark);
+            out += QStringLiteral("\">");
+        }
+        if (!comment.isEmpty()) {
+            out += QStringLiteral("<span data-comment=\"");
+            appendEscaped(out, comment);
+            out += QStringLiteral("\">");
+        }
         if (!charStyle.isEmpty()) {
             out += QStringLiteral("<span data-char-style=\"");
             appendEscaped(out, charStyle);
@@ -1882,6 +2056,8 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
             if (on[i]) out += QStringLiteral("</%1>").arg(QLatin1String(tags[i]));
         if (!math.isEmpty()) out += QStringLiteral("</span>");
         if (!charStyle.isEmpty()) out += QStringLiteral("</span>");
+        if (!comment.isEmpty()) out += QStringLiteral("</span>");
+        if (!bookmark.isEmpty()) out += QStringLiteral("</span>");
     }
 }
 

@@ -196,6 +196,12 @@ impl EditorBackend for QtEditorRef {
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { self.0.char_style_ranges() }
     fn char_style_at(&self, position: i32) -> Option<String> { self.0.char_style_at(position) }
     fn math_ranges(&self) -> Vec<(i32, i32)> { self.0.math_ranges() }
+    fn set_comment(&self, id: Option<&str>) { self.0.set_comment(id) }
+    fn comment_ranges(&self) -> Vec<(i32, i32, String)> { self.0.comment_ranges() }
+    fn comment_at(&self, position: i32) -> Option<String> { self.0.comment_at(position) }
+    fn set_bookmark(&self, name: Option<&str>) { self.0.set_bookmark(name) }
+    fn bookmark_ranges(&self) -> Vec<(i32, i32, String)> { self.0.bookmark_ranges() }
+    fn format_at(&self, position: i32) -> String { self.0.format_at(position) }
     fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
     fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
     fn copy(&self) { self.0.copy() }
@@ -423,14 +429,23 @@ pub(crate) fn build_html_chunks<'a>(
                 // it into the style or the equation.
                 let math = run.math.as_deref().filter(|m| !m.is_empty());
                 let char_style = run.char_style.as_deref().filter(|s| !s.is_empty());
-                let anchor = match (math, char_style) {
-                    (Some(m), _) => Some(("smqhmath:", m)),
-                    (None, Some(cs)) => Some(("smqhcs:", cs)),
-                    _ => None,
-                };
+                let mut anchors: Vec<(&str, &str)> = Vec::new();
+                // A comment on the text, as an anchor of its own around the
+                // others (Qt keeps every name of nested anchors).
+                if let Some(name) = run.bookmark.as_deref().filter(|s| !s.is_empty()) {
+                    anchors.push(("smqhbm:", name));
+                }
+                if let Some(id) = run.comment_id.as_deref().filter(|s| !s.is_empty()) {
+                    anchors.push(("smqhcmt:", id));
+                }
+                match (math, char_style) {
+                    (Some(m), _) => anchors.push(("smqhmath:", m)),
+                    (None, Some(cs)) => anchors.push(("smqhcs:", cs)),
+                    _ => {}
+                }
                 // Its length too: Qt gives the anchor's names to its first
                 // character only, so the editor needs to know how far it goes.
-                if let Some((prefix, value)) = anchor {
+                for (prefix, value) in &anchors {
                     out.push_str("<a name=\"");
                     out.push_str(prefix);
                     out.push_str(&format!("{}:", cleaned.encode_utf16().count()));
@@ -446,7 +461,7 @@ pub(crate) fn build_html_chunks<'a>(
                 for (on, t) in tags.iter().rev() {
                     if *on { out.push_str("</"); out.push_str(t); out.push('>'); }
                 }
-                if anchor.is_some() {
+                for _ in &anchors {
                     out.push_str("</a>");
                 }
             }
@@ -1309,6 +1324,20 @@ pub trait EditorBackend {
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { Vec::new() }
     /// The character style at `position`.
     fn char_style_at(&self, _position: i32) -> Option<String> { None }
+    /// Comments: comment `id` put on the selection (`None` takes comments
+    /// off it), every stretch of commented text (start, end, id), and the
+    /// comment at `position`. Only the Qt editor keeps them on the text.
+    fn set_comment(&self, _id: Option<&str>) {}
+    fn comment_ranges(&self) -> Vec<(i32, i32, String)> { Vec::new() }
+    fn comment_at(&self, _position: i32) -> Option<String> { None }
+    /// Bookmarks on the text: bookmark `name` put on the selection (`None`
+    /// takes bookmarks off it) and every bookmarked stretch (start, end,
+    /// name). Only the Qt editor keeps them on the text.
+    fn set_bookmark(&self, _name: Option<&str>) {}
+    fn bookmark_ranges(&self) -> Vec<(i32, i32, String)> { Vec::new() }
+    /// The formatting at `position` and of its paragraph, as "key=value"
+    /// lines (empty when the editor can't say); see `earcons::Format`.
+    fn format_at(&self, _position: i32) -> String { String::new() }
     /// Every equation (text carrying MathML): (start, end). Only the Qt
     /// editor keeps equations.
     fn math_ranges(&self) -> Vec<(i32, i32)> { Vec::new() }
@@ -1566,6 +1595,12 @@ impl EditorBackend for QtEditor {
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { self.inner.char_style_ranges() }
     fn char_style_at(&self, position: i32) -> Option<String> { Some(self.inner.char_style_at(position)).filter(|s| !s.is_empty()) }
     fn math_ranges(&self) -> Vec<(i32, i32)> { self.inner.math_ranges() }
+    fn set_comment(&self, id: Option<&str>) { self.inner.set_comment(id); }
+    fn comment_ranges(&self) -> Vec<(i32, i32, String)> { self.inner.comment_ranges() }
+    fn comment_at(&self, position: i32) -> Option<String> { Some(self.inner.comment_at(position)).filter(|s| !s.is_empty()) }
+    fn set_bookmark(&self, name: Option<&str>) { self.inner.set_bookmark(name); }
+    fn bookmark_ranges(&self) -> Vec<(i32, i32, String)> { self.inner.bookmark_ranges() }
+    fn format_at(&self, position: i32) -> String { self.inner.format_at(position) }
     fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
     fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
     fn copy(&self) { self.inner.copy(); }

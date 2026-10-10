@@ -10,7 +10,133 @@
 //! `scanmaster-app`'s own RTF import code for that half, which reuses this
 //! crate only for the `Document` it produces.
 
-use crate::dom::{Block, BlockType, Document, Run};
+use std::collections::{HashMap, HashSet};
+
+use crate::dom::{Block, BlockType, DocComment, Document, Run};
+
+/// Comments and bookmarks: where each starts and ends (the first and last
+/// of its runs), so `append_runs` can write RTF's markers around them -
+/// `{\*\bkmkstart}`/`{\*\bkmkend}` for a bookmark, `{\*\atrfstart}`/
+/// `{\*\atrfend}` and an `{\*\annotation}` (Word's comments) for a comment.
+#[derive(Default)]
+struct Marks {
+    comments: HashMap<String, (usize, DocComment)>,
+    first: HashSet<*const Run>,
+    last: HashSet<*const Run>,
+    first_bookmark: HashSet<*const Run>,
+    last_bookmark: HashSet<*const Run>,
+}
+
+thread_local! {
+    static MARKS: std::cell::RefCell<Marks> = std::cell::RefCell::new(Marks::default());
+}
+
+fn prepare_marks(doc: &Document) {
+    let mut m = Marks::default();
+    for (i, c) in doc.comments.iter().enumerate() {
+        m.comments.insert(c.id.clone(), (i + 1, c.clone()));
+    }
+    let mut first_c: HashMap<String, *const Run> = HashMap::new();
+    let mut last_c: HashMap<String, *const Run> = HashMap::new();
+    let mut first_b: HashMap<String, *const Run> = HashMap::new();
+    let mut last_b: HashMap<String, *const Run> = HashMap::new();
+    let mut visit = |r: &Run| {
+        if let Some(id) = r.comment_id.as_deref().filter(|id| m.comments.contains_key(*id)) {
+            first_c.entry(id.to_string()).or_insert(r as *const Run);
+            last_c.insert(id.to_string(), r as *const Run);
+        }
+        if let Some(name) = r.bookmark.as_deref().filter(|n| !n.is_empty()) {
+            first_b.entry(name.to_string()).or_insert(r as *const Run);
+            last_b.insert(name.to_string(), r as *const Run);
+        }
+    };
+    for b in doc.pages.iter().flat_map(|p| &p.blocks) {
+        b.runs.iter().for_each(&mut visit);
+        for cb in b.table_rows.iter().flatten().flatten().flatten() {
+            cb.runs.iter().for_each(&mut visit);
+        }
+    }
+    m.first = first_c.into_values().collect();
+    m.last = last_c.into_values().collect();
+    m.first_bookmark = first_b.into_values().collect();
+    m.last_bookmark = last_b.into_values().collect();
+    MARKS.with(|x| *x.borrow_mut() = m);
+}
+
+/// A bookmark name RTF readers (Word) accept: letters, digits, underscores.
+fn rtf_bookmark_name(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+    if s.chars().next().is_some_and(char::is_alphabetic) { s } else { format!("B_{s}") }
+}
+
+fn marks_before(out: &mut String, r: &Run) {
+    let key = r as *const Run;
+    MARKS.with(|m| {
+        let m = m.borrow();
+        if let Some(name) = r.bookmark.as_deref().filter(|_| m.first_bookmark.contains(&key)) {
+            out.push_str(&format!("{{\\*\\bkmkstart {}}}", escape_rtf(&rtf_bookmark_name(name))));
+        }
+        if let Some((n, _)) = r.comment_id.as_deref().and_then(|id| m.comments.get(id)).filter(|_| m.first.contains(&key)) {
+            out.push_str(&format!("{{\\*\\atrfstart {n}}}"));
+        }
+    });
+}
+
+/// A comment's date ("YYYY-MM-DDThh:mm:ss") as RTF's packed DTTM number.
+fn dttm(date: &str) -> Option<u32> {
+    let num = |a: usize, b: usize| date.get(a..b).and_then(|s| s.parse::<u32>().ok());
+    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (h, mi) = (num(11, 13).unwrap_or(0), num(14, 16).unwrap_or(0));
+    if !(1900..2412).contains(&y) || !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 {
+        return None;
+    }
+    // Day of the week (0 = Sunday), Zeller-style.
+    let (yy, mm) = if mo < 3 { (y - 1, mo + 12) } else { (y, mo) };
+    let wd = (d + (13 * (mm + 1)) / 5 + yy + yy / 4 - yy / 100 + yy / 400 + 6) % 7;
+    Some(mi | (h << 6) | (d << 11) | (mo << 16) | ((y - 1900) << 20) | (wd << 29))
+}
+
+fn annotation(n: usize, c: &DocComment) -> String {
+    let initials: String = c.author.split_whitespace().filter_map(|p| p.chars().next()).collect();
+    let date = dttm(&c.date).map(|v| format!("{{\\*\\atndate {}}}", v as i32)).unwrap_or_default();
+    format!(
+        "{{\\*\\atnid {}}}{{\\*\\atnauthor {}}}\\chatn{{\\*\\annotation{{\\*\\atnref {n}}}{date}{}}}",
+        escape_rtf(&initials),
+        escape_rtf(&c.author),
+        c.text.split('\n').map(|l| format!("{{\\pard\\plain {}\\par}}", escape_rtf(l.trim_end_matches('\r')))).collect::<String>()
+    )
+}
+
+/// Comments whose text has gone still go in, at the end.
+fn orphan_comments(doc: &Document) -> String {
+    let anchored: HashSet<&str> = doc
+        .pages
+        .iter()
+        .flat_map(|p| &p.blocks)
+        .flat_map(|b| b.runs.iter().chain(b.table_rows.iter().flatten().flatten().flatten().flat_map(|cb| &cb.runs)))
+        .filter_map(|r| r.comment_id.as_deref())
+        .collect();
+    let mut out = String::new();
+    for (i, c) in doc.comments.iter().enumerate() {
+        if !anchored.contains(c.id.as_str()) {
+            out.push_str(&format!("{{\\*\\atrfstart {0}}}{{\\*\\atrfend {0}}}{1}", i + 1, annotation(i + 1, c)));
+        }
+    }
+    if out.is_empty() { out } else { format!("{{\\pard {out}\\par}}\n") }
+}
+
+fn marks_after(out: &mut String, r: &Run) {
+    let key = r as *const Run;
+    MARKS.with(|m| {
+        let m = m.borrow();
+        if let Some((n, c)) = r.comment_id.as_deref().and_then(|id| m.comments.get(id)).filter(|_| m.last.contains(&key)) {
+            out.push_str(&format!("{{\\*\\atrfend {n}}}{}", annotation(*n, c)));
+        }
+        if let Some(name) = r.bookmark.as_deref().filter(|_| m.last_bookmark.contains(&key)) {
+            out.push_str(&format!("{{\\*\\bkmkend {}}}", escape_rtf(&rtf_bookmark_name(name))));
+        }
+    });
+}
 
 /// Matches `RtfExporter.BuildRtf` field-for-field: same font table, same
 /// stylesheet (indices 0-8 map to Normal/Heading 1-6/Quote/Code, matching
@@ -48,6 +174,7 @@ pub fn export_rtf(doc: &Document) -> String {
 
     out.push('\n');
 
+    prepare_marks(doc);
     for (i, page) in doc.pages.iter().enumerate() {
         if i > 0 {
             out.push_str(r"\page");
@@ -58,6 +185,8 @@ pub fn export_rtf(doc: &Document) -> String {
         }
     }
 
+    out.push_str(&orphan_comments(doc));
+    MARKS.with(|m| *m.borrow_mut() = Marks::default());
     out.push('}');
     out
 }
@@ -161,6 +290,7 @@ fn append_alignment(out: &mut String, align: &str) {
 
 fn append_runs(out: &mut String, runs: &[Run], bold: bool, mono: bool) {
     for r in runs {
+        marks_before(out, r);
         let need_bold = r.bold || bold;
         out.push('{');
         if mono || r.font_face.as_deref() == Some("Courier New") {
@@ -190,9 +320,14 @@ fn append_runs(out: &mut String, runs: &[Run], bold: bool, mono: bool) {
         // r.colour: inline colour via \red\green\blue - simplified: ignore
         // for now. Matches RtfExporter.cs's own current behavior exactly,
         // not a gap introduced by this port.
-        out.push(' ');
+        // The space ends the control words; straight after '{' it would be
+        // text (every plain run used to start with a stray space).
+        if !out.ends_with('{') {
+            out.push(' ');
+        }
         out.push_str(&escape_rtf(&r.text));
         out.push('}');
+        marks_after(out, r);
     }
 }
 

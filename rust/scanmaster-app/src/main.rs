@@ -32,6 +32,8 @@ mod ai_describe;
 mod ai_tasks;
 mod char_styles;
 mod math_speech;
+mod comment_feedback;
+mod earcons;
 mod image_processing;
 mod page_viewer;
 mod effect_presets;
@@ -4668,6 +4670,8 @@ fn open_new_tab(
     }
 
     let mut tab = document_tab::DocumentTab::from_handle(handle, tab_label.clone());
+    // The document's comments (their text is marked in the editor).
+    tab.comments = document.as_ref().map(comments_from_document).unwrap_or_default();
     tab.document = document;
     tab.file_path = file_path;
 
@@ -5169,6 +5173,7 @@ fn do_file_export_as(hwnd: HWND) {
     let Some((mut doc, image_data)) = with_active_editor(|editor| editor.extract_document()) else { return };
     doc.image_data = image_data;
     merge_document_metadata(&mut doc, &metadata_source);
+    doc.comments = comments_of_active_tab();
     let format = file_format_for(&path);
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file").to_string();
     announce_for_screen_reader(format!("Exporting {name}..."));
@@ -5305,6 +5310,7 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
     // metadata_source`) that this merge step had simply never been
     // written, not intentionally deferred.
     merge_document_metadata(&mut doc, &metadata_source);
+    doc.comments = comments_of_active_tab();
 
     // Real freeze fixed here (see `WM_APP_SAVE_DONE`'s own doc comment for
     // the measured PDF-specific numbers that made this necessary): encode
@@ -6668,6 +6674,61 @@ fn poll_qt_caret_change() {
         read_on_caret_move(idx, previous, sel);
         update_status_bar();
     }
+    // (Its own check: something else may have noted this caret already.)
+    caret_feedback();
+}
+
+/// After the cursor moves (a selection event, or the caret poll for plain
+/// moves, which Qt raises no event for): what the new position is in. Each
+/// part remembers where it was, so calling this twice says nothing twice.
+fn caret_feedback() {
+    thread_local! { static LAST: std::cell::Cell<(usize, i32, i32)> = const { std::cell::Cell::new((usize::MAX, -1, -1)) }; }
+    let tab = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    let Some(sel) = with_active_editor(|e| e.selection()) else { return };
+    if LAST.with(|c| c.replace((tab, sel.start, sel.end))) == (tab, sel.start, sel.end) {
+        return;
+    }
+    let reading = SPEECH_READING.with(std::cell::Cell::get);
+    let t0 = std::time::Instant::now();
+    // Moving into text in a character style (a speaker, say) says which -
+    // not while reading aloud moves the cursor.
+    if !reading {
+        if let Some(name) = with_active_editor(|editor| char_styles::entered_style(editor)).flatten() {
+            announce_for_screen_reader(name);
+        }
+        // Moving onto an equation says it as MathCAT speaks it.
+        if let Some(spoken) = with_active_editor(|editor| math_speech::entered_equation(editor)).flatten() {
+            announce_for_screen_reader(spoken);
+        }
+    }
+    // Reaching a comment or a bookmark (or a line with one): its earcon, and
+    // the comment read out or the bookmark named - only sounds while reading.
+    let t1 = t0.elapsed();
+    let comments = with_active_tab(|t| t.comments.clone()).unwrap_or_default();
+    let (said, mut events) = with_active_editor(|editor| comment_feedback::after_caret_move(editor, tab, &comments, reading))
+        .unwrap_or_default();
+    let t2 = t0.elapsed();
+    // The formatting's earcons: what starts or ends where the cursor now is
+    // (not while selecting, and not for typing - see `earcons::format_events`).
+    if earcons::enabled() && (!reading || earcons::during_reading()) && sel.start == sel.end {
+        if let Some((length, format)) = with_active_editor(|editor| (editor.document_length(), editor.format_at(sel.start))) {
+            events.extend(earcons::format_events(tab, length, earcons::Format::parse(&format)));
+        }
+    }
+    let t3 = t0.elapsed();
+    if !events.is_empty() && (!reading || earcons::during_reading()) {
+        scanmaster_core::logging::log_info("Earcons", &events.join(" "));
+        earcons::play(&events);
+    }
+    let t4 = t0.elapsed();
+    if t4.as_millis() >= 15 {
+        scanmaster_core::logging::log_info("Earcons", &format!(
+            "slow cursor feedback: {} ms (styles {} ms, comments/bookmarks {} ms, formatting {} ms, sound {} ms)",
+            t4.as_millis(), t1.as_millis(), (t2 - t1).as_millis(), (t3 - t2).as_millis(), (t4 - t3).as_millis()));
+    }
+    if let Some(said) = said {
+        announce_for_screen_reader(said);
+    }
 }
 
 /// Preferences > Speech > "Read on caret move": after the user moves the
@@ -7926,47 +7987,119 @@ fn do_insert_toc(hwnd: HWND) {
 // writing the ACTIVE `DocumentTab`'s own `bookmarks` field via
 // `with_active_tab`/`with_active_tab_mut`.
 
-fn do_bookmark_insert(hwnd: HWND) {
-    let Some(caret) = with_active_editor(|editor| editor.selection().start) else { return };
-    let name = show_input_dialog(hwnd, "Enter bookmark name:", "Insert Bookmark", "");
-    if let Some(name) = name {
-        if !name.trim().is_empty() {
-            with_active_tab_mut(|t| t.bookmarks.push((name.trim().to_string(), caret)));
-            let _ = show_message_box(hwnd, &format!("Bookmark '{}' set at offset {caret}.", name.trim()), "Bookmark");
+/// The active document's bookmarks, (name, where), in text order. With the
+/// Qt editor they are on the text (so they move with it and are saved with
+/// the document); otherwise they are the positions kept by the tab.
+pub(crate) fn bookmark_list() -> Vec<(String, i32)> {
+    let tab = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    let mut list: Vec<(String, i32)> = if editor_backend::active_backend_kind() == editor_backend::BackendKind::Qt {
+        let mut seen = std::collections::HashSet::new();
+        with_active_editor(|editor| comment_feedback::current_bookmarks(editor, tab))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, _, name)| seen.insert(name.clone()))
+            .map(|(start, _, name)| (name, start))
+            .collect()
+    } else {
+        with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default()
+    };
+    list.sort_by_key(|(_, at)| *at);
+    list
+}
+
+/// Takes bookmark `name` off the text (or out of the tab's list).
+pub(crate) fn remove_bookmark(name: &str) {
+    let tab = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let ranges: Vec<(i32, i32)> = comment_feedback::current_bookmarks(editor, tab).into_iter()
+            .filter(|(_, _, n)| n == name).map(|(s, e, _)| (s, e)).collect();
+        if ranges.is_empty() { return; }
+        let keep = editor.selection();
+        for (s, e) in ranges {
+            editor.set_selection(SelectionRange { start: s, end: e });
+            editor.set_bookmark(None);
         }
+        editor.set_selection(keep);
+        editor.mark_dirty();
+    });
+    with_active_tab_mut(|t| t.bookmarks.retain(|(n, _)| n != name));
+    comment_feedback::invalidate();
+}
+
+/// Moves the cursor to bookmark `name` and names it (with its earcon).
+pub(crate) fn go_to_bookmark(name: &str, prefix: &str) {
+    let Some(at) = bookmark_list().into_iter().find(|(n, _)| n == name).map(|(_, at)| at) else { return };
+    comment_feedback::mark_bookmark_announced(Some(name));
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        editor.set_selection(SelectionRange { start: at, end: at });
+        editor.focus();
+    });
+    comment_feedback::play_if_wanted("bookmark");
+    announce_for_screen_reader(format!("{prefix}Bookmark: {name}"));
+}
+
+/// Insert > Bookmark: puts a bookmark on the character at the cursor (a
+/// bookmark of the same name moves there), confirmed with its earcon.
+fn do_bookmark_insert(hwnd: HWND) {
+    let Some(sel) = with_active_editor(|editor| editor.selection()) else { return };
+    let suggested = format!("Bookmark {}", bookmark_list().len() + 1);
+    let Some(name) = show_input_dialog(hwnd, "Enter bookmark name:", "Insert Bookmark", &suggested) else { return };
+    let name = name.trim().to_string();
+    if name.is_empty() { return; }
+    remove_bookmark(&name);
+    if editor_backend::active_backend_kind() == editor_backend::BackendKind::Qt {
+        let placed = with_active_editor(|editor| {
+            use crate::editor_backend::SelectionRange;
+            let len = editor.document_length();
+            if len <= 0 { return false; }
+            let at = sel.start.min(sel.end);
+            let (s, e) = if at < len { (at, at + 1) } else { (at - 1, at) };
+            editor.set_selection(SelectionRange { start: s, end: e });
+            editor.set_bookmark(Some(&name));
+            editor.set_selection(sel);
+            editor.mark_dirty();
+            editor.focus();
+            true
+        }).unwrap_or(false);
+        if !placed {
+            let _ = show_message_box(hwnd, "A bookmark needs some text to go on; type something first.", "Insert Bookmark");
+            return;
+        }
+        comment_feedback::invalidate();
+    } else {
+        with_active_tab_mut(|t| t.bookmarks.push((name.clone(), sel.start)));
+    }
+    // The cursor is on the new bookmark; this says so already.
+    comment_feedback::mark_bookmark_announced(Some(&name));
+    comment_feedback::play_if_wanted("bookmark");
+    announce_for_screen_reader(format!("Bookmark {name} added"));
+}
+
+/// Next / Previous Bookmark, in text order, wrapping round.
+fn do_bookmark_step(forward: bool) {
+    let list = bookmark_list();
+    if list.is_empty() {
+        announce_for_screen_reader("No bookmarks".to_string());
+        return;
+    }
+    let caret = with_active_editor(|editor| editor.selection().start).unwrap_or(0);
+    let found = if forward { list.iter().find(|(_, at)| *at > caret) } else { list.iter().rev().find(|(_, at)| *at < caret) };
+    let wrapped = found.is_none() && list.len() > 1;
+    let target = found.or(if forward { list.first() } else { list.last() });
+    if let Some((name, _)) = target {
+        let n = list.iter().position(|(m, _)| m == name).unwrap_or(0) + 1;
+        go_to_bookmark(name, &format!("{}{n} of {}. ", if wrapped { "Wrapped. " } else { "" }, list.len()));
     }
 }
 
 fn do_bookmark_next() {
-    with_active_editor(|editor| {
-        use crate::editor_backend::SelectionRange;
-        let caret = editor.selection().start;
-        let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
-        if let Some((name, offset)) = bookmarks.iter()
-            .filter(|(_, o)| *o > caret)
-            .min_by_key(|(_, o)| *o)
-        {
-            editor.set_selection(SelectionRange { start: *offset, end: *offset });
-            editor.focus();
-            println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
-        }
-    });
+    do_bookmark_step(true);
 }
 
 fn do_bookmark_prev() {
-    with_active_editor(|editor| {
-        use crate::editor_backend::SelectionRange;
-        let caret = editor.selection().start;
-        let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
-        if let Some((name, offset)) = bookmarks.iter()
-            .filter(|(_, o)| *o < caret)
-            .max_by_key(|(_, o)| *o)
-        {
-            editor.set_selection(SelectionRange { start: *offset, end: *offset });
-            editor.focus();
-            println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
-        }
-    });
+    do_bookmark_step(false);
 }
 
 fn do_bookmark_manage(hwnd: HWND) {
@@ -7974,8 +8107,7 @@ fn do_bookmark_manage(hwnd: HWND) {
     // bookmark names with no way to delete one - dialogs::manage_bookmarks
     // is a real list dialog with Go To/Delete/Delete All, matching
     // ManageBookmarksDialog.xaml.cs.
-    let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
-    if bookmarks.is_empty() {
+    if bookmark_list().is_empty() {
         let _ = show_message_box(hwnd, "No bookmarks set. Use Insert > Bookmark to add one.", "Manage Bookmarks");
         return;
     }
@@ -7992,16 +8124,91 @@ fn do_bookmark_manage(hwnd: HWND) {
 // page/block-index pair, a strictly more precise fit for this
 // architecture's single-continuous-RichEdit-stream editor).
 
-fn do_comment_insert(hwnd: HWND) {
-    let Some((start, end, mut anchor_text)) = with_active_editor(|editor| {
+/// The document's comments, as the tab keeps them.
+fn comments_from_document(doc: &scanmaster_core::Document) -> Vec<document_tab::Comment> {
+    doc.comments.iter().map(|c| document_tab::Comment {
+        id: c.id.clone(),
+        author: c.author.clone(),
+        text: c.text.clone(),
+        date: c.date.clone(),
+        caret_offset: 0,
+        anchor_text: String::new(),
+        resolved: c.resolved,
+    }).collect()
+}
+
+/// The active tab's comments, to save with the document.
+fn comments_of_active_tab() -> Vec<scanmaster_core::dom::DocComment> {
+    with_active_tab(|t| t.comments.iter().map(|c| scanmaster_core::dom::DocComment {
+        id: c.id.clone(),
+        author: c.author.clone(),
+        date: c.date.clone(),
+        text: c.text.clone(),
+        resolved: c.resolved,
+    }).collect()).unwrap_or_default()
+}
+
+/// Where comment `id` is in the text now (it moves as the text is edited),
+/// or where it was made if its text has gone.
+pub(crate) fn comment_position(id: &str) -> Option<(i32, i32)> {
+    let tab = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    let live = with_active_editor(|editor| {
+        comment_feedback::current_ranges(editor, tab).into_iter()
+            .filter(|(_, _, i)| i == id)
+            .fold(None, |acc: Option<(i32, i32)>, (s, e, _)| Some(acc.map_or((s, e), |(a, b)| (a.min(s), b.max(e)))))
+    }).flatten();
+    live.or_else(|| with_active_tab(|t| t.comments.iter().find(|c| c.id == id).map(|c| (c.caret_offset, c.caret_offset))).flatten())
+}
+
+/// Moves the cursor to comment `id` and reads it out (with the earcon).
+pub(crate) fn go_to_comment(id: &str, prefix: &str) {
+    let Some((start, _)) = comment_position(id) else { return };
+    comment_feedback::mark_announced(Some(id));
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        editor.set_selection(SelectionRange { start, end: start });
+        editor.focus();
+    });
+    comment_feedback::play_if_wanted("comment");
+    let comments = with_active_tab(|t| t.comments.clone()).unwrap_or_default();
+    announce_for_screen_reader(format!("{prefix}{}", comment_feedback::describe(&comments, id)));
+}
+
+/// Takes comment `id` off the text it was on.
+pub(crate) fn remove_comment_from_text(id: &str) {
+    let tab = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let ranges: Vec<(i32, i32)> = comment_feedback::current_ranges(editor, tab).into_iter()
+            .filter(|(_, _, i)| i == id).map(|(s, e, _)| (s, e)).collect();
+        if ranges.is_empty() { return; }
+        let keep = editor.selection();
+        for (s, e) in ranges {
+            editor.set_selection(SelectionRange { start: s, end: e });
+            editor.set_comment(None);
+        }
+        editor.set_selection(keep);
+    });
+    comment_feedback::invalidate();
+}
+
+/// Review > Insert Comment: puts a comment on the selection (or on the word
+/// at the cursor), confirmed with the earcon.
+pub(crate) fn do_comment_insert(hwnd: HWND) {
+    let Some((sel, start, end, mut anchor_text)) = with_active_editor(|editor| {
         use crate::editor_backend::SelectionRange;
         let sel = editor.selection();
-        let anchor = if sel.start == sel.end {
-            String::new()
+        let (start, end) = if sel.start != sel.end {
+            (sel.start.min(sel.end), sel.start.max(sel.end))
+        } else if let Some((s, e, _)) = editor.word_at(sel.start).filter(|(s, e, _)| e > s) {
+            (s, e)
         } else {
-            editor.text_range(SelectionRange { start: sel.start, end: sel.end }).trim().to_string()
+            // No word here: the character at the cursor (or before it, at the end).
+            let len = editor.document_length();
+            if sel.start < len { (sel.start, sel.start + 1) } else { ((sel.start - 1).max(0), sel.start) }
         };
-        (sel.start, sel.end, anchor)
+        let anchor = editor.text_range(SelectionRange { start, end }).trim().to_string();
+        (sel, start, end, anchor)
     }) else { return };
     if anchor_text.chars().count() > 100 {
         anchor_text = format!("{}...", anchor_text.chars().take(97).collect::<String>());
@@ -8011,50 +8218,58 @@ fn do_comment_insert(hwnd: HWND) {
     if text.trim().is_empty() { return; }
 
     let author = std::env::var("USERNAME").unwrap_or_else(|_| "User".to_string());
+    let id = format!("{:08x}", rand::random::<u32>());
     let comment = document_tab::Comment {
-        id: format!("{:08x}", rand::random::<u32>()),
+        id: id.clone(),
         author,
-        text,
+        text: text.trim().to_string(),
+        date: chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
         caret_offset: start,
-        anchor_text: if anchor_text.is_empty() { "(no selection)".to_string() } else { anchor_text },
+        anchor_text: if anchor_text.is_empty() { "(no text)".to_string() } else { anchor_text },
         resolved: false,
     };
-    let count = with_active_tab_mut(|t| { t.comments.push(comment); t.comments.len() }).unwrap_or(0);
+    with_active_tab_mut(|t| t.comments.push(comment));
 
-    // Highlight the commented selection, matching C#'s light-yellow
-    // SetSelectionHighlightColor call on insert.
-    if start != end {
-        with_active_editor(|editor| editor.set_highlight_color(Some(0xFF_FF_E0)));
-    }
-
-    let _ = show_message_box(hwnd, &format!("Comment added ({count} total)."), "Insert Comment");
+    // Mark the text, then put the cursor back where it was.
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        editor.set_selection(SelectionRange { start, end });
+        editor.set_comment(Some(&id));
+        editor.set_selection(sel);
+        editor.mark_dirty();
+        editor.focus();
+    });
+    comment_feedback::invalidate();
+    // The cursor is in the new comment now; this says so already.
+    comment_feedback::mark_announced(Some(&id));
+    comment_feedback::play_if_wanted("comment");
+    announce_for_screen_reader("Comment added".to_string());
 }
 
+/// Review > Next / Previous Comment (open comments only), in text order.
 fn do_comment_navigate(hwnd: HWND, forward: bool) {
-    let comments = with_active_tab(|t| t.comments.clone()).unwrap_or_default();
-    let open: Vec<document_tab::Comment> = comments.into_iter().filter(|c| !c.resolved).collect();
-    if open.is_empty() {
+    let open: Vec<String> = with_active_tab(|t| t.comments.iter().filter(|c| !c.resolved).map(|c| c.id.clone()).collect()).unwrap_or_default();
+    let mut placed: Vec<(i32, String)> = open.iter().filter_map(|id| comment_position(id).map(|(s, _)| (s, id.clone()))).collect();
+    if placed.is_empty() {
         let _ = show_message_box(hwnd, "No comments in the document.", "Comments");
         return;
     }
-    with_active_editor(|editor| {
-        use crate::editor_backend::SelectionRange;
-        let caret = editor.selection().start;
-        let target = if forward {
-            open.iter().filter(|c| c.caret_offset > caret).min_by_key(|c| c.caret_offset)
-                .or_else(|| open.iter().min_by_key(|c| c.caret_offset))
-        } else {
-            open.iter().filter(|c| c.caret_offset < caret).max_by_key(|c| c.caret_offset)
-                .or_else(|| open.iter().max_by_key(|c| c.caret_offset))
-        };
-        if let Some(comment) = target {
-            editor.set_selection(SelectionRange {
-                start: comment.caret_offset, end: comment.caret_offset,
-            });
-            editor.focus();
-            println!("[scanmaster-app] Comment by {}: {}", comment.author, comment.text);
-        }
+    placed.sort();
+    let caret = with_active_editor(|editor| editor.selection().start).unwrap_or(0);
+    let (mut wrapped, target) = (false, if forward {
+        placed.iter().find(|(s, _)| *s > caret)
+    } else {
+        placed.iter().rev().find(|(s, _)| *s < caret)
     });
+    let target = target.or_else(|| {
+        wrapped = true;
+        if forward { placed.first() } else { placed.last() }
+    });
+    if let Some((_, id)) = target {
+        let n = placed.iter().position(|(_, i)| i == id).unwrap_or(0) + 1;
+        let prefix = format!("{}{n} of {}. ", if wrapped && placed.len() > 1 { "Wrapped. " } else { "" }, placed.len());
+        go_to_comment(id, &prefix);
+    }
 }
 
 // ── Batch audio export ──
@@ -10466,6 +10681,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // 3=FocusIn, 4=FocusOut).
             WM_APP_QT_LOAD_DONE => {
                 with_active_editor(|editor| editor.mark_clean());
+                comment_feedback::invalidate();
                 if wparam.0 == 1 {
                     // Background load finished: refresh what depends on the text,
                     // then hand keyboard focus to the editor.
@@ -10485,16 +10701,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     show_editor_context_menu(hwnd);
                     return LRESULT(0);
                 }
-                // Moving into text in a character style (a speaker, say)
-                // says which - not while reading aloud moves the cursor.
-                if kind == scanmaster_qt_host::EventKind::SelectionChanged as usize && !SPEECH_READING.with(std::cell::Cell::get) {
-                    if let Some(name) = with_active_editor(|editor| char_styles::entered_style(editor)).flatten() {
-                        announce_for_screen_reader(name);
-                    }
-                    // Moving onto an equation says it as MathCAT speaks it.
-                    if let Some(spoken) = with_active_editor(|editor| math_speech::entered_equation(editor)).flatten() {
-                        announce_for_screen_reader(spoken);
-                    }
+                if kind == scanmaster_qt_host::EventKind::SelectionChanged as usize {
+                    caret_feedback();
+                }
+                if kind == 1 {
+                    comment_feedback::invalidate();
                 }
                 // Text changes flip the dirty flag - mirror
                 // RichEditBridge's own EN_CHANGE bookkeeping.

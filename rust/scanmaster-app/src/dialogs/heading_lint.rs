@@ -93,7 +93,7 @@ pub(crate) fn show_heading_lint_dialog(hwnd_owner: HWND) {
     populate_list(hwnd, issues);
     framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
-    framework::focus_first_control(hwnd);
+    framework::focus_control(hwnd, HL_ID_LIST);
 }
 
 pub(crate) fn route_heading_lint_is_dialog_message(msg: &MSG) -> bool {
@@ -151,7 +151,8 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     // losing "and the document starts at level 1." entirely at 480x18.
     framework::control(hwnd, instance, &static_class, "", 0, 12, 10, 496, 36, HL_ID_SUMMARY);
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
+        // LBS_NOTIFY: a double-click goes to the heading.
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
         12, 50, 496, 242, HL_ID_LIST);
 
@@ -168,12 +169,15 @@ fn populate_list(hwnd: HWND, issues: Vec<HeadingIssue>) {
                 let wide = framework::to_wide(&issue.label);
                 let _ = SendMessageW(list, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
             }
+            if !issues.is_empty() {
+                let _ = SendMessageW(list, windows::Win32::UI::WindowsAndMessaging::LB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+            }
         }
         if let Ok(summary) = GetDlgItem(Some(hwnd), HL_ID_SUMMARY) {
             let text = if issues.is_empty() {
                 "Heading structure is well-formed - no skipped levels, no empty headings, and the document starts at level 1.".to_string()
             } else {
-                format!("Found {} heading issue(s). Select a row and click Go To to jump to it.", issues.len())
+                format!("Found {} heading issue(s). Choose one and press Enter (or Go To) to move to it; Escape closes.", issues.len())
             };
             let wide = framework::to_wide(&text);
             let _ = SetWindowTextW(summary, PCWSTR(wide.as_ptr()));
@@ -192,6 +196,8 @@ fn do_goto(hwnd: HWND) {
     };
     let offset = ISSUES.with(|c| c.borrow().get(idx).map(|i| i.offset));
     if let Some(offset) = offset {
+        // Close the dialog, then put the cursor on the heading.
+        framework::hide_dialog(hwnd);
         crate::with_active_editor(|editor| {
             use crate::editor_backend::SelectionRange;
             editor.set_selection(SelectionRange { start: offset, end: offset });
@@ -210,9 +216,13 @@ unsafe extern "system" fn wndproc(
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { framework::hide_dialog(hwnd); LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
+                // Escape (IDCANCEL) or Close: just close, the cursor stays put.
                 HL_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
-                HL_ID_GOTO_BTN => do_goto(hwnd),
+                // Enter (IDOK), Go To or a double-click: go to the heading.
+                1 /* IDOK */ | HL_ID_GOTO_BTN => do_goto(hwnd),
+                HL_ID_LIST if code == 2 /* LBN_DBLCLK */ => do_goto(hwnd),
                 _ => {}
             }
             LRESULT(0)

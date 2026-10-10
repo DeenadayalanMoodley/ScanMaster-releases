@@ -30,6 +30,7 @@ pub fn export_markdown(doc: &Document) -> String {
         out.push_str("---\n\n");
     }
 
+    prepare_marks(doc);
     let mut first = true;
     for page in &doc.pages {
         if !first {
@@ -41,8 +42,76 @@ pub fn export_markdown(doc: &Document) -> String {
             append_block(&mut out, block);
         }
     }
+    MARKS.with(|m| *m.borrow_mut() = Marks::default());
+
+    // The comments, as footnotes (each commented passage is followed by its
+    // reference, `[^comment-1]`).
+    for (n, c) in crate::html::numbered_comments(doc, &doc.pages) {
+        let who = if c.author.is_empty() { "Comment".to_string() } else { format!("Comment by {}", c.author) };
+        let state = if c.resolved { " (resolved)" } else { "" };
+        let text = c.text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n    ");
+        out.push_str(&format!("\n[^comment-{n}]: {who}{state}: {text}\n"));
+    }
 
     out
+}
+
+/// Comments and bookmarks: each comment's number and last run (where its
+/// footnote reference goes), and each bookmark's first run.
+#[derive(Default)]
+struct Marks {
+    last_comment_run: std::collections::HashMap<*const Run, usize>,
+    first_bookmark_run: std::collections::HashSet<*const Run>,
+}
+
+thread_local! {
+    static MARKS: std::cell::RefCell<Marks> = std::cell::RefCell::new(Marks::default());
+}
+
+fn prepare_marks(doc: &Document) {
+    let numbers: std::collections::HashMap<&str, usize> =
+        crate::html::numbered_comments(doc, &doc.pages).into_iter().map(|(n, c)| (c.id.as_str(), n)).collect();
+    let mut last: std::collections::HashMap<&str, *const Run> = std::collections::HashMap::new();
+    let mut m = Marks::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut visit = |r: &Run| {
+        if let Some(id) = r.comment_id.as_deref().filter(|id| numbers.contains_key(id)) {
+            last.insert(numbers.get_key_value(id).unwrap().0, r as *const Run);
+        }
+        if let Some(name) = r.bookmark.as_deref().filter(|n| !n.is_empty()) {
+            if seen.insert(name.to_string()) {
+                m.first_bookmark_run.insert(r as *const Run);
+            }
+        }
+    };
+    for b in doc.pages.iter().flat_map(|p| &p.blocks) {
+        b.runs.iter().for_each(&mut visit);
+        for cb in b.table_rows.iter().flatten().flatten().flatten() {
+            cb.runs.iter().for_each(&mut visit);
+        }
+    }
+    m.last_comment_run = last.into_iter().map(|(id, r)| (r, numbers[id])).collect();
+    MARKS.with(|x| *x.borrow_mut() = m);
+}
+
+/// Run text `t` with its bookmark (an HTML span with an `id`, which
+/// Markdown allows) and, after a comment's last run, its footnote reference.
+fn mark_run(r: &Run, mut t: String) -> String {
+    let key = r as *const Run;
+    MARKS.with(|m| {
+        let m = m.borrow();
+        if let Some(name) = r.bookmark.as_deref().filter(|_| m.first_bookmark_run.contains(&key)) {
+            t = format!(
+                "<span id=\"{}\" data-bookmark=\"{}\">{t}</span>",
+                crate::html::esc_attr(&crate::html::bookmark_html_id(name)),
+                crate::html::esc_attr(name)
+            );
+        }
+        if let Some(n) = m.last_comment_run.get(&key) {
+            t.push_str(&format!("[^comment-{n}]"));
+        }
+    });
+    t
 }
 
 fn append_block(out: &mut String, b: &Block) {
@@ -177,6 +246,7 @@ fn append_inline(out: &mut String, runs: &[Run]) {
         if r.subscript {
             t = format!("~{t}~");
         }
+        t = mark_run(r, t);
         out.push_str(&t);
     }
 }

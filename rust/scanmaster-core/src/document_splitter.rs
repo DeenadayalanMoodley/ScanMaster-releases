@@ -361,6 +361,7 @@ fn build_slice(
         pages: vec![new_page],
         image_data: src.image_data.clone(),
         notes: src.notes.clone(),
+        comments: src.comments.clone(),
         header_footer: src.header_footer.clone(),
         table_of_contents: src.table_of_contents.clone(),
     };

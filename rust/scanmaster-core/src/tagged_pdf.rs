@@ -247,6 +247,8 @@ struct Layout<'a> {
     y: f32,
     next_id: usize,
     outline: Vec<(i32, String, usize, f32)>,
+    /// Where each bookmark is: (name, page, y), for the outline.
+    bookmarks: Vec<(String, usize, f32)>,
     report: TaggedPdfReport,
     /// The document page being laid out, and the one each PDF page shows.
     doc_page: usize,
@@ -579,6 +581,14 @@ impl<'a> Layout<'a> {
                 self.mark(MarkKind::Artifact(ArtifactType::Layout), underlines, false);
             }
             self.y += height;
+        }
+        // Bookmarks in this text: where its first line is.
+        if let (None, Some((page, baseline))) = (self.artifact, first) {
+            for name in runs.iter().filter_map(|r| r.bookmark.as_deref()).filter(|n| !n.is_empty()) {
+                if !self.bookmarks.iter().any(|(b, _, _)| b == name) {
+                    self.bookmarks.push((name.to_string(), page, (baseline - style.size).max(0.0)));
+                }
+            }
         }
         (ids, first)
     }
@@ -919,7 +929,48 @@ pub fn export_tagged_pdf_dated(doc: &Document, date: &str) -> Result<(Vec<u8>, T
     export_tagged_pdf_inner(doc, &fonts, date)
 }
 
+/// The document with each comment's number ("[1]", superscript) after its
+/// commented text, matching the Comments section at the end.
+fn with_comment_markers(doc: &Document) -> Document {
+    let numbers: HashMap<String, usize> =
+        crate::html::numbered_comments(doc, &doc.pages).into_iter().map(|(n, c)| (c.id.clone(), n)).collect();
+    let mut out = doc.clone();
+    let mut placed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // From the end, so the first run met of each comment is its last.
+    fn mark(blocks: &mut [Block], numbers: &HashMap<String, usize>, placed: &mut std::collections::HashSet<String>) {
+        for b in blocks.iter_mut().rev() {
+            if let Some(rows) = b.table_rows.as_mut() {
+                for row in rows.iter_mut().rev() {
+                    for cell in row.iter_mut().rev() {
+                        mark(cell, numbers, placed);
+                    }
+                }
+            }
+            let mut i = b.runs.len();
+            while i > 0 {
+                i -= 1;
+                let Some(id) = b.runs[i].comment_id.clone() else { continue };
+                let Some(n) = numbers.get(&id) else { continue };
+                if placed.insert(id) {
+                    b.runs.insert(i + 1, Run { text: format!("[{n}]"), superscript: true, ..Default::default() });
+                }
+            }
+        }
+    }
+    for page in out.pages.iter_mut().rev() {
+        mark(&mut page.blocks, &numbers, &mut placed);
+    }
+    out
+}
+
 fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Result<(Vec<u8>, TaggedPdfReport), String> {
+    let marked;
+    let doc = if doc.comments.is_empty() {
+        doc
+    } else {
+        marked = with_comment_markers(doc);
+        &marked
+    };
     let pl = &doc.page_layout;
     let twips = |v: i32, default: f32| if v > 0 { v as f32 / 20.0 } else { default };
     let (mut page_w, mut page_h) = (twips(pl.width, 595.28), twips(pl.height, 841.89));
@@ -938,6 +989,7 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
         y: 0.0,
         next_id: 0,
         outline: Vec::new(),
+        bookmarks: Vec::new(),
         report: TaggedPdfReport::default(),
         doc_page: 0,
         page_doc: Vec::new(),
@@ -989,6 +1041,28 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
         for (n, note) in doc.notes.iter().enumerate() {
             let mut runs = vec![Run { text: format!("{}. ", n + 1), bold: true, ..Default::default() }];
             runs.extend(note.runs.iter().cloned());
+            let (ids, _) = layout.text(&runs, TextStyle { size: 10.0, bold: false, italic: false, mono: false }, 0.0, 0.0, "left", false, None);
+            if !ids.is_empty() {
+                nodes.push(Node::Group(Tag::Note.into(), vec![Node::Group(Tag::P.into(), layout.leaves(ids))]));
+            }
+            layout.y += 4.0;
+        }
+    }
+    // Comments at the end, numbered as in the text.
+    let comments = crate::html::numbered_comments(doc, &doc.pages);
+    if !comments.is_empty() {
+        layout.y += 12.0;
+        layout.ensure(60.0);
+        let heading = Block { block_kind: BlockType::Heading, level: 2, runs: vec![Run { text: "Comments".to_string(), ..Default::default() }], alignment: "left".to_string(), ..Default::default() };
+        layout.block(doc, &heading, &mut nodes);
+        for (n, c) in comments {
+            let who = if c.author.is_empty() { "Comment".to_string() } else { format!("Comment by {}", c.author) };
+            let state = if c.resolved { " (resolved)" } else { "" };
+            let runs = vec![
+                Run { text: format!("{n}. "), bold: true, ..Default::default() },
+                Run { text: format!("{who}{state}: "), bold: true, ..Default::default() },
+                Run { text: c.text.replace('\n', " "), ..Default::default() },
+            ];
             let (ids, _) = layout.text(&runs, TextStyle { size: 10.0, bold: false, italic: false, mono: false }, 0.0, 0.0, "left", false, None);
             if !ids.is_empty() {
                 nodes.push(Node::Group(Tag::Note.into(), vec![Node::Group(Tag::P.into(), layout.leaves(ids))]));
@@ -1076,7 +1150,7 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
         }
     }
     pdf.set_tag_tree(tree);
-    pdf.set_outline(build_outline(&layout.outline));
+    pdf.set_outline(build_outline(&layout.outline, &layout.bookmarks));
 
     let m = &doc.metadata;
     let title = if m.title.trim().is_empty() { "Untitled".to_string() } else { m.title.trim().to_string() };
@@ -1142,7 +1216,7 @@ fn build_node(node: Node, ids: &mut HashMap<usize, krilla::tagging::Identifier>)
 }
 
 /// Bookmarks from the headings, nested by level.
-fn build_outline(headings: &[(i32, String, usize, f32)]) -> Outline {
+fn build_outline(headings: &[(i32, String, usize, f32)], bookmarks: &[(String, usize, f32)]) -> Outline {
     fn take(headings: &[(i32, String, usize, f32)], i: &mut usize, level: i32) -> Vec<OutlineNode> {
         let mut nodes = Vec::new();
         while *i < headings.len() && headings[*i].0 >= level {
@@ -1167,6 +1241,14 @@ fn build_outline(headings: &[(i32, String, usize, f32)]) -> Outline {
         if i == before {
             i += 1;
         }
+    }
+    // The document's bookmarks, in a group of their own.
+    if let Some((_, page, y)) = bookmarks.first() {
+        let mut group = OutlineNode::new("Bookmarks".to_string(), XyzDestination::new(*page, Point::from_xy(0.0, *y)));
+        for (name, page, y) in bookmarks {
+            group.push_child(OutlineNode::new(name.clone(), XyzDestination::new(*page, Point::from_xy(0.0, *y))));
+        }
+        outline.push_child(group);
     }
     outline
 }

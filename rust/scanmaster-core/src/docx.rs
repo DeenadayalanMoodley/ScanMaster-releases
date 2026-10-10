@@ -95,12 +95,16 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, DocxError> {
     let has_endnotes = !endnote_ids.is_empty();
     let notes_by_id: HashMap<&str, &Note> = doc.notes.iter().map(|n| (n.id.as_str(), n)).collect();
 
-    let document_xml = build_document_xml(doc, &footnote_ids, &endnote_ids)?;
+    let has_comments = !doc.comments.is_empty();
+    prepare_write_marks(doc);
+    let document_xml = build_document_xml(doc, &footnote_ids, &endnote_ids);
+    WRITE_MARKS.with(|m| *m.borrow_mut() = WriteMarks::default());
+    let document_xml = document_xml?;
     let styles_xml = build_styles_xml(&doc.styles)?;
     let core_xml = build_core_props_xml(&doc.metadata)?;
-    let content_types = content_types_xml(has_footnotes, has_endnotes);
+    let content_types = content_types_xml(has_footnotes, has_endnotes, has_comments);
     let root_rels = root_rels_xml();
-    let document_rels = document_rels_xml(has_footnotes, has_endnotes);
+    let document_rels = document_rels_xml(has_footnotes, has_endnotes, has_comments);
 
     let mut zip_buf = Cursor::new(Vec::new());
     {
@@ -136,6 +140,12 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, DocxError> {
             zip.start_file("word/endnotes.xml", options)?;
             zip.write_all(&xml)?;
         }
+        if has_comments {
+            zip.start_file("word/comments.xml", options)?;
+            zip.write_all(&build_comments_xml(&doc.comments)?)?;
+            zip.start_file("word/commentsExtended.xml", options)?;
+            zip.write_all(&build_comments_extended_xml(&doc.comments)?)?;
+        }
 
         zip.finish()?;
     }
@@ -151,6 +161,16 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
     let core_bytes = read_zip_entry(&mut zip, "docProps/core.xml");
 
     let document_root = crate::xmltree::parse(&document_bytes)?;
+    let comments = read_comments(
+        read_zip_entry(&mut zip, "word/comments.xml").as_deref(),
+        read_zip_entry(&mut zip, "word/commentsExtended.xml").as_deref(),
+    );
+    READ_MARKS.with(|m| {
+        *m.borrow_mut() = ReadMarks {
+            known_comments: comments.iter().map(|c| c.id.trim_start_matches('w').to_string()).collect(),
+            ..Default::default()
+        }
+    });
     let rels = read_zip_entry(&mut zip, "word/_rels/document.xml.rels")
         .and_then(|b| crate::xmltree::parse(&b).ok())
         .map(|root| image_relationships(&root))
@@ -203,12 +223,15 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
                 }
             }
             "tbl" => blocks.push(convert_table(child)),
-            _ => {}
+            _ => {
+                read_marker(child);
+            }
         }
     }
     if !blocks.is_empty() || pages.is_empty() {
         flush(&mut pages, &mut blocks);
     }
+    READ_MARKS.with(|m| *m.borrow_mut() = ReadMarks::default());
 
     let mut merged_styles = crate::builtin_styles::create_default();
     if let Some(styles_bytes) = &styles_bytes {
@@ -253,6 +276,7 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
         styles: merged_styles,
         pages,
         image_data,
+        comments,
         ..Default::default()
     })
 }
@@ -668,6 +692,7 @@ fn build_document_xml(
                         wrote_any = true;
                     }
                 }
+                write_orphan_comments(w, doc)?;
                 if !wrote_any {
                     w.create_element("w:p").write_empty()?;
                 }
@@ -733,15 +758,17 @@ fn write_block_runs<W: std::io::Write>(
 ) -> std::io::Result<()> {
     let alone = block.runs.iter().filter(|r| !r.text.trim().is_empty()).count() == 1;
     for run in &block.runs {
+        let index = write_marks_before(w, run)?;
         if let Some(omml) = run.math.as_deref().and_then(crate::math::mathml_to_omml) {
             let omml = match omml.strip_prefix("<m:oMathPara>").and_then(|o| o.strip_suffix("</m:oMathPara>")) {
                 Some(inline) if !alone => inline.to_string(),
                 _ => omml,
             };
             w.write_event(Event::Text(BytesText::from_escaped(omml)))?;
-            continue;
+        } else {
+            write_run(w, run, block.lang.as_deref(), footnote_ids, endnote_ids)?;
         }
-        write_run(w, run, block.lang.as_deref(), footnote_ids, endnote_ids)?;
+        write_marks_after(w, run, index)?;
     }
     Ok(())
 }
@@ -990,12 +1017,27 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
     }
 
     let mut runs: Vec<Run> = Vec::new();
+    // Each run gets the comment and bookmark open where it is.
+    let marked = |mut r: Run| {
+        apply_read_marks(&mut r);
+        r
+    };
     for c in &p.children {
         match c.name.as_str() {
-            "r" => runs.extend(convert_run(c)),
-            "hyperlink" | "ins" | "smartTag" => runs.extend(c.children_named("r").filter_map(convert_run)),
-            "oMath" | "oMathPara" => runs.extend(math_run(c)),
-            _ => {}
+            "r" => runs.extend(convert_run(c).map(marked)),
+            "hyperlink" | "ins" | "smartTag" => {
+                for inner in &c.children {
+                    if inner.name == "r" {
+                        runs.extend(convert_run(inner).map(marked));
+                    } else {
+                        read_marker(inner);
+                    }
+                }
+            }
+            "oMath" | "oMathPara" => runs.extend(math_run(c).map(marked)),
+            _ => {
+                read_marker(c);
+            }
         }
     }
     if runs.is_empty() && kind == BlockType::Paragraph {
@@ -1184,7 +1226,7 @@ fn parse_twips(v: Option<&str>) -> i32 {
 // Package-level parts: [Content_Types].xml, _rels, docProps/core.xml
 // ---------------------------------------------------------------------------
 
-fn content_types_xml(has_footnotes: bool, has_endnotes: bool) -> String {
+fn content_types_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool) -> String {
     let mut overrides = String::new();
     overrides.push_str(r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#);
     overrides.push_str(r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#);
@@ -1195,6 +1237,10 @@ fn content_types_xml(has_footnotes: bool, has_endnotes: bool) -> String {
     if has_endnotes {
         overrides.push_str(r#"<Override PartName="/word/endnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"/>"#);
     }
+    if has_comments {
+        overrides.push_str(r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#);
+        overrides.push_str(r#"<Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/>"#);
+    }
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{overrides}</Types>"#
     )
@@ -1204,7 +1250,7 @@ fn root_rels_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>"#.to_string()
 }
 
-fn document_rels_xml(has_footnotes: bool, has_endnotes: bool) -> String {
+fn document_rels_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool) -> String {
     let mut rels = String::new();
     rels.push_str(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#);
     let mut next_id = 2;
@@ -1217,6 +1263,16 @@ fn document_rels_xml(has_footnotes: bool, has_endnotes: bool) -> String {
     if has_endnotes {
         rels.push_str(&format!(
             r#"<Relationship Id="rId{next_id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/>"#
+        ));
+        next_id += 1;
+    }
+    if has_comments {
+        rels.push_str(&format!(
+            r#"<Relationship Id="rId{next_id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#
+        ));
+        next_id += 1;
+        rels.push_str(&format!(
+            r#"<Relationship Id="rId{next_id}" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/>"#
         ));
     }
     format!(
@@ -1252,10 +1308,552 @@ fn build_core_props_xml(m: &DocumentMetadata) -> std::io::Result<Vec<u8>> {
     Ok(writer.into_inner().into_inner())
 }
 
+// ---------------------------------------------------------------------------
+// Comments and bookmarks (`Run::comment_id` / `Run::bookmark`, and
+// `Document::comments`): Word's `word/comments.xml` (with "resolved" in
+// `word/commentsExtended.xml`), `<w:commentRangeStart/End>` and
+// `<w:commentReference>` around the commented text, and
+// `<w:bookmarkStart/End>` around a bookmark's text.
+// ---------------------------------------------------------------------------
+
+/// What writing the body needs to place comment and bookmark markers: each
+/// one's Word id, and the run (counted through the document in writing
+/// order) where it ends.
+#[derive(Default)]
+struct WriteMarks {
+    comment_ids: HashMap<String, i32>,
+    bookmarks: HashMap<String, (i32, String)>,
+    last_comment: HashMap<String, usize>,
+    last_bookmark: HashMap<String, usize>,
+    started_comments: std::collections::HashSet<String>,
+    started_bookmarks: std::collections::HashSet<String>,
+    next_run: usize,
+}
+
+thread_local! {
+    static WRITE_MARKS: std::cell::RefCell<WriteMarks> = std::cell::RefCell::new(WriteMarks::default());
+    static READ_MARKS: std::cell::RefCell<ReadMarks> = std::cell::RefCell::new(ReadMarks::default());
+}
+
+/// Every run of the body, in the order `build_document_xml` writes them.
+fn body_runs(doc: &Document) -> Vec<&Run> {
+    fn block_runs<'a>(b: &'a Block, out: &mut Vec<&'a Run>) {
+        match b.block_kind {
+            BlockType::Heading | BlockType::Paragraph | BlockType::Quote | BlockType::Code | BlockType::List => out.extend(&b.runs),
+            BlockType::Table => {
+                for row in b.table_rows.iter().flatten() {
+                    for cell in row {
+                        for cb in cell {
+                            out.extend(&cb.runs);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for page in &doc.pages {
+        for b in &page.blocks {
+            block_runs(b, &mut out);
+        }
+    }
+    out
+}
+
+/// A bookmark name Word accepts: letters, digits and underscores, starting
+/// with a letter, at most 40 characters (spaces become underscores, which
+/// reading turns back).
+fn word_bookmark_name(name: &str, taken: &std::collections::HashSet<String>) -> String {
+    let mut s: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+    if !s.chars().next().is_some_and(char::is_alphabetic) {
+        s = format!("B_{s}");
+    }
+    let base: String = s.chars().take(36).collect();
+    let mut out = base.clone();
+    let mut n = 2;
+    while taken.contains(&out.to_lowercase()) {
+        out = format!("{base}_{n}");
+        n += 1;
+    }
+    out
+}
+
+fn prepare_write_marks(doc: &Document) {
+    let mut m = WriteMarks::default();
+    for (i, c) in doc.comments.iter().enumerate() {
+        m.comment_ids.insert(c.id.clone(), i as i32);
+    }
+    let mut taken = std::collections::HashSet::new();
+    for (i, r) in body_runs(doc).iter().enumerate() {
+        if let Some(id) = r.comment_id.as_deref().filter(|id| m.comment_ids.contains_key(*id)) {
+            m.last_comment.insert(id.to_string(), i);
+        }
+        if let Some(name) = r.bookmark.as_deref().filter(|n| !n.is_empty()) {
+            if !m.bookmarks.contains_key(name) {
+                let word = word_bookmark_name(name, &taken);
+                taken.insert(word.to_lowercase());
+                let id = m.bookmarks.len() as i32;
+                m.bookmarks.insert(name.to_string(), (id, word));
+            }
+            m.last_bookmark.insert(name.to_string(), i);
+        }
+    }
+    WRITE_MARKS.with(|w| *w.borrow_mut() = m);
+}
+
+fn comment_reference<W: std::io::Write>(w: &mut Writer<W>, id: i32) -> std::io::Result<()> {
+    let id = id.to_string();
+    w.create_element("w:commentRangeEnd").with_attribute(("w:id", id.as_str())).write_empty()?;
+    w.create_element("w:r").write_inner_content(|w| {
+        w.create_element("w:rPr").write_inner_content(|w| {
+            w.create_element("w:rStyle").with_attribute(("w:val", "CommentReference")).write_empty()?;
+            Ok(())
+        })?;
+        w.create_element("w:commentReference").with_attribute(("w:id", id.as_str())).write_empty()?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Before a run: the starts of the bookmark and comment it begins.
+fn write_marks_before<W: std::io::Write>(w: &mut Writer<W>, run: &Run) -> std::io::Result<usize> {
+    WRITE_MARKS.with(|m| {
+        let mut m = m.borrow_mut();
+        let index = m.next_run;
+        m.next_run += 1;
+        if let Some(name) = run.bookmark.as_deref() {
+            if let Some((id, word)) = m.bookmarks.get(name).cloned() {
+                if m.started_bookmarks.insert(name.to_string()) {
+                    w.create_element("w:bookmarkStart")
+                        .with_attributes([("w:id", id.to_string().as_str()), ("w:name", word.as_str())])
+                        .write_empty()?;
+                }
+            }
+        }
+        if let Some(cid) = run.comment_id.as_deref() {
+            if let Some(&id) = m.comment_ids.get(cid) {
+                if m.started_comments.insert(cid.to_string()) {
+                    w.create_element("w:commentRangeStart").with_attribute(("w:id", id.to_string().as_str())).write_empty()?;
+                }
+            }
+        }
+        Ok(index)
+    })
+}
+
+/// After a run: the ends of the comment and bookmark it is the last of.
+fn write_marks_after<W: std::io::Write>(w: &mut Writer<W>, run: &Run, index: usize) -> std::io::Result<()> {
+    WRITE_MARKS.with(|m| {
+        let m = m.borrow();
+        if let Some(cid) = run.comment_id.as_deref() {
+            if let (Some(&id), Some(&last)) = (m.comment_ids.get(cid), m.last_comment.get(cid)) {
+                if last == index {
+                    comment_reference(w, id)?;
+                }
+            }
+        }
+        if let Some(name) = run.bookmark.as_deref() {
+            if let (Some((id, _)), Some(&last)) = (m.bookmarks.get(name), m.last_bookmark.get(name)) {
+                if last == index {
+                    w.create_element("w:bookmarkEnd").with_attribute(("w:id", id.to_string().as_str())).write_empty()?;
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Comments whose text has gone still go in, on an empty last paragraph.
+fn write_orphan_comments<W: std::io::Write>(w: &mut Writer<W>, doc: &Document) -> std::io::Result<()> {
+    let orphans: Vec<i32> = WRITE_MARKS.with(|m| {
+        let m = m.borrow();
+        doc.comments.iter().filter(|c| !m.last_comment.contains_key(&c.id)).filter_map(|c| m.comment_ids.get(&c.id).copied()).collect()
+    });
+    if orphans.is_empty() {
+        return Ok(());
+    }
+    w.create_element("w:p").write_inner_content(|w| {
+        for id in orphans {
+            w.create_element("w:commentRangeStart").with_attribute(("w:id", id.to_string().as_str())).write_empty()?;
+            comment_reference(w, id)?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+const W14_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+const W15_NS: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
+const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+/// The paragraph id of comment `index`'s (last) paragraph, which
+/// `commentsExtended.xml` uses to say it is resolved.
+fn comment_para_id(index: usize) -> String {
+    format!("{:08X}", 0x1000_0000 + index)
+}
+
+fn build_comments_xml(comments: &[DocComment]) -> std::io::Result<Vec<u8>> {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), Some("yes"))))?;
+    writer
+        .create_element("w:comments")
+        .with_attributes([("xmlns:w", W_NS), ("xmlns:w14", W14_NS), ("xmlns:mc", MC_NS), ("mc:Ignorable", "w14")])
+        .write_inner_content(|w| {
+            for (i, c) in comments.iter().enumerate() {
+                let id = i.to_string();
+                let initials: String = c.author.split_whitespace().filter_map(|p| p.chars().next()).collect();
+                let mut el = w.create_element("w:comment").with_attributes([
+                    ("w:id", id.as_str()),
+                    ("w:author", if c.author.is_empty() { "Unknown" } else { c.author.as_str() }),
+                    ("w:initials", initials.as_str()),
+                ]);
+                if !c.date.is_empty() {
+                    el = el.with_attribute(("w:date", c.date.as_str()));
+                }
+                el.write_inner_content(|w| {
+                    let lines: Vec<&str> = c.text.split('\n').collect();
+                    for (k, line) in lines.iter().enumerate() {
+                        let para_id = comment_para_id(i);
+                        let mut p = w.create_element("w:p");
+                        if k + 1 == lines.len() {
+                            p = p.with_attribute(("w14:paraId", para_id.as_str()));
+                        }
+                        p.write_inner_content(|w| {
+                            w.create_element("w:pPr").write_inner_content(|w| {
+                                w.create_element("w:pStyle").with_attribute(("w:val", "CommentText")).write_empty()?;
+                                Ok(())
+                            })?;
+                            if k == 0 {
+                                w.create_element("w:r").write_inner_content(|w| {
+                                    w.create_element("w:rPr").write_inner_content(|w| {
+                                        w.create_element("w:rStyle").with_attribute(("w:val", "CommentReference")).write_empty()?;
+                                        Ok(())
+                                    })?;
+                                    w.create_element("w:annotationRef").write_empty()?;
+                                    Ok(())
+                                })?;
+                            }
+                            w.create_element("w:r").write_inner_content(|w| {
+                                w.create_element("w:t")
+                                    .with_attribute(("xml:space", "preserve"))
+                                    .write_text_content(BytesText::new(line.trim_end_matches('\r')))?;
+                                Ok(())
+                            })?;
+                            Ok(())
+                        })?;
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })?;
+    Ok(writer.into_inner().into_inner())
+}
+
+fn build_comments_extended_xml(comments: &[DocComment]) -> std::io::Result<Vec<u8>> {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), Some("yes"))))?;
+    writer
+        .create_element("w15:commentsEx")
+        .with_attributes([("xmlns:w15", W15_NS), ("xmlns:mc", MC_NS), ("mc:Ignorable", "w15")])
+        .write_inner_content(|w| {
+            for (i, c) in comments.iter().enumerate() {
+                let para_id = comment_para_id(i);
+                w.create_element("w15:commentEx")
+                    .with_attributes([("w15:paraId", para_id.as_str()), ("w15:done", if c.resolved { "1" } else { "0" })])
+                    .write_empty()?;
+            }
+            Ok(())
+        })?;
+    Ok(writer.into_inner().into_inner())
+}
+
+/// What reading the body needs: the comments from `comments.xml` (by Word
+/// id), and the comments and bookmarks open where reading has got to.
+#[derive(Default)]
+struct ReadMarks {
+    known_comments: std::collections::HashSet<String>,
+    open_comments: Vec<String>,
+    /// Word bookmark id -> our name.
+    open_bookmarks: Vec<(String, String)>,
+    /// Bookmarks that haven't been put on any text yet (a bookmark at a
+    /// point, with nothing between its start and end, goes on the next run).
+    pending_bookmarks: Vec<String>,
+}
+
+/// Our name for a Word bookmark (None for Word's own hidden ones, such as
+/// `_GoBack` and `_Toc...`).
+fn bookmark_name_from_word(name: &str) -> Option<String> {
+    if name.is_empty() || name.starts_with('_') {
+        return None;
+    }
+    Some(name.replace('_', " ").trim().to_string()).filter(|n| !n.is_empty())
+}
+
+/// A comment or bookmark marker in the body; true if `node` was one.
+fn read_marker(node: &XmlNode) -> bool {
+    let id = node.attr("w:id").unwrap_or("").to_string();
+    READ_MARKS.with(|m| {
+        let mut m = m.borrow_mut();
+        match node.name.as_str() {
+            "commentRangeStart" => {
+                if m.known_comments.contains(&id) {
+                    m.open_comments.push(id);
+                }
+            }
+            "commentRangeEnd" => m.open_comments.retain(|c| *c != id),
+            "bookmarkStart" => {
+                if let Some(name) = node.attr("w:name").and_then(bookmark_name_from_word) {
+                    m.pending_bookmarks.push(name.clone());
+                    m.open_bookmarks.push((id, name));
+                }
+            }
+            "bookmarkEnd" => m.open_bookmarks.retain(|(b, _)| *b != id),
+            _ => return false,
+        }
+        true
+    })
+}
+
+/// Puts the open comment and bookmark (or a waiting one) on `run`.
+fn apply_read_marks(run: &mut Run) {
+    READ_MARKS.with(|m| {
+        let mut m = m.borrow_mut();
+        if let Some(id) = m.open_comments.last() {
+            run.comment_id = Some(format!("w{id}"));
+        }
+        let name = if m.pending_bookmarks.is_empty() {
+            m.open_bookmarks.last().map(|(_, n)| n.clone())
+        } else {
+            Some(m.pending_bookmarks.remove(0))
+        };
+        if let Some(name) = name {
+            m.pending_bookmarks.retain(|n| *n != name);
+            run.bookmark = Some(name);
+        }
+    });
+}
+
+/// `word/comments.xml` (and `commentsExtended.xml` for which are resolved)
+/// as the document's comments, ids "w<Word id>".
+fn read_comments(comments_xml: Option<&[u8]>, extended_xml: Option<&[u8]>) -> Vec<DocComment> {
+    let Some(root) = comments_xml.and_then(|b| crate::xmltree::parse(b).ok()) else { return Vec::new() };
+    let done: std::collections::HashSet<String> = extended_xml
+        .and_then(|b| crate::xmltree::parse(b).ok())
+        .map(|r| {
+            r.children_named("commentEx")
+                .filter(|e| matches!(e.attr("w15:done"), Some("1") | Some("true")))
+                .filter_map(|e| e.attr("w15:paraId").map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    fn texts(n: &XmlNode, out: &mut String) {
+        match n.name.as_str() {
+            "t" => out.push_str(&n.text),
+            "tab" => out.push('\t'),
+            _ => n.children.iter().for_each(|c| texts(c, out)),
+        }
+    }
+    root.children_named("comment")
+        .map(|c| {
+            let paragraphs: Vec<&XmlNode> = c.children_named("p").collect();
+            let text = paragraphs
+                .iter()
+                .map(|p| {
+                    let mut s = String::new();
+                    texts(p, &mut s);
+                    s
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let resolved = paragraphs.last().and_then(|p| p.attr("w14:paraId")).is_some_and(|id| done.contains(id));
+            DocComment {
+                id: format!("w{}", c.attr("w:id").unwrap_or("")),
+                author: c.attr("w:author").unwrap_or("").to_string(),
+                date: c.attr("w:date").unwrap_or("").trim_end_matches('Z').to_string(),
+                text: text.trim().to_string(),
+                resolved,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Note, Page};
+
+    /// A document with comments (one over two paragraphs, one resolved, one
+    /// whose text has gone) and bookmarks, for the round trips.
+    pub(crate) fn marked_document() -> Document {
+        let run = |t: &str, c: Option<&str>, b: Option<&str>| Run {
+            text: t.into(),
+            comment_id: c.map(str::to_string),
+            bookmark: b.map(str::to_string),
+            ..Default::default()
+        };
+        let para = |runs: Vec<Run>| Block { block_kind: BlockType::Paragraph, style: "Normal".into(), alignment: "left".into(), runs, ..Default::default() };
+        let mut page = Page::default();
+        page.blocks.push(para(vec![run("Start ", None, Some("Chapter notes")), run("noted", Some("c1"), None), run(" & plain.", None, None)]));
+        page.blocks.push(para(vec![run("Two ", Some("c2"), None)]));
+        page.blocks.push(para(vec![run("paragraphs", Some("c2"), Some("Second")), run(" end.", None, None)]));
+        let comment = |id: &str, text: &str, resolved: bool| DocComment {
+            id: id.into(), author: "Sam Lee".into(), date: "2026-10-10T09:00:00".into(), text: text.into(), resolved,
+        };
+        Document {
+            pages: vec![page],
+            comments: vec![comment("c1", "Check <this> & that", false), comment("c2", "Over two\nlines", true), comment("c3", "Text gone", false)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn comments_and_bookmarks_round_trip_through_docx() {
+        let doc = marked_document();
+        let bytes = write_docx(&doc).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+        assert_eq!(xml.matches("<w:commentReference").count(), 3, "{xml}");
+        assert!(xml.contains(r#"w:name="Chapter_notes""#), "{xml}");
+        assert!(zip.by_name("word/commentsExtended.xml").is_ok());
+
+        let back = read_docx(&bytes, "t").unwrap();
+        assert_eq!(back.comments.len(), 3);
+        let by_text = |t: &str| back.comments.iter().find(|c| c.text == t).unwrap_or_else(|| panic!("{t}: {:?}", back.comments));
+        let c1 = by_text("Check <this> & that");
+        assert_eq!((c1.author.as_str(), c1.date.as_str(), c1.resolved), ("Sam Lee", "2026-10-10T09:00:00", false));
+        let c2 = by_text("Over two\nlines");
+        assert!(c2.resolved);
+        let runs: Vec<&Run> = back.pages.iter().flat_map(|p| &p.blocks).flat_map(|b| &b.runs).collect();
+        let on = |t: &str| runs.iter().find(|r| r.text.contains(t)).unwrap_or_else(|| panic!("{t}"));
+        assert_eq!(on("noted").comment_id.as_ref(), Some(&c1.id));
+        assert_eq!(on("Two").comment_id.as_ref(), Some(&c2.id));
+        assert_eq!(on("paragraphs").comment_id.as_ref(), Some(&c2.id));
+        assert!(on("plain").comment_id.is_none() && on("end.").comment_id.is_none());
+        assert_eq!(on("Start").bookmark.as_deref(), Some("Chapter notes"));
+        assert_eq!(on("paragraphs").bookmark.as_deref(), Some("Second"));
+        assert!(on("noted").bookmark.is_none());
+    }
+
+    /// The comments and bookmarks of a document read back from another
+    /// format, checked against `marked_document`'s.
+    fn check_marks(back: &Document, format: &str) {
+        assert_eq!(back.comments.len(), 3, "{format}: {:?}", back.comments);
+        let by_text = |t: &str| back.comments.iter().find(|c| c.text == t).unwrap_or_else(|| panic!("{format} {t}: {:?}", back.comments));
+        let c1 = by_text("Check <this> & that");
+        assert_eq!((c1.author.as_str(), c1.date.as_str(), c1.resolved), ("Sam Lee", "2026-10-10T09:00:00", false), "{format}");
+        let c2 = by_text("Over two\nlines");
+        assert!(c2.resolved, "{format}");
+        let runs: Vec<&Run> = back.pages.iter().flat_map(|p| &p.blocks).flat_map(|b| &b.runs).collect();
+        let on = |t: &str| runs.iter().find(|r| r.text.contains(t)).unwrap_or_else(|| panic!("{format}: {t} in {runs:?}"));
+        assert_eq!(on("noted").comment_id.as_ref(), Some(&c1.id), "{format}");
+        assert_eq!(on("paragraphs").comment_id.as_ref(), Some(&c2.id), "{format}");
+        assert!(on("plain").comment_id.is_none(), "{format}");
+        assert_eq!(on("Start").bookmark.as_deref(), Some("Chapter notes"), "{format}");
+        assert_eq!(on("paragraphs").bookmark.as_deref(), Some("Second"), "{format}");
+        assert!(!runs.iter().any(|r| r.text.contains("[1]") || r.text.contains("Back to the text")), "{format}: links became text");
+    }
+
+    #[test]
+    fn comments_and_bookmarks_round_trip_through_html_and_epub() {
+        let doc = marked_document();
+        let html = crate::html::export_html(&doc);
+        assert!(html.contains(r##"<a class="comment-ref" href="#comment-1""##), "{html}");
+        assert!(html.contains(r#"id="bookmark-Chapter-notes""#), "{html}");
+        assert!(html.contains(r#"<section class="comments""#), "{html}");
+        check_marks(&crate::html::import_html(&html, "t"), "html");
+
+        let epub = crate::epub::write_epub(&doc).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(&epub)).unwrap();
+        let mut chapter = String::new();
+        zip.by_name("OEBPS/chapter1.xhtml").unwrap().read_to_string(&mut chapter).unwrap();
+        assert!(chapter.contains(r#"href="comments.xhtml#comment-1""#), "{chapter}");
+        let mut list = String::new();
+        zip.by_name("OEBPS/comments.xhtml").unwrap().read_to_string(&mut list).unwrap();
+        assert!(list.contains(r#"href="chapter1.xhtml#comment-ref-1""#), "{list}");
+        crate::xmltree::parse(chapter.as_bytes()).expect("chapter is well-formed XHTML");
+        crate::xmltree::parse(list.as_bytes()).expect("comments page is well-formed XHTML");
+        let back = crate::epub::read_epub(&epub, "t").unwrap();
+        check_marks(&back, "epub");
+        assert!(!back.pages.iter().flat_map(|p| &p.blocks).any(|b| b.runs.iter().any(|r| r.text == "Comments")), "the list isn't a page");
+    }
+
+    #[test]
+    fn comments_and_bookmarks_in_rtf_and_markdown() {
+        let doc = marked_document();
+        let rtf = crate::rtf::export_rtf(&doc);
+        assert!(rtf.contains(r"{\*\bkmkstart Chapter_notes}{") && rtf.contains(r"{\*\bkmkend Chapter_notes}"), "{rtf}");
+        assert!(rtf.contains(r"{\*\atrfstart 1}{noted}{\*\atrfend 1}") || rtf.contains(r"{\*\atrfstart 1}{ noted}"), "{rtf}");
+        assert!(rtf.contains(r"{\*\atnauthor Sam Lee}") && rtf.contains(r"\atndate "), "{rtf}");
+        assert!(rtf.contains(r"{\*\atrfstart 3}{\*\atrfend 3}"), "the comment whose text has gone: {rtf}");
+        assert!(!rtf.contains("{ Start"), "no stray space before plain text: {rtf}");
+
+        let md = crate::markdown::export_markdown(&doc);
+        assert!(md.contains("noted[^comment-1]"), "{md}");
+        assert!(md.contains("[^comment-1]: Comment by Sam Lee: Check <this> & that"), "{md}");
+        assert!(md.contains("[^comment-2]: Comment by Sam Lee (resolved): Over two\n    lines"), "{md}");
+        assert!(md.contains(r#"<span id="bookmark-Chapter-notes" data-bookmark="Chapter notes">Start </span>"#), "{md}");
+        let back = crate::markdown::import_markdown(&md, "t");
+        let runs: Vec<&Run> = back.pages.iter().flat_map(|p| &p.blocks).flat_map(|b| &b.runs).collect();
+        assert!(runs.iter().any(|r| r.text.contains("Start") && r.bookmark.as_deref() == Some("Chapter notes")), "{runs:?}");
+    }
+
+    /// Writes `marked_document` to SCANMASTER_MARKS_SAMPLE (.docx), for
+    /// checking in Word.
+    #[test]
+    #[ignore]
+    fn write_marked_sample() {
+        let Ok(path) = std::env::var("SCANMASTER_MARKS_SAMPLE") else { return };
+        let doc = marked_document();
+        std::fs::write(&path, write_docx(&doc).unwrap()).unwrap();
+        let base = path.trim_end_matches(".docx");
+        std::fs::write(format!("{base}.epub"), crate::epub::write_epub(&doc).unwrap()).unwrap();
+        std::fs::write(format!("{base}.html"), crate::html::export_html(&doc)).unwrap();
+        std::fs::write(format!("{base}.rtf"), crate::rtf::export_rtf(&doc)).unwrap();
+        std::fs::write(format!("{base}.md"), crate::markdown::export_markdown(&doc)).unwrap();
+        if let Ok((pdf, _)) = crate::tagged_pdf::export_tagged_pdf(&doc) {
+            std::fs::write(format!("{base}.pdf"), pdf).unwrap();
+        }
+    }
+
+    /// Reads SCANMASTER_MARKS_READ (.docx, e.g. saved by Word) and prints
+    /// its comments and marked runs.
+    #[test]
+    #[ignore]
+    fn read_marked_sample() {
+        let Ok(path) = std::env::var("SCANMASTER_MARKS_READ") else { return };
+        let doc = read_docx(&std::fs::read(path).unwrap(), "t").unwrap();
+        for c in &doc.comments {
+            println!("comment {} by {} ({}) resolved={}: {:?}", c.id, c.author, c.date, c.resolved, c.text);
+        }
+        for r in doc.pages.iter().flat_map(|p| &p.blocks).flat_map(|b| &b.runs) {
+            if r.comment_id.is_some() || r.bookmark.is_some() {
+                println!("run {:?} comment={:?} bookmark={:?}", r.text, r.comment_id, r.bookmark);
+            }
+        }
+    }
+
+    #[test]
+    fn word_point_bookmarks_and_hidden_ones() {
+        // A bookmark at a point goes on the next text; Word's own hidden
+        // bookmarks (_GoBack) aren't read.
+        let body = r#"<w:p><w:bookmarkStart w:id="0" w:name="Here"/><w:bookmarkEnd w:id="0"/><w:bookmarkStart w:id="1" w:name="_GoBack"/><w:bookmarkEnd w:id="1"/><w:r><w:t>After</w:t></w:r><w:r><w:t> more</w:t></w:r></w:p>"#;
+        let xml = format!(r#"<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>{body}</w:body></w:document>"#);
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let o: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            zip.start_file("word/document.xml", o).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        let doc = read_docx(&buf.into_inner(), "t").unwrap();
+        let runs = &doc.pages[0].blocks[0].runs;
+        assert_eq!(runs[0].bookmark.as_deref(), Some("Here"));
+        assert!(runs[1].bookmark.is_none());
+    }
 
     fn bilingual_doc() -> crate::Document {
         use crate::{Block, BlockType, Run};

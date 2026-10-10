@@ -37,7 +37,7 @@ pub(crate) fn show_manage_bookmarks_dialog(hwnd_owner: HWND) {
     refresh_list(hwnd);
     framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
-    framework::focus_first_control(hwnd);
+    framework::focus_control(hwnd, MB_ID_LIST);
 }
 
 pub(crate) fn route_manage_bookmarks_is_dialog_message(msg: &MSG) -> bool {
@@ -92,7 +92,8 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
 
     framework::control(hwnd, instance, &static_class, "&Bookmarks:", 0, 12, 10, 200, 18, 0);
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
+        // LBS_NOTIFY: a double-click goes to the bookmark.
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
         12, 30, 380, 220, MB_ID_LIST);
 
@@ -102,26 +103,51 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 312, 260, 80, 24, MB_ID_CLOSE_BTN);
 }
 
+thread_local! {
+    /// The bookmark names in list order (the order they come in the text).
+    static LISTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Fills the list in text order, each bookmark with the text it is at, and
+/// selects the first.
 fn refresh_list(hwnd: HWND) {
-    let bookmarks = crate::with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
+    let bookmarks = crate::bookmark_list();
+    LISTED.with(|l| *l.borrow_mut() = bookmarks.iter().map(|(n, _)| n.clone()).collect());
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING};
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING, LB_SETCURSEL};
         let Ok(list) = GetDlgItem(Some(hwnd), MB_ID_LIST) else { return };
         let _ = SendMessageW(list, LB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
-        for (name, offset) in &bookmarks {
-            let display = format!("{name}  (offset {offset})");
+        for (name, at) in &bookmarks {
+            let context = crate::with_active_editor(|editor| {
+                let end = (*at + 40).min(editor.document_length());
+                editor.text_range(crate::editor_backend::SelectionRange { start: *at, end })
+            }).unwrap_or_default();
+            let context: String = context.split(['\r', '\n', '\u{2029}']).next().unwrap_or("").trim().to_string();
+            let display = if context.is_empty() { name.clone() } else { format!("{name}: {context}") };
             let wide = framework::to_wide(&display);
             let _ = SendMessageW(list, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+        }
+        if !bookmarks.is_empty() {
+            let _ = SendMessageW(list, LB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
         }
     }
 }
 
-fn selected_index(hwnd: HWND) -> Option<usize> {
-    unsafe {
+/// The name of the bookmark chosen in the list.
+fn selected_name(hwnd: HWND) -> Option<String> {
+    let index = unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETCURSEL};
         let Ok(list) = GetDlgItem(Some(hwnd), MB_ID_LIST) else { return None };
-        let sel = SendMessageW(list, LB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0;
-        if sel < 0 { None } else { Some(sel as usize) }
+        SendMessageW(list, LB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0
+    };
+    if index < 0 { return None; }
+    LISTED.with(|l| l.borrow().get(index as usize).cloned())
+}
+
+fn go_to(hwnd: HWND) {
+    if let Some(name) = selected_name(hwnd) {
+        framework::hide_dialog(hwnd);
+        crate::go_to_bookmark(&name, "");
     }
 }
 
@@ -135,28 +161,21 @@ unsafe extern "system" fn wndproc(
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { framework::hide_dialog(hwnd); LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 MB_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
-                MB_ID_GOTO_BTN => {
-                    if let Some(idx) = selected_index(hwnd) {
-                        let offset = crate::with_active_tab(|t| t.bookmarks.get(idx).map(|(_, o)| *o)).flatten();
-                        if let Some(offset) = offset {
-                            crate::with_active_editor(|editor| {
-                                use crate::editor_backend::SelectionRange;
-                                editor.set_selection(SelectionRange { start: offset, end: offset });
-                                editor.focus();
-                            });
-                        }
-                    }
-                }
+                // Enter (IDOK), Go To or a double-click: go to the bookmark.
+                1 | MB_ID_GOTO_BTN => go_to(hwnd),
+                MB_ID_LIST if code == 2 /* LBN_DBLCLK */ => go_to(hwnd),
                 MB_ID_DELETE_BTN => {
-                    if let Some(idx) = selected_index(hwnd) {
-                        crate::with_active_tab_mut(|t| { if idx < t.bookmarks.len() { t.bookmarks.remove(idx); } });
+                    if let Some(name) = selected_name(hwnd) {
+                        crate::remove_bookmark(&name);
                         refresh_list(hwnd);
+                        crate::announce_for_screen_reader(format!("Bookmark {name} deleted"));
                     }
                 }
                 MB_ID_DELETE_ALL_BTN => {
-                    let has_any = crate::with_active_tab(|t| !t.bookmarks.is_empty()).unwrap_or(false);
+                    let has_any = !crate::bookmark_list().is_empty();
                     if has_any {
                         let confirm = unsafe {
                             windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
@@ -167,7 +186,9 @@ unsafe extern "system" fn wndproc(
                             )
                         };
                         if confirm == windows::Win32::UI::WindowsAndMessaging::IDYES {
-                            crate::with_active_tab_mut(|t| t.bookmarks.clear());
+                            for (name, _) in crate::bookmark_list() {
+                                crate::remove_bookmark(&name);
+                            }
                             refresh_list(hwnd);
                         }
                     }

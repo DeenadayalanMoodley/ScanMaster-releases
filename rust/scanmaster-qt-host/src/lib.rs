@@ -229,6 +229,12 @@ struct RawFns {
     get_char_style_ranges: FnGetPlain,
     get_char_style_at: FnGetAtStr,
     get_math_ranges: FnGetPlain,
+    set_comment: FnSetStr,
+    get_comment_ranges: FnGetPlain,
+    get_comment_at: FnGetAtStr,
+    set_bookmark: FnSetStr,
+    get_bookmark_ranges: FnGetPlain,
+    get_format_at: FnGetAtStr,
     get_math_at: FnGetAtStr,
     insert_math: FnSet2Str,
     copy: FnVoidOp,
@@ -377,6 +383,12 @@ impl QtHost {
         let get_char_style_ranges = sym!(FnGetPlain, "smqh_editor_get_char_style_ranges");
         let get_char_style_at = sym!(FnGetAtStr, "smqh_editor_get_char_style_at");
         let get_math_ranges = sym!(FnGetPlain, "smqh_editor_get_math_ranges");
+        let set_comment = sym!(FnSetStr, "smqh_editor_set_comment");
+        let get_comment_ranges = sym!(FnGetPlain, "smqh_editor_get_comment_ranges");
+        let get_comment_at = sym!(FnGetAtStr, "smqh_editor_get_comment_at");
+        let set_bookmark = sym!(FnSetStr, "smqh_editor_set_bookmark");
+        let get_bookmark_ranges = sym!(FnGetPlain, "smqh_editor_get_bookmark_ranges");
+        let get_format_at = sym!(FnGetAtStr, "smqh_editor_get_format_at");
         let get_math_at = sym!(FnGetAtStr, "smqh_editor_get_math_at");
         let insert_math = sym!(FnSet2Str, "smqh_editor_insert_math");
         let copy = sym!(FnVoidOp, "smqh_editor_copy");
@@ -440,7 +452,7 @@ impl QtHost {
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
-                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, copy, paste, select_all,
+                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_bookmark, get_bookmark_ranges, get_format_at, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
             }),
@@ -1066,6 +1078,85 @@ impl Editor {
         let written = unsafe { f(self.raw, position, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
         String::from_utf16_lossy(&buf[..written.min(buf.len())])
     }
+    /// Puts comment `id` on the selection; `None` takes comments off it.
+    /// Puts bookmark `name` on the selection; `None` takes bookmarks off it.
+    pub fn set_bookmark(&self, name: Option<&str>) {
+        let mut u: Vec<u16> = name.unwrap_or("").encode_utf16().collect();
+        u.push(0);
+        unsafe { (self.host.fns.set_bookmark)(self.raw, u.as_ptr()); }
+    }
+
+    /// Every bookmarked stretch of text: (start, end, name).
+    pub fn bookmark_ranges(&self) -> Vec<(i32, i32, String)> {
+        let f = self.host.fns.get_bookmark_ranges;
+        let needed = unsafe { f(self.raw, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return Vec::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let start = parts.next()?.parse().ok()?;
+                let end = parts.next()?.parse().ok()?;
+                Some((start, end, parts.next()?.to_string()))
+            })
+            .collect()
+    }
+
+    /// The formatting at `position` and of its paragraph, as "key=value"
+    /// lines (see `smqh_editor_get_format_at`).
+    pub fn format_at(&self, position: i32) -> String {
+        let f = self.host.fns.get_format_at;
+        let needed = unsafe { f(self.raw, position, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return String::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, position, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+    }
+
+    pub fn set_comment(&self, id: Option<&str>) {
+        let mut u: Vec<u16> = id.unwrap_or("").encode_utf16().collect();
+        u.push(0);
+        unsafe { (self.host.fns.set_comment)(self.raw, u.as_ptr()); }
+    }
+
+    /// Every stretch of commented text: (start, end, comment id).
+    pub fn comment_ranges(&self) -> Vec<(i32, i32, String)> {
+        let f = self.host.fns.get_comment_ranges;
+        let needed = unsafe { f(self.raw, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return Vec::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let start = parts.next()?.parse().ok()?;
+                let end = parts.next()?.parse().ok()?;
+                Some((start, end, parts.next()?.to_string()))
+            })
+            .collect()
+    }
+
+    /// The id of the comment on the character at `position` (empty if none).
+    pub fn comment_at(&self, position: i32) -> String {
+        let f = self.host.fns.get_comment_at;
+        let needed = unsafe { f(self.raw, position, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return String::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, position, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+    }
+
     /// Every equation (text carrying MathML): (start, end) in UTF-16 positions.
     pub fn math_ranges(&self) -> Vec<(i32, i32)> {
         let f = self.host.fns.get_math_ranges;

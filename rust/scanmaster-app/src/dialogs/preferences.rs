@@ -132,6 +132,9 @@ pub(crate) const PREF_ID_SPEECH_TRACK_INSERTION: i32 = 4508;
 pub(crate) const PREF_ID_MATH_STYLE: i32 = 5341;
 pub(crate) const PREF_ID_MATH_VERBOSITY: i32 = 5343;
 pub(crate) const PREF_ID_MATH_BRAILLE: i32 = 5345;
+/// What you hear when the cursor reaches a comment (`prefs.comment_feedback`).
+pub(crate) const PREF_ID_COMMENT_FEEDBACK: i32 = 5348;
+const COMMENT_FEEDBACK: [(&str, &str); 4] = [("both", "Sound and speech"), ("sound", "Sound only"), ("speech", "Speech only"), ("off", "Off")];
 /// (stored value, name shown) for each Mathematics combo.
 const MATH_STYLES: [(&str, &str); 3] = [("ClearSpeak", "ClearSpeak"), ("SimpleSpeak", "SimpleSpeak"), ("MathSpeak", "MathSpeak")];
 const MATH_VERBOSITY: [(&str, &str); 3] = [("Terse", "Brief"), ("Medium", "Medium"), ("Verbose", "Full")];
@@ -246,9 +249,12 @@ const PAGE_IDS: &[&[i32]] = &[
       PREF_ID_SPEECH_HL_SENTENCE, 4911, PREF_ID_SPEECH_HL_SENTENCE_COLOUR,
       PREF_ID_SPEECH_HL_PARAGRAPH, 4912, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR,
       PREF_ID_SPEECH_TRACK_INSERTION,
-      5340, 5342, PREF_ID_MATH_STYLE, 5344, PREF_ID_MATH_VERBOSITY, 5346, PREF_ID_MATH_BRAILLE],
+      5340, 5342, PREF_ID_MATH_STYLE, 5344, PREF_ID_MATH_VERBOSITY, 5346, PREF_ID_MATH_BRAILLE,
+      5347, PREF_ID_COMMENT_FEEDBACK],
     // Effect Presets
     super::effect_presets_page::PAGE_IDS,
+    // Earcons
+    super::earcons_page::PAGE_IDS,
     // Keyboard
     &[4743, 4744, PREF_ID_KB_PROFILE, 4745],
     // Autocorrect
@@ -266,7 +272,7 @@ const PAGE_IDS: &[&[i32]] = &[
 
 const CATEGORIES: &[&str] = &[
     "General", "Appearance", "Languages", "Spelling", "Grammar",
-    "OCR", "Cloud OCR", "Scanning", "Speech", "Effect Presets",
+    "OCR", "Cloud OCR", "Scanning", "Speech", "Effect Presets", "Earcons",
     "Keyboard", "Autocorrect", "AI", "AI Tasks", "Advanced",
 ];
 
@@ -602,6 +608,9 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "Output &device:", 0, x+170, y+150, 85, 18, 4907);
     framework::control(hwnd, instance, &combobox_class, "", combo_style, x+260, y+148, 230, 200, PREF_ID_SPEECH_OUTPUT);
     framework::control(hwnd, instance, &button_class, "Read on &caret move", framework::CHECKBOX_STYLE, x, y+180, 150, 20, PREF_ID_SPEECH_READ_ON_MOVE);
+    framework::control(hwnd, instance, &static_class, "Comment feedbac&k:", 0, x+170, y+182, 105, 18, 5347);
+    let comment_feedback = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+280, y+178, 160, 200, PREF_ID_COMMENT_FEEDBACK);
+    populate_combo(comment_feedback, &COMMENT_FEEDBACK.map(|m| m.1));
 
     // Real gap closed here - see `PREF_ID_SPEECH_PAUSE_SENTENCE`'s own
     // doc comment. Actually wired into playback (`speech_manager::
@@ -641,6 +650,9 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
 
     // ── Effect Presets page ──
     super::effect_presets_page::create(hwnd, instance, x);
+
+    // ── Earcons page ──
+    super::earcons_page::create(hwnd, instance, x);
 
     // ── Keyboard page ──
     let y = 24i32;
@@ -812,6 +824,7 @@ fn show_page(hwnd: HWND, page_idx: usize) {
 fn load_all_settings(hwnd: HWND) {
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
     super::effect_presets_page::load(hwnd);
+    super::earcons_page::load(hwnd);
     super::ai_tasks_page::load(hwnd);
     // General
     set_text(hwnd, PREF_ID_ZOOM_BOX, &db.get_setting_int("prefs.zoom", 100).to_string());
@@ -904,6 +917,7 @@ fn load_all_settings(hwnd: HWND) {
     set_combo_sel(hwnd, PREF_ID_MATH_STYLE, math_index("prefs.math_speech_style", &MATH_STYLES));
     set_combo_sel(hwnd, PREF_ID_MATH_VERBOSITY, math_index("prefs.math_verbosity", &MATH_VERBOSITY));
     set_combo_sel(hwnd, PREF_ID_MATH_BRAILLE, math_index("prefs.math_braille_code", &MATH_BRAILLE));
+    set_combo_sel(hwnd, PREF_ID_COMMENT_FEEDBACK, math_index("prefs.comment_feedback", &COMMENT_FEEDBACK));
     // Keyboard - real gap fixed: this combo was created but never
     // populated/selected/saved, a permanently-empty dropdown sitting right
     // above a label pointing at the real picker in Tools > Keyboard
@@ -1050,6 +1064,11 @@ fn save_all_settings(hwnd: HWND) {
     if let Some((v, _)) = MATH_BRAILLE.get(get_combo_sel(hwnd, PREF_ID_MATH_BRAILLE)) {
         let _ = db.set_setting("prefs.math_braille_code", v);
     }
+    if let Some((v, _)) = COMMENT_FEEDBACK.get(get_combo_sel(hwnd, PREF_ID_COMMENT_FEEDBACK)) {
+        let _ = db.set_setting("prefs.comment_feedback", v);
+        crate::comment_feedback::reload_mode();
+    }
+    super::earcons_page::save(hwnd, &db);
     // Keyboard
     if let Ok(profiles) = db.get_keyboard_profiles() {
         let idx = get_combo_sel(hwnd, PREF_ID_KB_PROFILE);
@@ -1117,6 +1136,9 @@ unsafe extern "system" fn preferences_wndproc(
                 return LRESULT(0);
             }
             if super::effect_presets_page::on_command(hwnd, id, code) {
+                return LRESULT(0);
+            }
+            if super::earcons_page::on_command(hwnd, id, code) {
                 return LRESULT(0);
             }
             let ai_key = AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone());

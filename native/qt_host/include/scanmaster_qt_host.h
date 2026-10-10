@@ -369,6 +369,28 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_at(smqh_editor_t* editor, 
 // selection with an equation (its readable text carrying the MathML). The
 // getters return the length needed.
 SMQH_API int32_t SMQH_CALL smqh_editor_get_math_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+// Comments (Review > Insert Comment): the comment's id as a property of the
+// commented text (loaded from <a name="smqhcmt:LEN:ID">, saved as
+// <span data-comment="ID">), so it moves with the text. Set puts comment
+// `id` on the selection (null or empty takes comments off it); ranges are
+// "start\tend\tid\n" lines; at gives the id at `position`.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_comment(smqh_editor_t* editor, const wchar_t* id_utf16_or_null);
+SMQH_API int32_t SMQH_CALL smqh_editor_get_comment_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+SMQH_API int32_t SMQH_CALL smqh_editor_get_comment_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
+
+// Bookmarks: the bookmark's name as a property of its character (loaded
+// from <a name="smqhbm:LEN:NAME">, saved as <span data-bookmark="NAME">).
+// Set puts it on the selection (null or empty takes bookmarks off it);
+// ranges are "start\tend\tname\n" lines.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_bookmark(smqh_editor_t* editor, const wchar_t* name_utf16_or_null);
+SMQH_API int32_t SMQH_CALL smqh_editor_get_bookmark_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+
+// The formatting at `position` (the character after it, or before it at the
+// end of a paragraph) and of its paragraph, as "key=value\n" lines: style,
+// heading, list (bullet/numbered), table, align, bold, italic, underline,
+// strike, superscript, subscript, link (href), highlight and colour
+// (#rrggbb), font, size, image, charstyle, math. Absent keys are off.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_format_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);

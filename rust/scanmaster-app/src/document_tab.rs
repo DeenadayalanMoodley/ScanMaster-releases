@@ -37,6 +37,8 @@ pub(crate) struct Comment {
     pub(crate) id: String,
     pub(crate) author: String,
     pub(crate) text: String,
+    /// When it was made, "YYYY-MM-DDThh:mm:ss".
+    pub(crate) date: String,
     /// TOM character offset in the live document this comment is anchored to.
     pub(crate) caret_offset: i32,
     /// Snippet of the anchored text, for display in the Manage Comments list.

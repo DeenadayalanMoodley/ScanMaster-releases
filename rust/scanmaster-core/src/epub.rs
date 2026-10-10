@@ -101,13 +101,22 @@ pub fn write_epub(doc: &Document) -> Result<Vec<u8>, EpubError> {
         zip.start_file("META-INF/container.xml", deflated)?;
         zip.write_all(CONTAINER_XML.as_bytes())?;
 
-        let mut chapter_files = Vec::with_capacity(doc.pages.len());
+        let mut chapter_files = Vec::with_capacity(doc.pages.len() + 1);
+        // Comments link to their own page at the end of the book.
+        crate::html::begin_marks(doc, &doc.pages, COMMENTS_FILE);
         for (i, page) in doc.pages.iter().enumerate() {
             let filename = format!("chapter{}.xhtml", i + 1);
             let chapter_xml = build_chapter(page, &doc.metadata.title, &doc.metadata.lang);
             zip.start_file(format!("OEBPS/{filename}"), deflated)?;
             zip.write_all(chapter_xml.as_bytes())?;
             chapter_files.push(filename);
+        }
+        let comments = crate::html::comments_section(doc, &doc.pages, &|page| format!("chapter{}.xhtml", page + 1));
+        crate::html::end_marks();
+        if !comments.is_empty() {
+            zip.start_file(format!("OEBPS/{COMMENTS_FILE}"), deflated)?;
+            zip.write_all(build_comments_page(&comments, &doc.metadata.title, &doc.metadata.lang).as_bytes())?;
+            chapter_files.push(COMMENTS_FILE.to_string());
         }
 
         zip.start_file("OEBPS/content.opf", deflated)?;
@@ -141,6 +150,18 @@ blockquote { font-style: italic; margin-left: 2em; color: #555; }\n\
 pre { font-family: monospace; background: #f4f4f4; padding: 0.5em; }\n\
 table { border-collapse: collapse; width: 100%; }\n\
 td, th { border: 1px solid #ccc; padding: 0.25em; }\n";
+
+/// The page listing the book's comments.
+const COMMENTS_FILE: &str = "comments.xhtml";
+
+fn build_comments_page(section: &str, book_title: &str, lang: &str) -> String {
+    let lang = if lang.trim().is_empty() { "en" } else { lang.trim() };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{0}\" lang=\"{0}\">\n<head><meta charset=\"UTF-8\"/>\n<title>{1} — Comments</title>\n<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>\n</head><body>\n{section}</body></html>\n",
+        esc(lang),
+        esc(book_title)
+    )
+}
 
 fn build_chapter(page: &Page, book_title: &str, lang: &str) -> String {
     let lang = if lang.trim().is_empty() { "en" } else { lang.trim() };
@@ -264,6 +285,7 @@ fn append_runs(out: &mut String, runs: &[Run]) {
         if let Some(colour) = &r.colour {
             t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(colour));
         }
+        t = crate::html::mark_run(r, t);
         out.push_str(&t);
     }
 }
@@ -284,8 +306,12 @@ fn build_opf(doc: &Document, chapters: &[String]) -> String {
     out.push_str("<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">\n");
     out.push_str("<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n");
     out.push_str(&format!("  <dc:identifier id=\"uid\">{uid}</dc:identifier>\n"));
-    out.push_str(&format!("  <dc:title>{}</dc:title>\n", esc(&doc.metadata.title)));
-    out.push_str(&format!("  <dc:creator>{}</dc:creator>\n", esc(&doc.metadata.author)));
+    // EPUB needs a title that isn't empty; a creator only if there is one.
+    let title = doc.metadata.title.trim();
+    out.push_str(&format!("  <dc:title>{}</dc:title>\n", esc(if title.is_empty() { "Untitled" } else { title })));
+    if !doc.metadata.author.trim().is_empty() {
+        out.push_str(&format!("  <dc:creator>{}</dc:creator>\n", esc(doc.metadata.author.trim())));
+    }
     out.push_str(&format!("  <dc:language>{}</dc:language>\n", esc(&doc.metadata.lang)));
     let m = &doc.metadata;
     if !m.subject.trim().is_empty() {
@@ -330,7 +356,8 @@ fn build_nav(chapters: &[String]) -> String {
     out.push_str("<head><title>Navigation</title></head><body>\n");
     out.push_str("<nav epub:type=\"toc\" id=\"toc\"><h1>Table of Contents</h1><ol>\n");
     for (i, c) in chapters.iter().enumerate() {
-        out.push_str(&format!("  <li><a href=\"{c}\">Page {}</a></li>\n", i + 1));
+        let label = if c == COMMENTS_FILE { "Comments".to_string() } else { format!("Page {}", i + 1) };
+        out.push_str(&format!("  <li><a href=\"{c}\">{label}</a></li>\n"));
     }
     out.push_str("</ol></nav></body></html>\n");
     out
@@ -474,6 +501,7 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
 
     let mut pages: Vec<Page> = Vec::new();
     let mut spine_page_map: HashMap<String, i32> = HashMap::new();
+    let mut comments = Vec::new();
 
     for idref in &spine_itemrefs {
         let Some((href, _, _)) = id_to_item.get(idref.as_str()) else { continue };
@@ -487,6 +515,7 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
         let xhtml = String::from_utf8_lossy(&xhtml_bytes);
 
         let page_doc = crate::html::import_html(&xhtml, &title);
+        comments.extend(page_doc.comments);
         let mut page_blocks = page_doc.pages.into_iter().next().map(|p| p.blocks).unwrap_or_default();
         if page_blocks.is_empty() {
             continue;
@@ -537,6 +566,7 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
         pages,
         image_data,
         table_of_contents: if toc.is_empty() { None } else { Some(toc) },
+        comments,
         ..Default::default()
     })
 }

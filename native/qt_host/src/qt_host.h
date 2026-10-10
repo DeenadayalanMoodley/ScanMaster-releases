@@ -131,6 +131,14 @@ public:
     QString charStyleRanges() const;
     QString charStyleAt(int position) const;
     QString mathRanges() const;
+    // Marks on the text: UserProperty + kCommentMark (a comment's id) or
+    // + kBookmarkMark (a bookmark's name).
+    static constexpr int kCommentMark = 4;
+    static constexpr int kBookmarkMark = 5;
+    void setMark(int offset, const QString& id);
+    QString markRanges(int offset) const;
+    QString markAt(int offset, int position) const;
+    QString formatAt(int position) const;
     QString mathAt(int position) const;
     void insertMath(const QString& mathml, const QString& text);
     bool canUndo() const;

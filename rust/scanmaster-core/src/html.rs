@@ -19,7 +19,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use regex::{Captures, Regex};
 
-use crate::dom::{Block, BlockType, Document, DocumentMetadata, Page, Run, Style};
+use crate::dom::{Block, BlockType, DocComment, Document, DocumentMetadata, Page, Run, Style};
 
 // ---------------------------------------------------------------------------
 // Export
@@ -183,6 +183,13 @@ pub fn resolve_html_images(doc: &mut Document, load: &dyn Fn(&str) -> Option<Vec
 }
 
 fn render_html(doc: &Document, pages: &[Page]) -> String {
+    begin_marks(doc, pages, "");
+    let out = render_html_pages(doc, pages);
+    end_marks();
+    out
+}
+
+fn render_html_pages(doc: &Document, pages: &[Page]) -> String {
     let mut out = String::new();
     out.push_str("<!DOCTYPE html>\n");
     out.push_str(&format!("<html lang=\"{}\">\n", esc_attr(&doc.metadata.lang)));
@@ -199,6 +206,7 @@ fn render_html(doc: &Document, pages: &[Page]) -> String {
         out.push_str("<!-- page -->\n");
         append_blocks(&mut out, &page.blocks, append_block);
     }
+    out.push_str(&comments_section(doc, pages, &|_| String::new()));
 
     out.push_str("</body></html>\n");
     out
@@ -348,6 +356,7 @@ fn append_runs(out: &mut String, runs: &[Run]) {
         if let Some(cs) = r.char_style.as_deref().filter(|s| !s.is_empty()) {
             t = format!("<span data-char-style=\"{}\">{t}</span>", esc_attr(cs));
         }
+        t = mark_run(r, t);
         out.push_str(&t);
     }
 }
@@ -642,12 +651,22 @@ struct InlineFmt {
     sub: bool,
     /// A character style (`<span data-char-style="Speaker 1">`).
     char_style: Option<String>,
+    /// A comment on the text (`<span data-comment="ID">`, from the editor).
+    comment_id: Option<String>,
+    /// A bookmark (`<span data-bookmark="NAME">`, from the editor).
+    bookmark: Option<String>,
 }
 
 impl InlineFmt {
     fn with_tag(mut self, tag: &str, node: &HtmlNode) -> Self {
         if let Some(cs) = attr_of(node, "data-char-style").filter(|s| !s.is_empty()) {
             self.char_style = Some(cs.to_string());
+        }
+        if let Some(id) = attr_of(node, "data-comment").filter(|s| !s.is_empty()) {
+            self.comment_id = Some(id.to_string());
+        }
+        if let Some(name) = attr_of(node, "data-bookmark").filter(|s| !s.is_empty()) {
+            self.bookmark = Some(name.to_string());
         }
         match tag {
             "b" | "strong" => self.bold = true,
@@ -665,6 +684,8 @@ impl InlineFmt {
         Run {
             text: text.to_string(),
             char_style: self.char_style.clone(),
+            comment_id: self.comment_id.clone(),
+            bookmark: self.bookmark.clone(),
             bold: self.bold,
             italic: self.italic,
             underline: self.underline,
@@ -1263,8 +1284,12 @@ fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
 pub fn import_html(html: &str, title: &str) -> Document {
     let cleaned = normalize_html(html);
 
+    let mut comments = Vec::new();
     let blocks = match try_parse(&cleaned) {
-        Some(root) => {
+        Some(mut root) => {
+            // The comments list (from ScanMaster's own pages) is the
+            // document's comments, not text.
+            comments = take_comments(&mut root);
             let body = find_named_inclusive(&root, "body").unwrap_or(&root);
             let mut blocks = Vec::new();
             parse_children(body, &mut blocks);
@@ -1278,8 +1303,236 @@ pub fn import_html(html: &str, title: &str) -> Document {
     if let Some(lang) = page_language(html) {
         metadata.lang = lang;
     }
-    Document { metadata, pages: vec![Page { number: 1, blocks, ..Default::default() }], ..Default::default() }
+    Document { metadata, pages: vec![Page { number: 1, blocks, ..Default::default() }], comments, ..Default::default() }
 }
+
+// ── Comments and bookmarks in web pages (and EPUB chapters) ──
+//
+// Commented text is `<span class="comment" data-comment="ID">` (its
+// comment as a tooltip), followed after its last part by a numbered link to
+// the comment ("[1]", like a footnote reference); the comments are listed
+// at the end in `<section class="comments">`, each with a link back to its
+// text. A bookmark's text is `<span data-bookmark="NAME">`, the first part
+// with an `id` so links can go to it. Reading a page back takes the list
+// as the document's comments (and leaves out the links).
+
+struct CommentPlace {
+    number: usize,
+    /// Which page (EPUB chapter) the comment's text starts on.
+    page: usize,
+}
+
+#[derive(Default)]
+struct MarkContext {
+    comments: HashMap<String, CommentPlace>,
+    first_comment_run: std::collections::HashSet<*const Run>,
+    last_comment_run: std::collections::HashSet<*const Run>,
+    /// The first run of each bookmark, and its `id`.
+    first_bookmark_run: HashMap<*const Run, String>,
+    titles: HashMap<String, String>,
+    /// Where the comments list is: "" (this page) or e.g. "comments.xhtml".
+    list_href: String,
+}
+
+thread_local! {
+    static MARKS: std::cell::RefCell<Option<MarkContext>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Every run of `blocks`, tables included, in reading order.
+fn visit_runs<'a>(blocks: &'a [Block], f: &mut dyn FnMut(&'a Run)) {
+    for b in blocks {
+        b.runs.iter().for_each(&mut *f);
+        for row in b.table_rows.iter().flatten() {
+            for cell in row {
+                visit_runs(cell, f);
+            }
+        }
+    }
+}
+
+/// An `id` from a bookmark's name: letters, digits, '-' and '_'.
+pub(crate) fn bookmark_html_id(name: &str) -> String {
+    let slug: String = name.trim().chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+    format!("bookmark-{slug}")
+}
+
+/// The comments in the order their text comes (then any whose text has
+/// gone), numbered from 1: (number, comment).
+pub(crate) fn numbered_comments<'a>(doc: &'a Document, pages: &[Page]) -> Vec<(usize, &'a DocComment)> {
+    let mut order: Vec<&str> = Vec::new();
+    for page in pages {
+        visit_runs(&page.blocks, &mut |r| {
+            if let Some(id) = r.comment_id.as_deref() {
+                if !order.contains(&id) {
+                    order.push(id);
+                }
+            }
+        });
+    }
+    let mut out: Vec<&DocComment> = order.iter().filter_map(|id| doc.comments.iter().find(|c| c.id == *id)).collect();
+    out.extend(doc.comments.iter().filter(|c| !order.contains(&c.id.as_str())));
+    out.into_iter().enumerate().map(|(i, c)| (i + 1, c)).collect()
+}
+
+/// Sets up writing `pages` of `doc` with its comments and bookmarks marked;
+/// `list_href` is where the comments list will be ("" for the same page).
+pub(crate) fn begin_marks(doc: &Document, pages: &[Page], list_href: &str) {
+    let mut ctx = MarkContext { list_href: list_href.to_string(), ..Default::default() };
+    let numbers: HashMap<&str, usize> = numbered_comments(doc, pages).into_iter().map(|(n, c)| (c.id.as_str(), n)).collect();
+    let mut last: HashMap<String, *const Run> = HashMap::new();
+    let mut ids_used = std::collections::HashSet::new();
+    for (pi, page) in pages.iter().enumerate() {
+        visit_runs(&page.blocks, &mut |r| {
+            if let Some(id) = r.comment_id.as_deref() {
+                if let Some(&number) = numbers.get(id) {
+                    if !ctx.comments.contains_key(id) {
+                        ctx.comments.insert(id.to_string(), CommentPlace { number, page: pi });
+                        ctx.first_comment_run.insert(r as *const Run);
+                    }
+                    last.insert(id.to_string(), r as *const Run);
+                }
+            }
+            if let Some(name) = r.bookmark.as_deref().filter(|n| !n.is_empty()) {
+                if ids_used.insert(name.to_string()) {
+                    ctx.first_bookmark_run.insert(r as *const Run, bookmark_html_id(name));
+                }
+            }
+        });
+    }
+    ctx.last_comment_run = last.into_values().collect();
+    for c in &doc.comments {
+        ctx.titles.insert(c.id.clone(), format!("Comment by {}: {}", c.author, c.text));
+    }
+    MARKS.with(|m| *m.borrow_mut() = Some(ctx));
+}
+
+pub(crate) fn end_marks() {
+    MARKS.with(|m| *m.borrow_mut() = None);
+}
+
+/// Where the text of comment `id` starts, for the comments list's links:
+/// (its number, the page it is on).
+fn comment_place(id: &str) -> Option<(usize, usize)> {
+    MARKS.with(|m| m.borrow().as_ref().and_then(|c| c.comments.get(id).map(|p| (p.number, p.page))))
+}
+
+/// Run text `t` with its comment and bookmark marks.
+pub(crate) fn mark_run(r: &Run, mut t: String) -> String {
+    let key = r as *const Run;
+    MARKS.with(|m| {
+        let m = m.borrow();
+        let ctx = m.as_ref();
+        if let Some(id) = r.comment_id.as_deref().filter(|s| !s.is_empty()) {
+            let place = ctx.and_then(|c| c.comments.get(id));
+            let first = ctx.is_some_and(|c| c.first_comment_run.contains(&key));
+            let last = ctx.is_some_and(|c| c.last_comment_run.contains(&key));
+            let anchor = match place {
+                Some(p) if first => format!(" id=\"comment-ref-{}\"", p.number),
+                _ => String::new(),
+            };
+            let title = ctx
+                .and_then(|c| c.titles.get(id))
+                .map(|t| format!(" title=\"{}\"", esc_attr(t)))
+                .unwrap_or_default();
+            t = format!("<span class=\"comment\" data-comment=\"{}\"{anchor}{title}>{t}</span>", esc_attr(id));
+            if let (Some(p), true) = (place, last) {
+                let href = ctx.map(|c| c.list_href.as_str()).unwrap_or("");
+                t.push_str(&format!(
+                    "<a class=\"comment-ref\" href=\"{href}#comment-{0}\" role=\"doc-noteref\" aria-label=\"Comment {0}\">[{0}]</a>",
+                    p.number
+                ));
+            }
+        }
+        if let Some(name) = r.bookmark.as_deref().filter(|s| !s.is_empty()) {
+            let id = ctx
+                .and_then(|c| c.first_bookmark_run.get(&key))
+                .map(|id| format!(" id=\"{}\"", esc_attr(id)))
+                .unwrap_or_default();
+            t = format!("<span data-bookmark=\"{}\"{id}>{t}</span>", esc_attr(name));
+        }
+        t
+    })
+}
+
+/// The list of comments, each with a link back to its text; `back_href`
+/// gives the file a page's text is in ("" for the same page). Empty when
+/// there are no comments.
+pub(crate) fn comments_section(doc: &Document, pages: &[Page], back_href: &dyn Fn(usize) -> String) -> String {
+    let numbered = numbered_comments(doc, pages);
+    if numbered.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<section class=\"comments\" aria-labelledby=\"comments-title\">\n<h2 id=\"comments-title\">Comments</h2>\n<ol>\n");
+    for (n, c) in numbered {
+        out.push_str(&format!(
+            "<li id=\"comment-{n}\" data-comment-id=\"{}\" data-author=\"{}\" data-date=\"{}\" data-resolved=\"{}\">",
+            esc_attr(&c.id),
+            esc_attr(&c.author),
+            esc_attr(&c.date),
+            c.resolved
+        ));
+        let who = if c.author.is_empty() { String::from("Comment") } else { format!("Comment by {}", esc(&c.author)) };
+        let state = if c.resolved { " (resolved)" } else { "" };
+        out.push_str(&format!("<p class=\"comment-author\">{who}{state}</p>"));
+        for line in c.text.split('\n') {
+            out.push_str(&format!("<p class=\"comment-text\">{}</p>", esc(line.trim_end_matches('\r'))));
+        }
+        if let Some((number, page)) = comment_place(&c.id) {
+            out.push_str(&format!("<p><a class=\"comment-back\" href=\"{}#comment-ref-{number}\">Back to the text</a></p>", back_href(page)));
+        }
+        out.push_str("</li>\n");
+    }
+    out.push_str("</ol>\n</section>\n");
+    out
+}
+
+fn class_has(node: &HtmlNode, class: &str) -> bool {
+    attr_of(node, "class").is_some_and(|c| c.split_whitespace().any(|x| x.eq_ignore_ascii_case(class)))
+}
+
+/// Takes the comments list (and the links to it) out of a page, returning
+/// the comments it lists.
+fn take_comments(node: &mut HtmlNode) -> Vec<DocComment> {
+    let mut found = Vec::new();
+    let HtmlNode::Element { children, .. } = node else { return found };
+    children.retain(|c| {
+        let is_element = |tag: &str| matches!(c, HtmlNode::Element { name, .. } if name.eq_ignore_ascii_case(tag));
+        if is_element("section") && class_has(c, "comments") {
+            collect_comments(c, &mut found);
+            return false;
+        }
+        !(is_element("a") && class_has(c, "comment-ref"))
+    });
+    for c in children.iter_mut() {
+        found.extend(take_comments(c));
+    }
+    found
+}
+
+fn collect_comments(node: &HtmlNode, out: &mut Vec<DocComment>) {
+    let HtmlNode::Element { name, children, .. } = node else { return };
+    if name.eq_ignore_ascii_case("li") {
+        if let Some(id) = attr_of(node, "data-comment-id") {
+            let lines: Vec<String> = children
+                .iter()
+                .filter(|c| class_has(c, "comment-text"))
+                .map(|c| element_value(c).trim().to_string())
+                .collect();
+            out.push(DocComment {
+                id: id.to_string(),
+                author: attr_of(node, "data-author").unwrap_or("").to_string(),
+                date: attr_of(node, "data-date").unwrap_or("").to_string(),
+                text: lines.join("\n"),
+                resolved: attr_of(node, "data-resolved") == Some("true"),
+            });
+            return;
+        }
+    }
+    for c in children {
+        collect_comments(c, out);
+    }
+}
+
 
 /// The `lang` (or `xml:lang`) of the `<html>` element.
 fn page_language(html: &str) -> Option<String> {

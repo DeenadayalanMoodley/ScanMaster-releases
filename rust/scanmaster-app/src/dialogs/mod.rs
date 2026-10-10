@@ -28,6 +28,7 @@ pub mod document_properties;
 pub mod describe_all_images;
 pub mod detect_language;
 pub mod effect_presets_page;
+pub mod earcons_page;
 pub mod ai_tasks_page;
 pub mod find_replace;
 pub mod find_replace_constants;

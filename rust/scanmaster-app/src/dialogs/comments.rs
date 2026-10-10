@@ -1,8 +1,6 @@
-//! Manage Comments dialog - real port of `CommentsDialog.xaml.cs`. Real
-//! gap fixed: the whole Review menu (Insert/Next/Previous/Manage Comment)
-//! used to be `println!` stubs with no comments feature at all in this
-//! Rust port. See `document_tab::Comment`'s own doc comment for the one
-//! real, deliberate anchor-representation difference vs. C#.
+//! Manage Comments dialog (Review > Manage Comments): the comments in the
+//! order they come in the text. Enter or Go To moves to one, Add puts a new
+//! one on the text selected in the document, and Tab reaches every button.
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -26,22 +24,23 @@ pub(crate) const CM_ID_RESOLVE_BTN: i32 = 5503;
 pub(crate) const CM_ID_DELETE_BTN: i32 = 5504;
 pub(crate) const CM_ID_UPDATE_BTN: i32 = 5505;
 pub(crate) const CM_ID_GOTO_BTN: i32 = 5506;
+pub(crate) const CM_ID_ADD_BTN: i32 = 5507;
 pub(crate) const CM_ID_CLOSE_BTN: i32 = 2;
 
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
+    /// The comment ids in list order (the order they come in the text).
+    static LISTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn show_comments_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
-    refresh_list(hwnd);
-    set_text(hwnd, CM_ID_TEXT_BOX, "");
-    set_buttons_enabled(hwnd, false);
+    refresh_list(hwnd, None);
     framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
-    framework::focus_first_control(hwnd);
+    framework::focus_control(hwnd, CM_ID_LIST);
 }
 
 pub(crate) fn route_comments_is_dialog_message(msg: &MSG) -> bool {
@@ -62,12 +61,13 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 480, 440,
+                CW_USEDEFAULT, CW_USEDEFAULT, 560, 400,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(comments) failed")
         };
         create_controls(hwnd, instance);
+        framework::remember_focus(hwnd);
         *cell.borrow_mut() = Some(hwnd);
         hwnd
     })
@@ -96,73 +96,109 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let edit_class = framework::to_wide("EDIT");
 
     framework::control(hwnd, instance, &static_class, "&Comments:", 0, 12, 10, 200, 18, 0);
-    // Real bug fixed: missing LBS_NOTIFY (0x0001) meant this listbox never
-    // sent LBN_SELCHANGE, so on_selection_changed below never ran - same
-    // class of bug as preferences.rs's category list.
+    // LBS_NOTIFY for LBN_SELCHANGE (shows the comment) and LBN_DBLCLK (goes to it).
     framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
-        12, 30, 440, 180, CM_ID_LIST);
+        12, 30, 520, 170, CM_ID_LIST);
 
-    framework::control(hwnd, instance, &static_class, "Comment &text:", 0, 12, 216, 200, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "",
+    framework::control(hwnd, instance, &static_class, "Comment &text:", 0, 12, 208, 200, 18, 0);
+    let text_box = framework::control(hwnd, instance, &edit_class, "",
         framework::MULTILINE_STYLE,
-        12, 236, 440, 60, CM_ID_TEXT_BOX);
+        12, 228, 520, 60, CM_ID_TEXT_BOX);
+    // Tab moves on to the buttons (a multi-line box would keep it); Enter
+    // still starts a new line.
+    framework::release_tab_keep_enter(text_box);
 
-    framework::control(hwnd, instance, &button_class, "&Go To", framework::PUSHBUTTON_STYLE, 12, 306, 80, 24, CM_ID_GOTO_BTN);
-    framework::control(hwnd, instance, &button_class, "&Update", framework::PUSHBUTTON_STYLE, 100, 306, 80, 24, CM_ID_UPDATE_BTN);
-    framework::control(hwnd, instance, &button_class, "&Resolve", framework::PUSHBUTTON_STYLE, 188, 306, 80, 24, CM_ID_RESOLVE_BTN);
-    framework::control(hwnd, instance, &button_class, "&Delete", framework::PUSHBUTTON_STYLE, 276, 306, 80, 24, CM_ID_DELETE_BTN);
-    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 372, 306, 80, 24, CM_ID_CLOSE_BTN);
+    let buttons: [(&str, i32); 7] = [
+        ("&Go To", CM_ID_GOTO_BTN), ("&Add...", CM_ID_ADD_BTN), ("&Update", CM_ID_UPDATE_BTN),
+        ("&Resolve", CM_ID_RESOLVE_BTN), ("&Delete", CM_ID_DELETE_BTN), ("Close", CM_ID_CLOSE_BTN),
+        ("", 0),
+    ];
+    for (i, (label, id)) in buttons.iter().enumerate().filter(|(_, (_, id))| *id != 0) {
+        framework::control(hwnd, instance, &button_class, label, framework::PUSHBUTTON_STYLE, 12 + i as i32 * 87, 300, 80, 26, *id);
+    }
 }
 
-fn refresh_list(hwnd: HWND) {
+/// Fills the list (in text order), selecting `select` or else the first.
+fn refresh_list(hwnd: HWND, select: Option<&str>) {
     let comments = crate::with_active_tab(|t| t.comments.clone()).unwrap_or_default();
+    let mut placed: Vec<(i32, &crate::document_tab::Comment, String)> = comments.iter().map(|c| {
+        let (pos, anchor) = match crate::comment_position(&c.id) {
+            Some((s, e)) if e > s => (s, crate::with_active_editor(|editor| {
+                editor.text_range(crate::editor_backend::SelectionRange { start: s, end: e }).trim().to_string()
+            }).unwrap_or_default()),
+            Some((s, _)) => (s, c.anchor_text.clone()),
+            None => (i32::MAX, c.anchor_text.clone()),
+        };
+        (pos, c, anchor)
+    }).collect();
+    placed.sort_by_key(|(pos, _, _)| *pos);
+    LISTED.with(|l| *l.borrow_mut() = placed.iter().map(|(_, c, _)| c.id.clone()).collect());
+    let shorten = |s: &str, n: usize| if s.chars().count() > n { format!("{}...", s.chars().take(n - 3).collect::<String>()) } else { s.to_string() };
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING};
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING, LB_SETCURSEL};
         let Ok(list) = GetDlgItem(Some(hwnd), CM_ID_LIST) else { return };
         let _ = SendMessageW(list, LB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
-        for c in &comments {
+        for (_, c, anchor) in &placed {
             let status = if c.resolved { "Resolved" } else { "Open" };
-            let snippet = if c.text.chars().count() > 60 {
-                format!("{}...", c.text.chars().take(57).collect::<String>())
-            } else {
-                c.text.clone()
-            };
-            let display = format!("[{status}] {} — {snippet}", c.author);
+            let on = if anchor.is_empty() { String::new() } else { format!(" (on \"{}\")", shorten(anchor, 40)) };
+            let display = format!("{}: {}{on}. {status}", c.author, shorten(&c.text, 60));
             let wide = framework::to_wide(&display);
             let _ = SendMessageW(list, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
         }
-    }
-}
-
-fn selected_index(hwnd: HWND) -> Option<usize> {
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETCURSEL};
-        let Ok(list) = GetDlgItem(Some(hwnd), CM_ID_LIST) else { return None };
-        let sel = SendMessageW(list, LB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0;
-        if sel < 0 { None } else { Some(sel as usize) }
-    }
-}
-
-fn set_buttons_enabled(hwnd: HWND, enabled: bool) {
-    for id in [CM_ID_GOTO_BTN, CM_ID_UPDATE_BTN, CM_ID_RESOLVE_BTN, CM_ID_DELETE_BTN] {
-        unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-            if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-                super::framework::enable_control(child, enabled);
-            }
+        let index = select
+            .and_then(|id| placed.iter().position(|(_, c, _)| c.id == id))
+            .unwrap_or(0);
+        if !placed.is_empty() {
+            let _ = SendMessageW(list, LB_SETCURSEL, Some(WPARAM(index)), Some(LPARAM(0)));
         }
     }
+    on_selection_changed(hwnd);
+}
+
+/// The id of the comment chosen in the list.
+fn selected_id(hwnd: HWND) -> Option<String> {
+    let index = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETCURSEL};
+        let Ok(list) = GetDlgItem(Some(hwnd), CM_ID_LIST) else { return None };
+        SendMessageW(list, LB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0
+    };
+    if index < 0 { return None; }
+    LISTED.with(|l| l.borrow().get(index as usize).cloned())
+}
+
+/// The chosen comment, or a message saying to choose one (the buttons stay
+/// enabled so Tab always reaches them).
+fn require_selection(hwnd: HWND) -> Option<String> {
+    let id = selected_id(hwnd);
+    if id.is_none() {
+        let empty = LISTED.with(|l| l.borrow().is_empty());
+        message(hwnd, if empty { "There are no comments. Use Add to put one on the text selected in the document." } else { "Choose a comment in the list first." }, false);
+    }
+    id
+}
+
+fn message(hwnd: HWND, text: &str, question: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO};
+    let text_w = framework::to_wide(text);
+    let title_w = framework::to_wide(WINDOW_TITLE);
+    let style = if question { MB_YESNO | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION };
+    unsafe { MessageBoxW(Some(hwnd), PCWSTR(text_w.as_ptr()), PCWSTR(title_w.as_ptr()), style) == IDYES }
 }
 
 fn on_selection_changed(hwnd: HWND) {
-    let idx = selected_index(hwnd);
-    set_buttons_enabled(hwnd, idx.is_some());
-    let text = idx
-        .and_then(|i| crate::with_active_tab(|t| t.comments.get(i).map(|c| c.text.clone())).flatten())
-        .unwrap_or_default();
-    set_text(hwnd, CM_ID_TEXT_BOX, &text);
+    let comment = selected_id(hwnd)
+        .and_then(|id| crate::with_active_tab(|t| t.comments.iter().find(|c| c.id == id).cloned()).flatten());
+    set_text(hwnd, CM_ID_TEXT_BOX, comment.as_ref().map(|c| c.text.as_str()).unwrap_or(""));
+    set_text(hwnd, CM_ID_RESOLVE_BTN, if comment.is_some_and(|c| c.resolved) { "&Reopen" } else { "&Resolve" });
+}
+
+fn go_to(hwnd: HWND) {
+    if let Some(id) = require_selection(hwnd) {
+        framework::hide_dialog(hwnd);
+        crate::go_to_comment(&id, "");
+    }
 }
 
 unsafe extern "system" fn wndproc(
@@ -179,51 +215,46 @@ unsafe extern "system" fn wndproc(
             match id {
                 CM_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 CM_ID_LIST if code == 1 /* LBN_SELCHANGE */ => on_selection_changed(hwnd),
-                CM_ID_GOTO_BTN => {
-                    if let Some(idx) = selected_index(hwnd) {
-                        let offset = crate::with_active_tab(|t| t.comments.get(idx).map(|c| c.caret_offset)).flatten();
-                        if let Some(offset) = offset {
-                            crate::with_active_editor(|editor| {
-                                use crate::editor_backend::SelectionRange;
-                                editor.set_selection(SelectionRange { start: offset, end: offset });
-                                editor.focus();
-                            });
-                        }
-                    }
+                CM_ID_LIST if code == 2 /* LBN_DBLCLK */ => go_to(hwnd),
+                // Enter (on the list): go to the comment.
+                1 /* IDOK */ | CM_ID_GOTO_BTN => go_to(hwnd),
+                CM_ID_ADD_BTN => {
+                    let before: Vec<String> = crate::with_active_tab(|t| t.comments.iter().map(|c| c.id.clone()).collect()).unwrap_or_default();
+                    crate::do_comment_insert(hwnd);
+                    let added = crate::with_active_tab(|t| t.comments.iter().map(|c| c.id.clone()).find(|id| !before.contains(id))).flatten();
+                    refresh_list(hwnd, added.as_deref());
+                    framework::focus_control(hwnd, CM_ID_LIST);
                 }
                 CM_ID_UPDATE_BTN => {
-                    if let Some(idx) = selected_index(hwnd) {
-                        let new_text = get_text(hwnd, CM_ID_TEXT_BOX);
+                    if let Some(sel) = require_selection(hwnd) {
+                        let new_text = get_text(hwnd, CM_ID_TEXT_BOX).trim().to_string();
                         crate::with_active_tab_mut(|t| {
-                            if let Some(c) = t.comments.get_mut(idx) { c.text = new_text; }
+                            if let Some(c) = t.comments.iter_mut().find(|c| c.id == sel) { c.text = new_text; }
                         });
-                        refresh_list(hwnd);
+                        crate::with_active_editor(|editor| editor.mark_dirty());
+                        refresh_list(hwnd, Some(&sel));
+                        crate::announce_for_screen_reader("Comment updated".to_string());
                     }
                 }
                 CM_ID_RESOLVE_BTN => {
-                    if let Some(idx) = selected_index(hwnd) {
-                        crate::with_active_tab_mut(|t| {
-                            if let Some(c) = t.comments.get_mut(idx) { c.resolved = true; }
-                        });
-                        refresh_list(hwnd);
+                    if let Some(sel) = require_selection(hwnd) {
+                        let resolved = crate::with_active_tab_mut(|t| {
+                            t.comments.iter_mut().find(|c| c.id == sel).map(|c| { c.resolved = !c.resolved; c.resolved })
+                        }).flatten().unwrap_or(false);
+                        crate::with_active_editor(|editor| editor.mark_dirty());
+                        refresh_list(hwnd, Some(&sel));
+                        crate::announce_for_screen_reader(if resolved { "Resolved" } else { "Reopened" }.to_string());
                     }
                 }
                 CM_ID_DELETE_BTN => {
-                    if let Some(idx) = selected_index(hwnd) {
-                        let confirm = unsafe {
-                            windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                                Some(hwnd),
-                                PCWSTR(framework::to_wide("Delete this comment?").as_ptr()),
-                                PCWSTR(framework::to_wide("Confirm").as_ptr()),
-                                windows::Win32::UI::WindowsAndMessaging::MB_YESNO | windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION,
-                            )
-                        };
-                        if confirm == windows::Win32::UI::WindowsAndMessaging::IDYES {
-                            crate::with_active_tab_mut(|t| { if idx < t.comments.len() { t.comments.remove(idx); } });
-                            refresh_list(hwnd);
-                            set_text(hwnd, CM_ID_TEXT_BOX, "");
-                            set_buttons_enabled(hwnd, false);
+                    if let Some(sel) = require_selection(hwnd) {
+                        if message(hwnd, "Delete this comment?", true) {
+                            crate::remove_comment_from_text(&sel);
+                            crate::with_active_tab_mut(|t| t.comments.retain(|c| c.id != sel));
+                            crate::with_active_editor(|editor| editor.mark_dirty());
+                            refresh_list(hwnd, None);
                         }
+                        framework::focus_control(hwnd, CM_ID_LIST);
                     }
                 }
                 _ => {}

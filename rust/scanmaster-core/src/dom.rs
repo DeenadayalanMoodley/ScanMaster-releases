@@ -78,6 +78,12 @@ pub struct Run {
     /// shows; speech (MathCAT) and export use the MathML.
     pub math: Option<String>,
 
+    /// The comment (`Document::comments`, by id) on this text.
+    pub comment_id: Option<String>,
+
+    /// The name of the bookmark on this text (Insert > Bookmark).
+    pub bookmark: Option<String>,
+
     // Character formatting.
     pub bold: bool,
     pub italic: bool,
@@ -214,6 +220,19 @@ impl Default for Block {
 // ---------------------------------------------------------------------------
 // Note - a footnote or endnote
 // ---------------------------------------------------------------------------
+
+/// A comment on the document (Review > Insert Comment): on the runs whose
+/// `comment_id` is its `id`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DocComment {
+    pub id: String,
+    pub author: String,
+    /// When it was made, "YYYY-MM-DDThh:mm:ss".
+    pub date: String,
+    pub text: String,
+    pub resolved: bool,
+}
 
 /// The in-text marker is a `Run` whose `note_ref` equals this `Note`'s `id`;
 /// the note body is held here as inline runs so it is a real, navigable,
@@ -555,6 +574,10 @@ pub struct Document {
     /// Footnotes and endnotes, referenced from runs via `Run::note_ref`.
     pub notes: Vec<Note>,
 
+    /// Comments, on the runs with their id in `Run::comment_id`.
+    #[serde(default)]
+    pub comments: Vec<DocComment>,
+
     /// Headers and footers for all, even and first pages.
     pub header_footer: HeaderFooter,
 
@@ -573,6 +596,7 @@ impl Default for Document {
             pages: Vec::new(),
             image_data: HashMap::new(),
             notes: Vec::new(),
+            comments: Vec::new(),
             header_footer: HeaderFooter::default(),
             table_of_contents: None,
         }

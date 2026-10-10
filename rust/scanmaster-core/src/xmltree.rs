@@ -81,6 +81,25 @@ pub fn parse(xml: &[u8]) -> Result<XmlNode, quick_xml::Error> {
                     top.text.push_str(&quick_xml::escape::unescape(&decoded)?);
                 }
             }
+            // `&amp;`, `&lt;`, `&#233;` and so on come as events of their
+            // own, between the text around them; without this they were
+            // dropped ("Fish & Chips" read back as "Fish  Chips").
+            Event::GeneralRef(r) => {
+                let resolved = match r.resolve_char_ref() {
+                    Ok(Some(c)) => Some(c),
+                    _ => match r.decode().ok().as_deref() {
+                        Some("amp") => Some('&'),
+                        Some("lt") => Some('<'),
+                        Some("gt") => Some('>'),
+                        Some("quot") => Some('"'),
+                        Some("apos") => Some('\''),
+                        _ => None,
+                    },
+                };
+                if let (Some(c), Some(top)) = (resolved, stack.last_mut()) {
+                    top.text.push(c);
+                }
+            }
             Event::End(_) => {
                 let node = stack.pop().expect("End event with no matching Start");
                 attach(&mut stack, &mut root, node);

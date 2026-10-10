@@ -139,6 +139,21 @@ pub fn document_to_xml_bytes(doc: &Document) -> std::io::Result<Vec<u8>> {
             if !doc.notes.is_empty() {
                 write_notes(w, &doc.notes)?;
             }
+            if !doc.comments.is_empty() {
+                w.create_element("comments").write_inner_content(|w| {
+                    for c in &doc.comments {
+                        w.create_element("comment")
+                            .with_attributes([
+                                ("id", c.id.as_str()),
+                                ("author", c.author.as_str()),
+                                ("date", c.date.as_str()),
+                                ("resolved", if c.resolved { "true" } else { "false" }),
+                            ])
+                            .write_text_content(BytesText::new(&c.text))?;
+                    }
+                    Ok(())
+                })?;
+            }
             if !doc.header_footer.is_empty() {
                 write_header_footer(w, &doc.header_footer)?;
             }
@@ -460,6 +475,8 @@ fn write_run<W: std::io::Write>(writer: &mut Writer<W>, r: &Run) -> std::io::Res
     let mut attrs: Vec<(String, String)> = Vec::new();
     push_str_opt(&mut attrs, "char-style", &r.char_style);
     push_str_opt(&mut attrs, "math", &r.math);
+    push_str_opt(&mut attrs, "comment-id", &r.comment_id);
+    push_str_opt(&mut attrs, "bookmark", &r.bookmark);
     push_str_opt(&mut attrs, "note-ref", &r.note_ref);
     if r.bold {
         attrs.push(("bold".to_string(), "true".to_string()));
@@ -550,6 +567,20 @@ pub fn parse_document(root: &XmlNode) -> Result<Document, SmdxError> {
 
     let pages = root.children_named("page").map(parse_page).collect();
     let notes = root.child("notes").map(parse_notes).unwrap_or_default();
+    let comments = root
+        .child("comments")
+        .map(|c| {
+            c.children_named("comment")
+                .map(|e| crate::dom::DocComment {
+                    id: e.attr("id").unwrap_or_default().to_string(),
+                    author: e.attr("author").unwrap_or_default().to_string(),
+                    date: e.attr("date").unwrap_or_default().to_string(),
+                    text: e.text.clone(),
+                    resolved: e.attr("resolved") == Some("true"),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let header_footer = root.child("headers-footers").map(parse_header_footer).unwrap_or_default();
 
     Ok(Document {
@@ -558,6 +589,7 @@ pub fn parse_document(root: &XmlNode) -> Result<Document, SmdxError> {
         styles,
         pages,
         notes,
+        comments,
         header_footer,
         ..Default::default()
     })
@@ -737,6 +769,8 @@ fn parse_run(e: &XmlNode) -> Run {
         text: e.text.clone(),
         char_style: e.attr("char-style").map(str::to_string),
         math: e.attr("math").filter(|m| !m.is_empty()).map(str::to_string),
+        comment_id: e.attr("comment-id").filter(|m| !m.is_empty()).map(str::to_string),
+        bookmark: e.attr("bookmark").filter(|m| !m.is_empty()).map(str::to_string),
         note_ref: e.attr("note-ref").map(str::to_string),
         bold: attr_bool(e, "bold"),
         italic: attr_bool(e, "italic"),
@@ -793,6 +827,30 @@ mod header_footer_tests {
         let run = &back.header_footer.header[0].runs[0];
         assert!(run.bold && run.font_size == Some(20) && run.font_face.as_deref() == Some("Georgia"));
         assert_eq!(back.header_footer.header[0].alignment, "right");
+    }
+
+    #[test]
+    fn comments_survive_a_save() {
+        let runs = vec![
+            Run { text: "A ".into(), bookmark: Some("Start & end".into()), ..Default::default() },
+            Run { text: "noted".into(), comment_id: Some("c1".into()), ..Default::default() },
+            Run { text: " word & more".into(), ..Default::default() },
+        ];
+        let mut page = Page::default();
+        page.blocks.push(Block { runs, ..Default::default() });
+        let mut doc = Document { pages: vec![page], ..Default::default() };
+        doc.comments.push(crate::dom::DocComment {
+            id: "c1".into(), author: "Sam".into(), date: "2026-10-10T09:00:00".into(),
+            text: "Check <this> & that".into(), resolved: true,
+        });
+        let back = read_smdx(&write_smdx(&doc).unwrap()).unwrap();
+        assert_eq!(back.comments, doc.comments);
+        let ids: Vec<Option<&str>> = back.pages[0].blocks[0].runs.iter().map(|r| r.comment_id.as_deref()).collect();
+        assert_eq!(ids, vec![None, Some("c1"), None]);
+        assert_eq!(back.pages[0].blocks[0].runs[0].bookmark.as_deref(), Some("Start & end"));
+        // And exported HTML shows it, with the comment as its tooltip.
+        let html = crate::html::export_html(&back);
+        assert!(html.contains("data-comment=\"c1\" id=\"comment-ref-1\" title=\"Comment by Sam: Check &lt;this> &amp; that\">noted<"), "{html}");
     }
 }
 
