@@ -238,8 +238,12 @@ fn append_block_body(out: &mut String, b: &Block) {
             out.push('\n');
         }
         BlockType::Table if b.table_rows.is_some() => {
-            for row in b.table_rows.as_ref().unwrap() {
+            for (row_index, row) in b.table_rows.as_ref().unwrap().iter().enumerate() {
                 out.push_str(r"{\trowd");
+                // A header row (repeated on each page; Word's column headers).
+                if (row_index as i32) < b.table_header_rows {
+                    out.push_str(r"\trhdr");
+                }
                 let cell_width = 1800;
                 for c in 0..row.len() {
                     let right = cell_width * (c as i32 + 1);

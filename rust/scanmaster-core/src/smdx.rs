@@ -440,6 +440,10 @@ fn write_block<W: std::io::Write>(writer: &mut Writer<W>, b: &Block) -> std::io:
         attrs.push(("break-type".to_string(), b.break_type.clone()));
     }
 
+    if b.block_kind == BlockType::Table && b.table_header_rows > 0 {
+        attrs.push(("header-rows".to_string(), b.table_header_rows.to_string()));
+    }
+
     writer
         .create_element(block_tag(b.block_kind))
         .with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -746,6 +750,7 @@ fn parse_block(e: &XmlNode) -> Option<Block> {
         image_width: attr_int_opt(e, "image-width"),
         image_height: attr_int_opt(e, "image-height"),
         table_rows,
+        table_header_rows: attr_int(e, "header-rows", 0),
         break_type: e.attr("break-type").unwrap_or("page").to_string(),
         runs: parse_runs(e),
     })

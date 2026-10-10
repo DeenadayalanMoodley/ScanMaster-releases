@@ -82,6 +82,7 @@ pub struct LoadImage<'a> {
 }
 type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i32;
 type FnGetAtStr = unsafe extern "system" fn(*mut SmqhEditor, i32, *mut u16, i32) -> i32;
+type FnMoveToCell = unsafe extern "system" fn(*mut SmqhEditor, i32) -> i32;
 type FnSet2Str = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const u16) -> c_int;
 type FnAnnounce = unsafe extern "system" fn(*mut SmqhEditor, *const u16, i32);
 type FnSetKeyFilter = unsafe extern "system" fn(*mut SmqhEditor, KeyFilter, *mut c_void);
@@ -235,6 +236,9 @@ struct RawFns {
     set_bookmark: FnSetStr,
     get_bookmark_ranges: FnGetPlain,
     get_format_at: FnGetAtStr,
+    get_table_cell_at: FnGetAtStr,
+    move_to_cell: FnMoveToCell,
+    move_cell: FnMoveToCell,
     get_math_at: FnGetAtStr,
     insert_math: FnSet2Str,
     copy: FnVoidOp,
@@ -389,6 +393,9 @@ impl QtHost {
         let set_bookmark = sym!(FnSetStr, "smqh_editor_set_bookmark");
         let get_bookmark_ranges = sym!(FnGetPlain, "smqh_editor_get_bookmark_ranges");
         let get_format_at = sym!(FnGetAtStr, "smqh_editor_get_format_at");
+        let get_table_cell_at = sym!(FnGetAtStr, "smqh_editor_get_table_cell_at");
+        let move_to_cell = sym!(FnMoveToCell, "smqh_editor_move_to_cell");
+        let move_cell = sym!(FnMoveToCell, "smqh_editor_move_cell");
         let get_math_at = sym!(FnGetAtStr, "smqh_editor_get_math_at");
         let insert_math = sym!(FnSet2Str, "smqh_editor_insert_math");
         let copy = sym!(FnVoidOp, "smqh_editor_copy");
@@ -452,7 +459,7 @@ impl QtHost {
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
-                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_bookmark, get_bookmark_ranges, get_format_at, copy, paste, select_all,
+                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
             }),
@@ -1104,6 +1111,31 @@ impl Editor {
                 Some((start, end, parts.next()?.to_string()))
             })
             .collect()
+    }
+
+    /// The table cell at `position`: "row\tcolumn\trows\tcolumns\t
+    /// headerRows\theaderText\tcellText", empty outside a table.
+    pub fn table_cell_at(&self, position: i32) -> String {
+        let f = self.host.fns.get_table_cell_at;
+        let needed = unsafe { f(self.raw, position, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return String::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, position, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+    }
+
+    /// Tab / Shift+Tab in a table: the cursor to the next / previous cell
+    /// (a new row after the last). False if it didn't move.
+    pub fn move_to_cell(&self, forward: bool) -> bool {
+        unsafe { (self.host.fns.move_to_cell)(self.raw, i32::from(forward)) != 0 }
+    }
+
+    /// Ctrl+Alt+arrow in a table: to the cell left (1), right (2), above
+    /// (3) or below (4). False at the table's edge.
+    pub fn move_cell(&self, direction: i32) -> bool {
+        unsafe { (self.host.fns.move_cell)(self.raw, direction) != 0 }
     }
 
     /// The formatting at `position` and of its paragraph, as "key=value"

@@ -953,8 +953,16 @@ fn write_table<W: std::io::Write>(
             Ok(())
         })?;
 
-        for row in rows {
+        for (row_index, row) in rows.iter().enumerate() {
             w.create_element("w:tr").write_inner_content(|w| {
+                // A header row repeats on each page, and is what Word and
+                // screen readers take as the column headers.
+                if (row_index as i32) < block.table_header_rows {
+                    w.create_element("w:trPr").write_inner_content(|w| {
+                        w.create_element("w:tblHeader").write_empty()?;
+                        Ok(())
+                    })?;
+                }
                 for cell_blocks in row {
                     w.create_element("w:tc").write_inner_content(|w| {
                         w.create_element("w:tcPr").write_inner_content(|w| {
@@ -1147,6 +1155,11 @@ fn convert_run(run_el: &XmlNode) -> Option<Run> {
 }
 
 fn convert_table(table: &XmlNode) -> Block {
+    // The first rows marked as header rows (`<w:tblHeader/>`).
+    let table_header_rows = table
+        .children_named("tr")
+        .take_while(|tr| tr.child("trPr").and_then(|p| p.child("tblHeader")).is_some_and(|h| h.attr("w:val") != Some("0") && h.attr("w:val") != Some("false")))
+        .count() as i32;
     let rows: Vec<Vec<Vec<Block>>> = table
         .children_named("tr")
         .map(|row_el| {
@@ -1163,7 +1176,7 @@ fn convert_table(table: &XmlNode) -> Block {
                 .collect()
         })
         .collect();
-    Block { block_kind: BlockType::Table, table_rows: Some(rows), ..Default::default() }
+    Block { block_kind: BlockType::Table, table_rows: Some(rows), table_header_rows, ..Default::default() }
 }
 
 fn build_style_map(styles_el: &XmlNode) -> HashMap<String, Style> {
@@ -1816,6 +1829,45 @@ mod tests {
         if let Ok((pdf, _)) = crate::tagged_pdf::export_tagged_pdf(&doc) {
             std::fs::write(format!("{base}.pdf"), pdf).unwrap();
         }
+    }
+
+    #[test]
+    fn table_header_rows_survive_every_format() {
+        let cell = |t: &str| vec![Block { runs: vec![Run { text: t.into(), ..Default::default() }], ..Default::default() }];
+        let table = Block {
+            block_kind: BlockType::Table,
+            table_rows: Some(vec![vec![cell("Name"), cell("Age")], vec![cell("Ann"), cell("31")]]),
+            table_header_rows: 1,
+            ..Default::default()
+        };
+        let mut page = Page::default();
+        page.blocks.push(table);
+        let doc = Document { pages: vec![page], ..Default::default() };
+        let headers = |d: &Document| d.pages.iter().flat_map(|p| &p.blocks).find(|b| b.block_kind == BlockType::Table).map(|b| b.table_header_rows);
+
+        assert_eq!(headers(&crate::smdx::read_smdx(&crate::smdx::write_smdx(&doc).unwrap()).unwrap()), Some(1), "smdx");
+        let bytes = write_docx(&doc).unwrap();
+        assert_eq!(headers(&read_docx(&bytes, "t").unwrap()), Some(1), "docx");
+        let html = crate::html::export_html(&doc);
+        assert!(html.contains(r#"<thead>"#) && html.contains(r#"<th scope="col">"#), "{html}");
+        assert_eq!(headers(&crate::html::import_html(&html, "t")), Some(1), "html");
+        assert_eq!(headers(&crate::epub::read_epub(&crate::epub::write_epub(&doc).unwrap(), "t").unwrap()), Some(1), "epub");
+        assert!(crate::rtf::export_rtf(&doc).contains(r"\trowd\trhdr"), "rtf");
+        // A first row of <th> cells (no <thead>) is a header row too.
+        let plain = crate::html::import_html("<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>", "t");
+        assert_eq!(headers(&plain), Some(1));
+        let none = crate::html::import_html("<table><tr><td>A</td></tr><tr><td>1</td></tr></table>", "t");
+        assert_eq!(headers(&none), Some(0));
+    }
+
+    /// Converts SCANMASTER_HTML_TO_SMDX (an .html file) to .smdx beside it,
+    /// for live tests.
+    #[test]
+    #[ignore]
+    fn html_to_smdx_sample() {
+        let Ok(path) = std::env::var("SCANMASTER_HTML_TO_SMDX") else { return };
+        let doc = crate::html::import_html(&std::fs::read_to_string(&path).unwrap(), "Tables");
+        std::fs::write(path.replace(".html", ".smdx"), crate::smdx::write_smdx(&doc).unwrap()).unwrap();
     }
 
     /// Reads SCANMASTER_MARKS_READ (.docx, e.g. saved by Word) and prints

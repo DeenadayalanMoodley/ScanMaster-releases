@@ -26,6 +26,8 @@ pub(crate) const WINDOW_TITLE: &str = "Insert Table";
 
 pub(crate) const TBL_ID_ROWS_BOX: i32 = 4701;
 pub(crate) const TBL_ID_COLS_BOX: i32 = 4702;
+/// "First row is a header row" (the column headers screen readers say).
+pub(crate) const TBL_ID_HEADER_CHECK: i32 = 4703;
 // id=1 (IDOK) deliberately, not a made-up constant - IsDialogMessageW's
 // Enter-key handling hardcodes WM_COMMAND id=1 whenever focus isn't
 // already on a button, so this is what actually makes Enter submit the
@@ -36,14 +38,14 @@ pub(crate) const TBL_ID_CANCEL_BTN: i32 = 2; // IDCANCEL
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
-    static RESULT: std::cell::RefCell<Option<(i32, i32)>> = const { std::cell::RefCell::new(None) };
+    static RESULT: std::cell::RefCell<Option<(i32, i32, bool)>> = const { std::cell::RefCell::new(None) };
     static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Modal: blocks until OK/Cancel/Escape, returns `Some((rows, cols))` on
 /// OK (C#'s own forgiving parse - invalid/empty falls back to 3, this is
 /// never `None` just because a field was blank), `None` only on Cancel.
-pub(crate) fn show_table_dialog(hwnd_owner: HWND) -> Option<(i32, i32)> {
+pub(crate) fn show_table_dialog(hwnd_owner: HWND) -> Option<(i32, i32, bool)> {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     RESULT.with(|c| *c.borrow_mut() = None);
     DONE.with(|c| c.set(false));
@@ -86,7 +88,7 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 280, 160,
+                CW_USEDEFAULT, CW_USEDEFAULT, 280, 190,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(table) failed")
@@ -124,8 +126,12 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "Co&lumns:", 0, 12, 44, 80, 18, 0);
     framework::control(hwnd, instance, &edit_class, "3", framework::EDIT_STYLE, 92, 44, 168, 22, TBL_ID_COLS_BOX);
 
-    framework::control(hwnd, instance, &button_class, "&OK", framework::DEFAULT_PUSHBUTTON_STYLE, 92, 84, 80, 24, TBL_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "&Cancel", framework::PUSHBUTTON_STYLE, 180, 84, 80, 24, TBL_ID_CANCEL_BTN);
+    let header = framework::control(hwnd, instance, &button_class, "First row is a &header row", framework::CHECKBOX_STYLE, 12, 76, 248, 20, TBL_ID_HEADER_CHECK);
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(header, 0x00F1 /* BM_SETCHECK */, Some(windows::Win32::Foundation::WPARAM(1)), None);
+    }
+    framework::control(hwnd, instance, &button_class, "&OK", framework::DEFAULT_PUSHBUTTON_STYLE, 92, 110, 80, 24, TBL_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "&Cancel", framework::PUSHBUTTON_STYLE, 180, 110, 80, 24, TBL_ID_CANCEL_BTN);
 }
 
 fn do_ok(hwnd: HWND) {
@@ -133,7 +139,10 @@ fn do_ok(hwnd: HWND) {
     let cols_text = get_text(hwnd, TBL_ID_COLS_BOX);
     let rows = rows_text.trim().parse::<i32>().ok().filter(|&r| r > 0).unwrap_or(3);
     let cols = cols_text.trim().parse::<i32>().ok().filter(|&c| c > 0).unwrap_or(3);
-    RESULT.with(|c| *c.borrow_mut() = Some((rows, cols)));
+    let header = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), TBL_ID_HEADER_CHECK) }
+        .map(framework::is_checked)
+        .unwrap_or(true);
+    RESULT.with(|c| *c.borrow_mut() = Some((rows, cols, header)));
     DONE.with(|c| c.set(true));
     unsafe { let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_HIDE); }
 }

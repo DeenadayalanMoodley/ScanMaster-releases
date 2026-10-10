@@ -391,6 +391,16 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_bookmark_ranges(smqh_editor_t* editor
 // strike, superscript, subscript, link (href), highlight and colour
 // (#rrggbb), font, size, image, charstyle, math. Absent keys are off.
 SMQH_API int32_t SMQH_CALL smqh_editor_get_format_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
+
+// The table cell at `position`: "row\tcolumn\trows\tcolumns\theaderRows\t
+// headerText\tcellText" (row/column from 0), empty outside a table.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_table_cell_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
+// Tab/Shift+Tab in a table: cursor to the next (forward != 0) or previous
+// cell's start, adding a row after the last cell. 1 if it moved.
+SMQH_API int32_t SMQH_CALL smqh_editor_move_to_cell(smqh_editor_t* editor, int32_t forward);
+// Ctrl+Alt+arrow in a table: to the cell left (1), right (2), above (3) or
+// below (4). 1 if it moved, 0 at the table's edge.
+SMQH_API int32_t SMQH_CALL smqh_editor_move_cell(smqh_editor_t* editor, int32_t direction);
 SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);

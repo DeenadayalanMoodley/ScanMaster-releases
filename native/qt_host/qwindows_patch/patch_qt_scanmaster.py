@@ -26,6 +26,12 @@ The additions:
 5. In GetText, replace each image's U+FFFC placeholder with "graphic,
    <alt text>" (or "graphic"), so NVDA announces images instead of
    reading the placeholder character as "question mark".
+6. Tables as a real grid (scanmaster_table_p.h): GetEnclosingElement
+   returns the table cell (role Cell, in a role Table accessible) a
+   range lies in, so NVDA reports row, column, table size and column
+   headers; RangeFromChild maps a cell back to its text (NVDA's table
+   navigation); Qt's cell/frame markers (U+FDD0/U+FDD1) read as line
+   breaks, and the caret on one is a blank line.
 """
 
 import argparse
@@ -34,6 +40,7 @@ from pathlib import Path
 
 
 TARGET_RELATIVE = "src/plugins/platforms/windows/uiautomation/qwindowsuiatextrangeprovider.cpp"
+TEXT_PROVIDER_RELATIVE = "src/plugins/platforms/windows/uiautomation/qwindowsuiatextprovider.cpp"
 
 
 def patch(source: Path) -> None:
@@ -96,6 +103,9 @@ def patch(source: Path) -> None:
         "        rangeText.truncate(maxLength);\n"
         "    // ScanMaster patch: normalise LF to CR for NVDA.\n"
         "    rangeText.replace(QChar(u'\\n'), QChar(u'\\r'));\n"
+        "    // ScanMaster patch: a table's cell and frame markers read as line breaks.\n"
+        "    rangeText.replace(QChar(0xFDD0), QChar(u'\\r'));\n"
+        "    rangeText.replace(QChar(0xFDD1), QChar(u'\\r'));\n"
         "    // ScanMaster patch: say \"graphic\" (and the alt text) for each\n"
         "    // image instead of its U+FFFC placeholder.\n"
         "    rangeText = ScanMasterUia::labelEmbeddedObjects(accessible, m_startOffset, rangeText);\n"
@@ -142,12 +152,15 @@ def patch(source: Path) -> None:
         "            if (unit == TextUnit_Line) {\n"
         "                const int cur = qBound(0, m_startOffset, len);\n"
         "                const bool atEnd = cur >= len;\n"
-        "                const bool onSep = !atEnd && text[cur] == QChar(u'\\n');\n"
+        "                // A table's cell and frame markers (U+FDD0, U+FDD1) separate\n"
+        "                // lines too: an empty cell, or the stop after a table, is blank.\n"
+        "                auto isSep = [](QChar ch) { return ch == QChar(u'\\n') || ch.unicode() == 0xFDD0 || ch.unicode() == 0xFDD1; };\n"
+        "                const bool onSep = !atEnd && isSep(text[cur]);\n"
         "                // Blank only when the caret sits at the START of a\n"
         "                // paragraph (doc start or right after a separator).\n"
         "                // Caret at END of a non-empty last line (typing at\n"
         "                // the end of the document) is NOT blank.\n"
-        "                const bool startsPara = cur == 0 || text[cur - 1] == QChar(u'\\n');\n"
+        "                const bool startsPara = cur == 0 || isSep(text[cur - 1]);\n"
         "                if ((atEnd || onSep) && startsPara) {\n"
         "                    m_startOffset = cur;\n"
         "                    m_endOffset = cur;\n"
@@ -199,11 +212,79 @@ def patch(source: Path) -> None:
         "        } else {\n",
     )
 
+    # Tables as a real grid (scanmaster_table_p.h): a range in a table
+    # cell is enclosed by that cell (in its table), not by the edit, so
+    # NVDA can say the row and column.
+    replace_once(
+        '#include "scanmaster_formatting_p.h"',
+        '#include "scanmaster_formatting_p.h"\n'
+        '#include "scanmaster_table_p.h"',
+    )
+    replace_once(
+        "    QAccessibleInterface *accessible = accessibleInterface();\n"
+        "    if (!accessible)\n"
+        "        return UIA_E_ELEMENTNOTAVAILABLE;\n"
+        "\n"
+        "    *pRetVal = QWindowsUiaMainProvider::providerForAccessible(accessible).Detach();\n"
+        "    return S_OK;\n",
+        "    QAccessibleInterface *accessible = accessibleInterface();\n"
+        "    if (!accessible)\n"
+        "        return UIA_E_ELEMENTNOTAVAILABLE;\n"
+        "\n"
+        "    // ScanMaster patch: the table cell (or table) the range is in.\n"
+        "    if (QAccessibleInterface *inTable = ScanMasterUia::enclosingTableElement(accessible, m_startOffset, m_endOffset))\n"
+        "        accessible = inTable;\n"
+        "    *pRetVal = QWindowsUiaMainProvider::providerForAccessible(accessible).Detach();\n"
+        "    return S_OK;\n",
+    )
+
     target.write_text(text, encoding="utf-8")
 
-    header_dest = target.parent / "scanmaster_formatting_p.h"
-    shutil.copyfile(
-        Path(__file__).with_name("scanmaster_formatting_p.h"), header_dest)
+    for header in ("scanmaster_formatting_p.h", "scanmaster_table_p.h"):
+        shutil.copyfile(Path(__file__).with_name(header), target.parent / header)
+
+    # The text provider: RangeFromChild for a table cell (or table) gives
+    # the range of its text - how NVDA's table commands move the caret.
+    provider = source / TEXT_PROVIDER_RELATIVE
+    ptext = provider.read_text(encoding="utf-8")
+    def replace_provider(old: str, new: str) -> None:
+        nonlocal ptext
+        if ptext.count(old) != 1:
+            raise RuntimeError(f"Source mismatch: expected exactly one occurrence of {old[:90]!r}")
+        ptext = ptext.replace(old, new, 1)
+    replace_provider(
+        "#include <QtCore/private/qcomptr_p.h>\n",
+        "#include <QtCore/private/qcomptr_p.h>\n"
+        "#include \"qwindowsuiamainprovider.h\"\n"
+        "#include \"qwindowsuiatextrangeprovider.h\"\n"
+        "#include \"scanmaster_table_p.h\"\n",
+    )
+    replace_provider(
+        "HRESULT STDMETHODCALLTYPE QWindowsUiaTextProvider::RangeFromChild(IRawElementProviderSimple * /*childElement*/,\n"
+        "                                                                  ITextRangeProvider **pRetVal)\n"
+        "{\n"
+        "    qCDebug(lcQpaUiAutomation) << __FUNCTION__ << this;\n"
+        "\n"
+        "    if (!pRetVal)\n"
+        "        return E_INVALIDARG;\n"
+        "    *pRetVal = nullptr;\n"
+        "    // No children supported.\n"
+        "    return S_OK;\n",
+        "HRESULT STDMETHODCALLTYPE QWindowsUiaTextProvider::RangeFromChild(IRawElementProviderSimple *childElement,\n"
+        "                                                                  ITextRangeProvider **pRetVal)\n"
+        "{\n"
+        "    qCDebug(lcQpaUiAutomation) << __FUNCTION__ << this;\n"
+        "\n"
+        "    if (!pRetVal)\n"
+        "        return E_INVALIDARG;\n"
+        "    *pRetVal = nullptr;\n"
+        "    // ScanMaster patch: a table cell's (or table's) text.\n"
+        "    int start = 0, end = 0;\n"
+        "    if (ScanMasterUia::rangeOfTableElement(accessibleInterface(), childElement, &start, &end))\n"
+        "        *pRetVal = makeComObject<QWindowsUiaTextRangeProvider>(id(), start, end).Detach();\n"
+        "    return S_OK;\n",
+    )
+    provider.write_text(ptext, encoding="utf-8")
 
 
 if __name__ == "__main__":

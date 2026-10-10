@@ -224,15 +224,7 @@ fn append_block(out: &mut String, b: &Block) {
         }
         BlockType::Table if b.table_rows.is_some() => {
             out.push_str("<table>\n");
-            for row in b.table_rows.as_ref().unwrap() {
-                out.push_str("<tr>");
-                for cell in row {
-                    out.push_str("<td>");
-                    crate::html::append_blocks(out, cell, append_block);
-                    out.push_str("</td>");
-                }
-                out.push_str("</tr>\n");
-            }
+            crate::html::append_table_rows(out, b, append_block);
             out.push_str("</table>\n");
         }
         // Real, pre-existing gap in `EpubExporter.cs` itself, ported as-is:

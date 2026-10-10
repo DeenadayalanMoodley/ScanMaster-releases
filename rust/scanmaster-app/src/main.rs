@@ -3118,7 +3118,26 @@ fn run_app(
                 let is_sys_key = msg.message == WM_SYSKEYDOWN
                     || msg.message == WM_SYSKEYUP
                     || msg.message == WM_SYSCHAR;
-                if is_sys_key && (msg.hwnd == hwnd || is_qt_window(msg.hwnd)) {
+                // Ctrl+Alt+arrow with the cursor in a table: the table
+                // commands, ahead of shortcuts on the same keys (Speech >
+                // Previous / Next Word).
+                let table_move = if (msg.message == windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
+                    && is_qt_window(msg.hwnd)
+                    && CARET_IN_TABLE.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+                    let down = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| GetKeyState(vk.0 as i32) < 0;
+                    if down(VK_CONTROL) && down(VK_MENU) && !down(VK_SHIFT) {
+                        match msg.wParam.0 { 0x25 => 1, 0x27 => 2, 0x26 => 3, 0x28 => 4, _ => 0 }
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                if table_move != 0 {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(hwnd), WM_APP_TABLE_MOVE, WPARAM(table_move), LPARAM(0));
+                } else if is_sys_key && (msg.hwnd == hwnd || is_qt_window(msg.hwnd)) {
                     if TranslateAcceleratorW(hwnd, live_accelerators(), &mut msg) == 0 {
                         msg.hwnd = hwnd;
                         let _ = TranslateMessage(&msg);
@@ -3166,6 +3185,25 @@ extern "system" fn qt_browse_key_filter(
         }
         return 1;
     }
+    // Ctrl+Alt+arrow in a table: to the cell in that direction.
+    if modifiers & (1 | 2 | 4 | 8) == (2 | 4) && CARET_IN_TABLE.load(std::sync::atomic::Ordering::Relaxed) {
+        let direction = match vk {
+            0x25 => 1,
+            0x27 => 2,
+            0x26 => 3,
+            0x28 => 4,
+            _ => 0,
+        };
+        if direction != 0 {
+            if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+                    let _ = PostMessageW(Some(main_hwnd), WM_APP_TABLE_MOVE, WPARAM(direction), LPARAM(0));
+                }
+            }
+            return 1;
+        }
+    }
     // A shortcut key Qt's own event processing took from the queue never
     // met `TranslateAcceleratorW`, so the shortcut would silently do
     // nothing (at random, depending on which loop got the key): run it
@@ -3197,6 +3235,11 @@ extern "system" fn qt_browse_key_filter(
         // Editing keys the RichEdit editor handled in `richedit_subclass_proc`.
         use std::sync::atomic::Ordering;
         match vk {
+            // Tab / Shift+Tab in a table: to the next / previous cell.
+            0x09 if CARET_IN_TABLE.load(Ordering::Relaxed) => {
+                post(WM_APP_TABLE_TAB, usize::from(modifiers & 1 == 0));
+                return 1;
+            }
             // Shift+Tab: outdent (remove the tab just before the caret).
             0x09 if modifiers & 1 != 0 => {
                 post(WM_APP_SHIFT_TAB, 0);
@@ -5519,11 +5562,11 @@ fn do_insert_image(hwnd: HWND) {
 /// Insert > Table - shows a simple dialog asking for rows/columns, then
 /// inserts a table via `bridge.insert_table_at_caret`.
 /// An empty `rows` x `cols` table block whose first row is bold (headers).
-fn table_block(rows: i32, cols: i32) -> scanmaster_core::dom::Block {
+fn table_block(rows: i32, cols: i32, header_row: bool) -> scanmaster_core::dom::Block {
     use scanmaster_core::dom::{Block, BlockType, Run};
     let cell = |header: bool| vec![Block { runs: vec![Run { text: String::new(), bold: header, ..Default::default() }], ..Default::default() }];
-    let rows = (0..rows.max(1)).map(|r| (0..cols.max(1)).map(|_| cell(r == 0)).collect()).collect();
-    Block { block_kind: BlockType::Table, table_rows: Some(rows), ..Default::default() }
+    let rows = (0..rows.max(1)).map(|r| (0..cols.max(1)).map(|_| cell(header_row && r == 0)).collect()).collect();
+    Block { block_kind: BlockType::Table, table_rows: Some(rows), table_header_rows: i32::from(header_row), ..Default::default() }
 }
 
 /// Insert > Footnote / Endnote: asks for the note's text, puts its number
@@ -5577,14 +5620,14 @@ fn do_insert_note(hwnd: HWND, endnote: bool) {
 }
 
 fn do_insert_table(hwnd: HWND) {
-    let Some((rows, cols)) = dialogs::table::show_table_dialog(hwnd) else {
+    let Some((rows, cols, header_row)) = dialogs::table::show_table_dialog(hwnd) else {
         println!("[scanmaster-app] Insert > Table cancelled");
         return;
     };
     // A real table (it used to type a "[Table: ...]" placeholder): empty
     // cells, the first row as the header row, through the same path as
     // Insert > File. The RichEdit fallback keeps the placeholder.
-    let page = scanmaster_core::Page { blocks: vec![table_block(rows, cols)], ..Default::default() };
+    let page = scanmaster_core::Page { blocks: vec![table_block(rows, cols, header_row)], ..Default::default() };
     with_active_editor(|editor| {
         if editor.insert_document_at_caret(std::slice::from_ref(&page), None) {
             editor.mark_dirty();
@@ -5706,6 +5749,15 @@ const WM_APP_BROWSE_KEY: u32 = 0x8090;
 const WM_APP_AUTOCORRECT: u32 = 0x8091;
 /// Qt editor: Shift+Tab - outdent.
 const WM_APP_SHIFT_TAB: u32 = 0x8092;
+/// Tab (wparam 1) / Shift+Tab (0) in a table: to the next / previous cell.
+const WM_APP_TABLE_TAB: u32 = 0x80A1;
+/// Ctrl+Alt+arrow in a table (wparam: 1 left, 2 right, 3 up, 4 down) -
+/// the table commands NVDA has for Word and web pages; NVDA passes these
+/// keys on in other editors.
+const WM_APP_TABLE_MOVE: u32 = 0x80A2;
+/// Whether the cursor was in a table at the last caret check (the key
+/// filter can't ask the editor from inside Qt's key handling).
+static CARET_IN_TABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A key pressed while exploring an equation: wParam = virtual key, lParam
 /// = the key filter's modifiers (1 Shift, 2 Ctrl).
 const WM_APP_MATH_KEY: u32 = 0x8093;
@@ -6708,6 +6760,9 @@ fn caret_feedback() {
     let (said, mut events) = with_active_editor(|editor| comment_feedback::after_caret_move(editor, tab, &comments, reading))
         .unwrap_or_default();
     let t2 = t0.elapsed();
+    // Whether the cursor is in a table (Tab then moves between cells).
+    let in_table = with_active_editor(|e| e.table_cell_at(sel.start).is_some()).unwrap_or(false);
+    CARET_IN_TABLE.store(in_table, std::sync::atomic::Ordering::Relaxed);
     // The formatting's earcons: what starts or ends where the cursor now is
     // (not while selecting, and not for typing - see `earcons::format_events`).
     if earcons::enabled() && (!reading || earcons::during_reading()) && sel.start == sel.end {
@@ -10297,6 +10352,37 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_APP_MATH_KEY => {
                 equation_explore_key(wparam.0 as u16, lparam.0 as i32);
+                LRESULT(0)
+            }
+            WM_APP_TABLE_MOVE => {
+                if with_active_editor(|e| e.move_cell(wparam.0 as i32)).unwrap_or(false) {
+                    if let Some(cell) = with_active_editor(|e| e.table_cell_at(e.selection().start)).flatten() {
+                        announce_for_screen_reader(cell.describe());
+                    }
+                } else {
+                    announce_for_screen_reader("Edge of table".to_string());
+                }
+                LRESULT(0)
+            }
+            WM_APP_TABLE_TAB => {
+                let forward = wparam.0 != 0;
+                let before = with_active_editor(|e| e.table_cell_at(e.selection().start)).flatten();
+                let moved = with_active_editor(|e| e.move_to_cell(forward)).unwrap_or(false);
+                scanmaster_core::logging::log_debug("Tables", &format!(
+                    "{} from {:?}: moved={moved}",
+                    if forward { "Tab" } else { "Shift+Tab" },
+                    before.as_ref().map(|c| (c.row, c.column, c.rows, c.columns))
+                ));
+                if moved {
+                    with_active_editor(|e| e.mark_dirty());
+                    let after = with_active_editor(|e| e.table_cell_at(e.selection().start)).flatten();
+                    if let Some(cell) = after {
+                        let new_row = before.as_ref().is_some_and(|b| cell.rows > b.rows);
+                        announce_for_screen_reader(format!("{}{}", if new_row { "New row. " } else { "" }, cell.describe()));
+                    }
+                } else if !forward {
+                    announce_for_screen_reader("First cell".to_string());
+                }
                 LRESULT(0)
             }
             WM_APP_SHIFT_TAB => {

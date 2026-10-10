@@ -202,6 +202,9 @@ impl EditorBackend for QtEditorRef {
     fn set_bookmark(&self, name: Option<&str>) { self.0.set_bookmark(name) }
     fn bookmark_ranges(&self) -> Vec<(i32, i32, String)> { self.0.bookmark_ranges() }
     fn format_at(&self, position: i32) -> String { self.0.format_at(position) }
+    fn table_cell_at(&self, position: i32) -> Option<TableCell> { self.0.table_cell_at(position) }
+    fn move_to_cell(&self, forward: bool) -> bool { self.0.move_to_cell(forward) }
+    fn move_cell(&self, direction: i32) -> bool { self.0.move_cell(direction) }
     fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
     fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
     fn copy(&self) { self.0.copy() }
@@ -268,6 +271,39 @@ pub enum DeleteAction {
 }
 
 /// A minimal cross-backend selection state.
+/// A table cell where the cursor is: its row and column (from 0), the
+/// table's size and header rows, the column's header text (empty in a
+/// header row) and the cell's own text.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TableCell {
+    pub row: i32,
+    pub column: i32,
+    pub rows: i32,
+    pub columns: i32,
+    pub header_rows: i32,
+    pub header: String,
+    pub text: String,
+}
+
+impl TableCell {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        let mut p = s.splitn(7, '\t');
+        let mut num = || p.next()?.trim().parse::<i32>().ok();
+        let (row, column, rows, columns, header_rows) = (num()?, num()?, num()?, num()?, num()?);
+        let header = p.next().unwrap_or("").to_string();
+        let text = p.next().unwrap_or("").to_string();
+        Some(TableCell { row, column, rows, columns, header_rows, header, text })
+    }
+
+    /// What is said on moving to it: "Age: 31, row 2, column 2".
+    pub(crate) fn describe(&self) -> String {
+        let text = if self.text.trim().is_empty() { "blank" } else { self.text.trim() };
+        let header = self.header.trim();
+        let what = if header.is_empty() { text.to_string() } else { format!("{header}: {text}") };
+        format!("{what}, row {}, column {}", self.row + 1, self.column + 1)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectionRange {
     pub start: i32,
@@ -471,9 +507,14 @@ pub(crate) fn build_html_chunks<'a>(
         // own path: `block_html` would see no runs and drop the whole table
         // (which silently lost every table from Markdown/HTML/EPUB/cloud OCR
         // imports on the way into the editor).
-        fn table_html(rows: &[Vec<Vec<Block>>], out: &mut String) {
+        fn table_html(rows: &[Vec<Vec<Block>>], header_rows: i32, out: &mut String) {
             out.push_str("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">");
-            for row in rows {
+            // Header rows go in <thead>, which Qt keeps as the table's
+            // header row count (screen readers' column headers).
+            let headers = (header_rows.max(0) as usize).min(rows.len());
+            for (i, row) in rows.iter().enumerate() {
+                if i == 0 && headers > 0 { out.push_str("<thead>"); }
+                if i == headers && headers > 0 { out.push_str("</thead><tbody>"); }
                 out.push_str("<tr>");
                 for cell in row {
                     out.push_str("<td>");
@@ -490,6 +531,7 @@ pub(crate) fn build_html_chunks<'a>(
                 }
                 out.push_str("</tr>");
             }
+            if headers > 0 { out.push_str(if headers == rows.len() { "</thead>" } else { "</tbody>" }); }
             out.push_str("</table>");
         }
         // Named paragraph styles ("Caption", "Quote", a user's own style) can't
@@ -518,7 +560,7 @@ pub(crate) fn build_html_chunks<'a>(
         }
         fn block_html(block: &Block, page_dir: Option<&str>, out: &mut String, names: &mut Vec<String>) {
             if let (BlockType::Table, Some(rows)) = (&block.block_kind, &block.table_rows) {
-                if !rows.is_empty() { table_html(rows, out); }
+                if !rows.is_empty() { table_html(rows, block.table_header_rows, out); }
                 return;
             }
             let mut inner = String::new();
@@ -1338,6 +1380,15 @@ pub trait EditorBackend {
     /// The formatting at `position` and of its paragraph, as "key=value"
     /// lines (empty when the editor can't say); see `earcons::Format`.
     fn format_at(&self, _position: i32) -> String { String::new() }
+    /// The table cell at `position` (None outside a table, or when the
+    /// editor can't say).
+    fn table_cell_at(&self, _position: i32) -> Option<TableCell> { None }
+    /// Tab / Shift+Tab in a table: to the next / previous cell (a new row
+    /// after the last). False if it didn't move.
+    fn move_to_cell(&self, _forward: bool) -> bool { false }
+    /// Ctrl+Alt+arrow in a table: to the cell left (1), right (2), above
+    /// (3) or below (4). False at the edge.
+    fn move_cell(&self, _direction: i32) -> bool { false }
     /// Every equation (text carrying MathML): (start, end). Only the Qt
     /// editor keeps equations.
     fn math_ranges(&self) -> Vec<(i32, i32)> { Vec::new() }
@@ -1601,6 +1652,9 @@ impl EditorBackend for QtEditor {
     fn set_bookmark(&self, name: Option<&str>) { self.inner.set_bookmark(name); }
     fn bookmark_ranges(&self) -> Vec<(i32, i32, String)> { self.inner.bookmark_ranges() }
     fn format_at(&self, position: i32) -> String { self.inner.format_at(position) }
+    fn table_cell_at(&self, position: i32) -> Option<TableCell> { TableCell::parse(&self.inner.table_cell_at(position)) }
+    fn move_to_cell(&self, forward: bool) -> bool { self.inner.move_to_cell(forward) }
+    fn move_cell(&self, direction: i32) -> bool { self.inner.move_cell(direction) }
     fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
     fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
     fn copy(&self) { self.inner.copy(); }

@@ -424,6 +424,24 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_bookmark_ranges(smqh_editor_t* editor
     return copyOut(reinterpret_cast<SmqhEditor*>(editor)->markRanges(SmqhEditor::kBookmarkMark), buffer, capacity);
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_get_table_cell_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->tableCellInfo(position), buffer, capacity);
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_move_to_cell(smqh_editor_t* editor, int32_t forward)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->moveToCell(forward != 0) ? 1 : 0;
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_move_cell(smqh_editor_t* editor, int32_t direction)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->moveCellDirection(direction) ? 1 : 0;
+}
+
 SMQH_API int32_t SMQH_CALL smqh_editor_get_format_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity)
 {
     if (!editor) return 0;

@@ -1756,6 +1756,96 @@ QString SmqhEditor::markAt(int offset, int position) const
     return c.charFormat().property(QTextFormat::UserProperty + offset).toString();
 }
 
+// The table cell at `position`: "row\tcolumn\trows\tcolumns\theaderRows\t
+// header text\tcell text" (row and column from 0; the header text is the
+// column's header cell's, empty in a header row), or empty outside tables.
+QString SmqhEditor::tableCellInfo(int position) const
+{
+    if (!m_edit) return QString();
+    QTextDocument* doc = m_edit->document();
+    QTextCursor c(doc);
+    c.setPosition(qBound(0, position, doc->characterCount() - 1));
+    QTextTable* table = c.currentTable();
+    if (!table) return QString();
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return QString();
+    auto cellText = [&](const QTextTableCell& tc) {
+        QTextCursor sel = tc.firstCursorPosition();
+        sel.setPosition(tc.lastCursorPosition().position(), QTextCursor::KeepAnchor);
+        return sel.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char(' ')).simplified();
+    };
+    const int headers = qBound(0, table->format().headerRowCount(), table->rows());
+    QString header;
+    if (cell.row() >= headers && headers > 0) header = cellText(table->cellAt(headers - 1, cell.column()));
+    return QStringLiteral("%1\t%2\t%3\t%4\t%5\t%6\t%7")
+        .arg(cell.row()).arg(cell.column()).arg(table->rows()).arg(table->columns()).arg(headers)
+        .arg(header, cellText(cell));
+}
+
+// Tab / Shift+Tab in a table: the cursor to the start of the next (or
+// previous) cell; Tab in the last cell adds a row first, as Word does.
+// False when the cursor isn't in a table (or is in its first cell, going
+// back).
+bool SmqhEditor::moveToCell(bool forward)
+{
+    if (!m_edit) return false;
+    QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return false;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return false;
+    int row = cell.row(), column = cell.column();
+    if (forward) {
+        column += cell.columnSpan();
+        if (column >= table->columns()) { column = 0; row += cell.rowSpan(); }
+        if (row >= table->rows()) {
+            if (m_edit->isReadOnly()) return false;
+            table->appendRows(1);
+            row = table->rows() - 1;
+            column = 0;
+        }
+    } else {
+        if (column > 0) {
+            --column;
+        } else if (row > 0) {
+            --row;
+            column = table->columns() - 1;
+        } else {
+            return false;
+        }
+    }
+    const QTextTableCell target = table->cellAt(row, column);
+    if (!target.isValid()) return false;
+    m_edit->setTextCursor(target.firstCursorPosition());
+    return true;
+}
+
+// Ctrl+Alt+arrow in a table: the cursor to the start of the cell to the
+// left (1), right (2), above (3) or below (4). False at the table's edge (or
+// outside a table).
+bool SmqhEditor::moveCellDirection(int direction)
+{
+    if (!m_edit) return false;
+    QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return false;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return false;
+    int row = cell.row(), column = cell.column();
+    switch (direction) {
+    case 1: column -= 1; break;
+    case 2: column += cell.columnSpan(); break;
+    case 3: row -= 1; break;
+    case 4: row += cell.rowSpan(); break;
+    default: return false;
+    }
+    if (row < 0 || column < 0 || row >= table->rows() || column >= table->columns()) return false;
+    const QTextTableCell target = table->cellAt(row, column);
+    if (!target.isValid()) return false;
+    m_edit->setTextCursor(target.firstCursorPosition());
+    return true;
+}
+
 // What the text at `position` looks like, as "key=value" lines: the
 // character after the cursor (before it, at the end of a paragraph) and its
 // paragraph. For the earcons, which compare it as the cursor moves.
@@ -2113,7 +2203,11 @@ void appendFrame(QString& out, QTextFrame* frame, bool inCell);
 void appendTable(QString& out, QTextTable* table)
 {
     out += QStringLiteral("<table>\n");
+    // Header rows (screen readers' column headers) in <thead>.
+    const int headers = qBound(0, table->format().headerRowCount(), table->rows());
     for (int r = 0; r < table->rows(); ++r) {
+        if (r == 0 && headers > 0) out += QStringLiteral("<thead>\n");
+        if (r == headers && headers > 0) out += QStringLiteral("</thead>\n<tbody>\n");
         out += QStringLiteral("<tr>");
         for (int c = 0; c < table->columns(); ++c) {
             const QTextTableCell cell = table->cellAt(r, c);
@@ -2127,6 +2221,7 @@ void appendTable(QString& out, QTextTable* table)
         }
         out += QStringLiteral("</tr>\n");
     }
+    if (headers > 0) out += headers == table->rows() ? QStringLiteral("</thead>\n") : QStringLiteral("</tbody>\n");
     out += QStringLiteral("</table>\n");
 }
 

@@ -16,7 +16,10 @@ The patch is a superset of BookMaster's:
    `TextUnit_Format` movement, and `FindAttribute` semantics.
 3. Apply ScanMaster's additional patch (`patch_qt_scanmaster.py`)
    — adds `UIA_StyleNameAttributeId` (40033) and heading-level
-   handling per paragraph.
+   handling per paragraph, and tables as a real grid
+   (`scanmaster_table_p.h`: table/cell accessibles, a range's
+   enclosing cell from `GetEnclosingElement`, `RangeFromChild` for
+   cells, cell/frame markers read as line breaks).
 
 Build inputs (Qt source archive, SDK, Vulkan headers) are shared
 with BookMaster's cache under `d:/projects/bookmaster/build/`, so

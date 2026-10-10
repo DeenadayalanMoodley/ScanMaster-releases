@@ -139,6 +139,9 @@ public:
     QString markRanges(int offset) const;
     QString markAt(int offset, int position) const;
     QString formatAt(int position) const;
+    QString tableCellInfo(int position) const;
+    bool moveToCell(bool forward);
+    bool moveCellDirection(int direction);
     QString mathAt(int position) const;
     void insertMath(const QString& mathml, const QString& text);
     bool canUndo() const;

@@ -212,6 +212,33 @@ fn render_html_pages(doc: &Document, pages: &[Page]) -> String {
     out
 }
 
+/// A table's rows: its header rows in `<thead>` as `<th scope="col">` cells
+/// (the column headers screen readers say), the rest in `<tbody>`.
+pub(crate) fn append_table_rows(out: &mut String, b: &Block, append_block: fn(&mut String, &Block)) {
+    let Some(rows) = b.table_rows.as_ref() else { return };
+    let headers = (b.table_header_rows.max(0) as usize).min(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        if i == 0 && headers > 0 {
+            out.push_str("<thead>\n");
+        }
+        if i == headers {
+            if headers > 0 {
+                out.push_str("</thead>\n");
+            }
+            out.push_str("<tbody>\n");
+        }
+        let (open, close) = if i < headers { ("<th scope=\"col\">", "</th>") } else { ("<td>", "</td>") };
+        out.push_str("<tr>");
+        for cell in row {
+            out.push_str(open);
+            append_blocks(out, cell, append_block);
+            out.push_str(close);
+        }
+        out.push_str("</tr>\n");
+    }
+    out.push_str(if headers >= rows.len() && headers > 0 { "</thead>\n" } else { "</tbody>\n" });
+}
+
 /// Writes `blocks` with `append_block`, wrapping each run of consecutive list
 /// items in ONE `<ul>`/`<ol>`. One list per item (the old output) made every
 /// numbered item "1." and made screen readers announce a new list each time.
@@ -277,15 +304,7 @@ fn append_block(out: &mut String, b: &Block) {
         }
         BlockType::Table if b.table_rows.is_some() => {
             out.push_str("<table border=\"1\">\n");
-            for row in b.table_rows.as_ref().unwrap() {
-                out.push_str("<tr>");
-                for cell in row {
-                    out.push_str("<td>");
-                    append_blocks(out, cell, append_block);
-                    out.push_str("</td>");
-                }
-                out.push_str("</tr>\n");
-            }
+            append_table_rows(out, b, append_block);
             out.push_str("</table>\n");
         }
         _ => {
@@ -979,7 +998,8 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
         "table" => {
             let rows = table_rows(el);
             if !rows.is_empty() {
-                blocks.push(Block { block_kind: BlockType::Table, table_rows: Some(rows), ..Default::default() });
+                let table_header_rows = table_header_rows(el).min(rows.len() as i32);
+                blocks.push(Block { block_kind: BlockType::Table, table_rows: Some(rows), table_header_rows, ..Default::default() });
             }
         }
         "br" => {}
@@ -993,6 +1013,27 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
 /// Tables used to fall through to `parse_children`, and since cell text is
 /// usually not wrapped in `<p>`, whole tables silently vanished from HTML,
 /// Markdown and EPUB imports.
+/// How many of a `<table>`'s first rows are header rows: those in its
+/// `<thead>`, else a first row made only of `<th>` cells.
+fn table_header_rows(table: &HtmlNode) -> i32 {
+    let in_head: usize = direct_children_named(table, "thead").into_iter().map(|h| direct_children_named(h, "tr").len()).sum();
+    if in_head > 0 {
+        return in_head as i32;
+    }
+    let mut trs = direct_children_named(table, "tr");
+    for section in ["tbody"] {
+        for part in direct_children_named(table, section) {
+            trs.extend(direct_children_named(part, "tr"));
+        }
+    }
+    let first_is_header = trs.first().is_some_and(|tr| {
+        let HtmlNode::Element { children, .. } = tr else { return false };
+        let cells: Vec<&HtmlNode> = children.iter().filter(|c| matches!(c, HtmlNode::Element { name, .. } if name.eq_ignore_ascii_case("td") || name.eq_ignore_ascii_case("th"))).collect();
+        !cells.is_empty() && cells.iter().all(|c| matches!(c, HtmlNode::Element { name, .. } if name.eq_ignore_ascii_case("th")))
+    });
+    i32::from(first_is_header)
+}
+
 fn table_rows(table: &HtmlNode) -> Vec<Vec<Vec<Block>>> {
     let mut trs = direct_children_named(table, "tr");
     for section in ["thead", "tbody", "tfoot"] {

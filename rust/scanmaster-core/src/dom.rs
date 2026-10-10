@@ -182,6 +182,11 @@ pub struct Block {
     /// that table nesting, unlike multi-level *list* nesting, already works).
     pub table_rows: Option<Vec<Vec<Vec<Block>>>>,
 
+    /// How many of the table's first rows are header rows (repeated on
+    /// each page, and the column headers screen readers say).
+    #[serde(default)]
+    pub table_header_rows: i32,
+
     /// `"page" | "section" | "column"` (block_kind == Break).
     pub break_type: String,
 
@@ -211,6 +216,7 @@ impl Default for Block {
             image_width: None,
             image_height: None,
             table_rows: None,
+            table_header_rows: 0,
             break_type: "page".to_string(),
             runs: Vec::new(),
         }
