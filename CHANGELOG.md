@@ -100,6 +100,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.33] - 2026-10-11
+
+### Added
+
+- **Real hyperlinks.** Insert > Hyperlink (Ctrl+K) used to paste plain
+  "text (address)". A link is now an address carried by the text: drawn
+  blue and underlined, announced as "link" when the cursor moves onto it,
+  and kept in .smdx, Word (as a real hyperlink), web pages and EPUB; links
+  in Word documents and web pages are read as links.
+- **Link commands.** With the cursor on a link, Ctrl+K edits it, and the
+  context menu starts with Open Hyperlink (default browser), Edit
+  Hyperlink (text and/or address), Select Hyperlink, Copy Hyperlink
+  Address, Cut / Copy / Delete Hyperlink and Remove Hyperlink (keep the
+  text).
+- **Hyperlinks list** (Insert > Hyperlinks List, Ctrl+Shift+F7): every
+  link with its address; go to, open, edit or remove. NVDA add-on 1.1.0
+  maps NVDA+F7 to it, since the editor is not a browse-mode document and
+  NVDA's own Elements List cannot list its links.
+
+### Fixed
+
+- **Crash on exit after a PDF had been opened** (0xC000000D) on machines
+  without a GPU driver: Windows' PDF library tore down its software
+  renderer after Windows had shut down the thread pool it needs. The
+  process now ends just before that teardown (the test runner too).
+
 ## [2.22.0-beta.32] - 2026-10-10
 
 ### Added
