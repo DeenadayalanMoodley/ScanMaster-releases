@@ -134,11 +134,49 @@ fn has_models(key: &str) -> bool {
     key == "service:mistral_ocr" || (!key.starts_with("service:") && key != LANGUAGETOOL && !key.is_empty())
 }
 
+/// Well-known models, offered until the provider's own list has been
+/// fetched (that needs an API key and a network request, so the lists used
+/// to be empty - nothing to pick - until Refresh had worked).
+fn suggested_models(key: &str) -> &'static [&'static str] {
+    match key {
+        "openai" => &["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini"],
+        "anthropic" => &["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-1"],
+        "gemini" => &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+        "mistral" => &["mistral-large-latest", "mistral-small-latest", "pixtral-large-latest"],
+        "openrouter" => &["openai/gpt-4o-mini", "openai/gpt-4o", "anthropic/claude-sonnet-5-5", "google/gemini-2.5-flash"],
+        "ollama" => &["llama3.1:8b", "llama3.2-vision", "qwen2.5vl"],
+        "ollama_cloud" => &["gpt-oss:120b", "qwen3-coder:480b"],
+        "huggingface" => &["meta-llama/Llama-3.3-70B-Instruct", "Qwen/Qwen2.5-VL-7B-Instruct"],
+        "service:mistral_ocr" => &["mistral-ocr-latest"],
+        _ => &[],
+    }
+}
+
+/// The fetched list if there is one, else the well-known models; the model
+/// chosen for the provider on the AI page is always in it.
 fn cached_models(key: &str) -> Vec<String> {
-    crate::preferences_db_for_dialogs()
+    let db = crate::preferences_db_for_dialogs();
+    let mut models: Vec<String> = db
+        .as_ref()
         .and_then(|db| db.get_setting(&format!("prefs.ai_upload_models.{key}")))
         .map(|s| s.lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if models.is_empty() {
+        models = suggested_models(key).iter().map(|m| m.to_string()).collect();
+    }
+    if let Some(own) = db.as_ref().and_then(|db| db.get_setting(&format!("prefs.ai_model_{key}"))).map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
+        if !models.contains(&own) {
+            models.insert(0, own);
+        }
+    }
+    models
+}
+
+/// Whether the provider's own model list has been fetched before.
+fn has_fetched(key: &str) -> bool {
+    crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting(&format!("prefs.ai_upload_models.{key}")))
+        .is_some_and(|s| !s.trim().is_empty())
 }
 
 /// Fills a task's model list for its provider, keeping the text typed.
@@ -195,6 +233,29 @@ pub(crate) fn load(hwnd: HWND) {
         framework::set_enabled(hwnd, row_id(i, 3), has_models(&effective));
     }
     update_status(hwnd);
+    // Providers whose lists were never fetched are fetched now, in the
+    // background, for those that already have what they need (a key).
+    let mut missing: Vec<String> = (0..AiTask::ALL.len())
+        .map(|i| effective_provider(hwnd, i))
+        .filter(|p| has_models(p) && !has_fetched(p) && can_list(p))
+        .collect();
+    missing.sort();
+    missing.dedup();
+    if !missing.is_empty() {
+        fetch(hwnd, missing);
+    }
+}
+
+/// Whether listing a provider's models can work: it has its key (or needs none).
+fn can_list(key: &str) -> bool {
+    let db = crate::preferences_db_for_dialogs();
+    if key == "service:mistral_ocr" {
+        return !crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_mistral_key").is_empty();
+    }
+    match crate::ai_providers::get(key) {
+        Some(p) => !p.requires_api_key() || db.is_some_and(|db| db.get_setting(&format!("prefs.ai_api_key_{key}")).is_some_and(|k| !k.trim().is_empty())),
+        None => false,
+    }
 }
 
 pub(crate) fn save(hwnd: HWND) {
@@ -222,6 +283,10 @@ fn refresh(hwnd: HWND) {
         framework::set_control_text(item(hwnd, ID_STATUS), "None of the tasks uses a provider with models to list.");
         return;
     }
+    fetch(hwnd, providers);
+}
+
+fn fetch(hwnd: HWND, providers: Vec<String>) {
     framework::set_enabled(hwnd, ID_REFRESH, false);
     framework::set_control_text(item(hwnd, ID_STATUS), &format!("Fetching model lists from {} provider(s)...", providers.len()));
     let hwnd_raw = hwnd.0 as usize;
