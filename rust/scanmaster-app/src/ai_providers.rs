@@ -395,6 +395,52 @@ fn resolve_ollama_base(cfg: &AiProviderConfig, default: &str) -> String {
     }
 }
 
+/// Whether an Ollama model can read pictures, from `/api/show` (its
+/// `capabilities` list); `None` if the server does not say.
+fn ollama_model_sees(base: &str, key: &str, model: &str) -> Option<bool> {
+    let body = serde_json::json!({ "model": model }).to_string();
+    let mut request = agent().post(format!("{base}/api/show")).header("Content-Type", "application/json").header("User-Agent", USER_AGENT);
+    if !key.is_empty() {
+        request = request.header("Authorization", format!("Bearer {key}"));
+    }
+    let mut response = request.send(body).ok()?;
+    if !(200..300).contains(&response.status().as_u16()) {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(&read_body(&mut response)).ok()?;
+    let caps = value.get("capabilities")?.as_array()?;
+    Some(caps.iter().any(|c| c.as_str() == Some("vision")))
+}
+
+/// The error for a picture sent to a model that cannot read pictures: says
+/// so, and names the installed models that can, so the choice is clear.
+fn ollama_not_vision_error(display_name: &str, base: &str, key: &str, model: &str) -> String {
+    let mut request = agent().get(format!("{base}/api/tags")).header("User-Agent", USER_AGENT);
+    if !key.is_empty() {
+        request = request.header("Authorization", format!("Bearer {key}"));
+    }
+    let installed: Vec<String> = request
+        .call()
+        .ok()
+        .and_then(|mut r| (200..300).contains(&r.status().as_u16()).then(|| read_body(&mut r)))
+        .map(|b| ai::parse_ollama_models_response(&b))
+        .unwrap_or_default();
+    let seeing: Vec<String> = installed.into_iter().take(40).filter(|m| ollama_model_sees(base, key, m) == Some(true)).collect();
+    let advice = if seeing.is_empty() {
+        format!("Pick a model that can read images (for example llama3.2-vision, qwen2.5vl, gemma3 or llava; with {display_name}, install one first)")
+    } else {
+        format!("Models you have that can read images: {}", seeing.join(", "))
+    };
+    format!(
+        "{display_name} model \"{model}\" can't read images, so it can't describe them. {advice}. Choose it for Image descriptions in Tools > Preferences > AI Tasks."
+    )
+}
+
+/// True if an Ollama chat failure says the model has no vision.
+fn ollama_says_not_multimodal(status: u16, body: &str) -> bool {
+    status == 400 && body.to_ascii_lowercase().contains("multimodal")
+}
+
 impl AiProvider for OllamaProvider {
     fn key(&self) -> &'static str {
         provider_keys::OLLAMA
@@ -441,6 +487,9 @@ impl AiProvider for OllamaProvider {
         let mut response = local_agent().post(url).header("Content-Type", "application/json").header("User-Agent", USER_AGENT).send(json).map_err(|e| format!("Ollama chat request failed: {e}"))?;
         let status = response.status().as_u16();
         let body = read_body(&mut response);
+        if ollama_says_not_multimodal(status, &body) {
+            return Err(ollama_not_vision_error("Ollama", &resolve_ollama_base(cfg, OLLAMA_LOCAL_DEFAULT), "", &cfg.model));
+        }
         if !(200..300).contains(&status) {
             return Err(http_error("Ollama", "chat", status, &body));
         }
@@ -486,7 +535,13 @@ impl AiProvider for OllamaCloudProvider {
     }
 
     fn complete_with_images(&self, req: &AiCompletionRequest, images: &[Vec<u8>], cfg: &AiProviderConfig) -> Result<String, String> {
-        self.post_chat(ai::build_ollama_chat_body(req, &cfg.model, Some(images)), cfg)
+        match self.post_chat(ai::build_ollama_chat_body(req, &cfg.model, Some(images)), cfg) {
+            Err(e) if ollama_says_not_multimodal(400, &e) => {
+                let key = cfg.api_key.as_deref().unwrap_or("").trim();
+                Err(ollama_not_vision_error("Ollama Cloud", &resolve_ollama_base(cfg, OLLAMA_CLOUD_DEFAULT), key, &cfg.model))
+            }
+            other => other,
+        }
     }
 }
 
@@ -527,6 +582,16 @@ pub fn vision_capable() -> Vec<Box<dyn AiProvider>> {
 
 #[cfg(test)]
 mod tests {
+    use super::ollama_says_not_multimodal;
+
+    #[test]
+    fn a_400_about_multimodal_is_a_model_without_vision() {
+        let body = r#"{"error":"{\"error\":{\"code\":400,\"message\":\"Multimodal data provided, but model does not support multimodal requests.\"}}"}"#;
+        assert!(ollama_says_not_multimodal(400, body));
+        assert!(!ollama_says_not_multimodal(500, body));
+        assert!(!ollama_says_not_multimodal(400, "bad request"));
+    }
+
     use super::*;
 
     #[test]
