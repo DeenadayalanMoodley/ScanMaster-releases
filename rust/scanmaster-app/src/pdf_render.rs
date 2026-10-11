@@ -90,7 +90,56 @@ fn load_graphics_driver_first() {
     });
 }
 
+/// Set once a PDF has been opened, i.e. Windows.Data.Pdf is initialised.
+static PDF_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ends the process at once, skipping the DLL detach phase, if a PDF was ever
+/// rendered. With no GPU driver (a virtual machine, a remote session) the
+/// Direct2D device inside Windows.Data.Pdf's static is a software (WARP) one,
+/// and releasing it at DLL detach schedules work on the system thread pool,
+/// which Windows has already shut down: STATUS_INVALID_PARAMETER (0xC000000D)
+/// on every exit after a PDF render. Nothing is left to flush by then, so
+/// terminating directly is safe. Returns normally if no PDF was opened.
+pub(crate) fn exit_without_dll_teardown(code: u32) {
+    if PDF_USED.load(std::sync::atomic::Ordering::SeqCst) {
+        unsafe {
+            use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            let _ = TerminateProcess(GetCurrentProcess(), code);
+        }
+    }
+}
+
+/// The same for the test runner, which exits through the C runtime after the
+/// last test: an exit handler terminates the process directly, keeping the
+/// failure exit code if any test panicked (the hook is installed before main).
+#[cfg(test)]
+mod test_exit {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static FAILED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn at_exit() {
+        super::exit_without_dll_teardown(if FAILED.load(Ordering::SeqCst) { 101 } else { 0 });
+    }
+
+    extern "C" fn before_main() {
+        extern "C" {
+            fn atexit(callback: extern "C" fn()) -> i32;
+        }
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            FAILED.store(true, Ordering::SeqCst);
+            previous(info);
+        }));
+        unsafe { atexit(at_exit) };
+    }
+
+    #[used]
+    #[link_section = ".CRT$XCU"]
+    static INIT: extern "C" fn() = before_main;
+}
+
 async fn open_pdf(bytes: &[u8]) -> Result<PdfDocument, String> {
+    PDF_USED.store(true, std::sync::atomic::Ordering::SeqCst);
     load_graphics_driver_first();
     let wrap = |e: windows::core::Error| e.message();
 

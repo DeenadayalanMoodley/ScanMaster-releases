@@ -281,6 +281,7 @@ const ID_LINK_REMOVE: usize = 1334;
 const ID_LINK_CUT: usize = 1335;
 const ID_LINK_COPY: usize = 1336;
 const ID_LINK_DELETE: usize = 1337;
+const ID_INSERT_HYPERLINKS_LIST: usize = 1338;
 
 // Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
 // REAL toggles (read current formatting via `get_selection_formatting`/
@@ -2185,6 +2186,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(insert_menu, ID_INSERT_FILE, "Fi&le…");
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_HYPERLINK, "&Hyperlink…\tCtrl+K");
+        append_str(insert_menu, ID_INSERT_HYPERLINKS_LIST, "Hyperlinks &List…\tCtrl+Shift+F7");
         append_str(insert_menu, ID_INSERT_SYMBOL, "&Symbol…");
         append_str(insert_menu, ID_INSERT_EQUATION, "&Equation…");
         append_str(insert_menu, ID_INSERT_EXPLORE_EQUATION, "E&xplore Equation");
@@ -2504,7 +2506,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("insert.next_bookmark", ID_INSERT_BOOKMARK_NEXT),
     ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
     ("insert.manage_bookmarks", ID_INSERT_BOOKMARK_MANAGE),
-    ("insert.hyperlink", ID_INSERT_HYPERLINK), ("insert.symbol", ID_INSERT_SYMBOL),
+    ("insert.hyperlink", ID_INSERT_HYPERLINK), ("insert.hyperlinks_list", ID_INSERT_HYPERLINKS_LIST), ("insert.symbol", ID_INSERT_SYMBOL),
     ("insert.equation", ID_INSERT_EQUATION), ("insert.explore_equation", ID_INSERT_EXPLORE_EQUATION), ("insert.object", ID_INSERT_OBJECT),
     ("insert.footnote", ID_INSERT_FOOTNOTE), ("insert.endnote", ID_INSERT_ENDNOTE),
     ("insert.header_footer", ID_INSERT_HEADER_FOOTER), ("insert.toc", ID_INSERT_TOC),
@@ -3114,6 +3116,7 @@ fn run_app(
                 || dialogs::batch_audio::route_batch_audio_is_dialog_message(&msg)
                 || dialogs::pdf_import::route_pdf_import_is_dialog_message(&msg)
                 || dialogs::manage_bookmarks::route_manage_bookmarks_is_dialog_message(&msg)
+                || dialogs::hyperlinks_list::route_hyperlinks_list_is_dialog_message(&msg)
                 || dialogs::comments::route_comments_is_dialog_message(&msg)
                 || dialogs::ocr_language_manager::route_ocr_language_manager_is_dialog_message(&msg)
                 || dialogs::camera_capture::route_camera_capture_is_dialog_message(&msg)
@@ -8641,6 +8644,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             }
         }
         ID_LINK_EDIT => dialogs::hyperlink::show_edit_hyperlink_dialog(hwnd),
+        ID_INSERT_HYPERLINKS_LIST => dialogs::hyperlinks_list::show_hyperlinks_list_dialog(hwnd),
         ID_LINK_SELECT => {
             with_active_editor(|e| {
                 if let Some(link) = hyperlinks::at_caret(e) {
@@ -11063,6 +11067,9 @@ fn main() -> windows::core::Result<()> {
         host.shutdown();
     }
     scanmaster_core::logging::shutdown();
+    // After a PDF render, Windows.Data.Pdf's DLL teardown crashes the exit
+    // when there is no GPU driver; end the process before it runs.
+    pdf_render::exit_without_dll_teardown(if result.is_ok() { 0 } else { 1 });
     result.map(|_| ())
 }
 

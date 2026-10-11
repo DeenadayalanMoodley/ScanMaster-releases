@@ -48,13 +48,36 @@ move.
 """
 
 import appModuleHandler
+import ui
 import winUser
+from keyboardHandler import KeyboardInputGesture
 from NVDAObjects.window import Window
 from NVDAObjects.window.edit import RichEdit50
 from NVDAObjects.UIA import UIA
+from scriptHandler import script
+
+# ScanMaster's own shortcut for Insert > Hyperlinks List.
+_HYPERLINKS_LIST_KEY = "control+shift+f7"
 
 
 class AppModule(appModuleHandler.AppModule):
+	@script(
+		# Translators: Describes the command that lists the document's hyperlinks.
+		description="Shows the list of hyperlinks in the ScanMaster document",
+		category="ScanMaster",
+		gesture="kb:NVDA+f7",
+	)
+	def script_hyperlinksList(self, gesture):
+		# ScanMaster's editor is not a browse-mode document, so NVDA's own
+		# Elements List cannot list its links. ScanMaster has its own
+		# Hyperlinks List dialog; NVDA+F7 simply opens it.
+		try:
+			KeyboardInputGesture.fromName(_HYPERLINKS_LIST_KEY).send()
+		except Exception:
+			# Translators: Spoken when the hyperlinks list could not be opened.
+			ui.message("Could not open the hyperlinks list")
+
+
 	def isGoodUIAWindow(self, hwnd):
 		# Called by UIAHandler._isUIAWindowHelper, which may run outside
 		# NVDA's main thread (documented on the base AppModule method) - only

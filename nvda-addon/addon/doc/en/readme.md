@@ -16,6 +16,14 @@ via the `isGoodUIAWindow` mechanism NVDA documents for exactly this
 purpose, so NVDA uses ScanMaster's own provider - the same one JAWS and
 Windows Narrator already read through.
 
+## NVDA+F7: list of hyperlinks
+
+ScanMaster's editor is not a browse-mode document, so NVDA's own Elements
+List cannot show its links. With this add-on, NVDA+F7 in ScanMaster opens
+ScanMaster's Hyperlinks List (Insert > Hyperlinks List, Ctrl+Shift+F7)
+instead. The list shows every link with its address; Enter goes to it, and
+there are buttons to open, edit or remove it.
+
 ## Requirements
 
 NVDA 2023.1 or later. No configuration needed - it activates automatically

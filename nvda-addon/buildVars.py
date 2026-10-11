@@ -16,7 +16,7 @@ addon_info = {
 		"NVDA's built-in RICHEDIT50W handling, which has no concept of "
 		"either and causes duplicate speech."
 	),
-	"addon_version": "1.0.0",
+	"addon_version": "1.1.0",
 	"addon_author": "Deenadayalan Moodley <264585864+DeenadayalanMoodley@users.noreply.github.com>",
 	"addon_url": None,
 	"addon_sourceURL": None,

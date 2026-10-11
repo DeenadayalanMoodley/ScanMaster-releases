@@ -230,6 +230,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("insert.header_footer", "", "Header and footer", "Insert"),
     ("insert.toc", "", "Table of contents", "Insert"),
     ("insert.manage_bookmarks", "", "Manage bookmarks", "Insert"),
+    ("insert.hyperlinks_list", "Ctrl+Shift+F7", "Hyperlinks list", "Insert"),
     ("format.text_color", "", "Text colour", "Format"),
     ("format.highlight", "", "Highlight", "Format"),
     ("format.borders", "", "Borders and shading", "Format"),
