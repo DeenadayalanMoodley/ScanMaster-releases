@@ -37,6 +37,7 @@
 <li><a href="#open-create-and-switch-documents">Open, create, and switch documents</a></li>
 <li><a href="#print-a-document">Print a document</a></li>
 <li><a href="#get-help-any-time">Get help any time</a></li>
+<li><a href="#about-license-credits-and-disclaimer">About, license, credits and disclaimer</a></li>
 <li><a href="#updating-scan-master">Updating Scan Master</a></li>
 <li><a href="#accessible-tagged-pdf">Accessible (tagged) PDF</a></li>
 </ul>
@@ -132,6 +133,11 @@ inside the file itself.</p>
       <strong>Print</strong> prints.</li>
   <li><strong>File &rsaquo; Print…</strong> (<kbd>Ctrl+P</kbd>) chooses the printer and prints. Pages use
       the paper size and margins from <strong>File &rsaquo; Page Setup</strong>.</li>
+  <li>Printing and Print Preview draw the document exactly as the editor shows it: the same fonts, styles,
+      colours, highlighting, tables and pictures. A picture too big for the page is scaled down to fit it, a
+      page break starts a new printed page, and text with no colour of its own prints black on white even if
+      you work in a dark colour scheme. Colour is printed in colour; to print in black and white, choose that
+      in the Print dialog.</li>
   <li>Some printers, particularly network printers, take up to a minute to answer the first time.
       Scan Master contacts the default printer in the background when it starts, so Print Preview is
       usually ready at once; if it isn't yet, Print Preview opens saying &ldquo;Contacting the
@@ -143,7 +149,32 @@ inside the file itself.</p>
   <li><kbd>F1</kbd> — open this help, in your web browser.</li>
   <li><strong>Help &rsaquo; Quick Start Guide</strong> — return to this page.</li>
   <li><strong>Help &rsaquo; Keyboard Shortcuts</strong> — see every shortcut.</li>
+  <li><strong>Help &rsaquo; About ScanMaster</strong> — the version, the license, the credits and the
+      disclaimer (see below).</li>
 </ul>
+
+<h2 id="about-license-credits-and-disclaimer">About, license, credits and disclaimer</h2>
+<p><strong>Help &rsaquo; About ScanMaster</strong> opens a window with a <strong>Show</strong> list. Choose
+what to read, then move into the text box to read it; <strong>Copy version</strong> puts the version number on
+the clipboard.</p>
+<dl>
+  <dt>About</dt>
+  <dd>The version, the copyright and where to find updates.</dd>
+  <dt>License</dt>
+  <dd>The MIT License that Scan Master is released under.</dd>
+  <dt>Credits and third-party licenses</dt>
+  <dd>Every library, tool, dictionary, model and service Scan Master uses, with who made it and the license
+  it is under: Qt (including the notice about Scan Master&rsquo;s modified screen reader support), the
+  OCR engines, LanguageTool, the spelling dictionaries, WordNet, FFmpeg, Pandoc, EPUBCheck, the optional
+  voices, and the online services you can choose.</dd>
+  <dt>Disclaimer</dt>
+  <dd>That Scan Master has no warranty; that OCR, proofreading, speech and AI results must be checked
+  against the original; that a document is not guaranteed to meet an accessibility standard; what is sent
+  to online services, and only when you choose to use them; and your responsibility for copyright and
+  backups.</dd>
+</dl>
+<p>The license, credits and disclaimer are also installed as <code>LICENSE.txt</code> and
+<code>THIRD-PARTY-NOTICES.txt</code> next to <code>ScanMaster.exe</code>.</p>
 <h2 id="updating-scan-master">Updating Scan Master</h2>
 <p><strong>Help &rsaquo; Check for updates…</strong> shows the new version and what changed. Choose
 <strong>Update now</strong>: Scan Master downloads the update, then closes (asking you to save any

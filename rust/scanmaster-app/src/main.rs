@@ -8386,7 +8386,7 @@ fn do_batch_audio(hwnd: HWND) {
 /// equal footing.
 fn current_app_version() -> update_checker::SimpleVersion {
     update_checker::SimpleVersion::parse(env!("CARGO_PKG_VERSION"))
-        .unwrap_or(update_checker::SimpleVersion { major: 0, minor: 0, build: 0, revision: 0 })
+        .unwrap_or(update_checker::SimpleVersion { major: 0, minor: 0, build: 0, final_release: true, revision: 0 })
 }
 
 fn do_check_updates(hwnd: HWND) {

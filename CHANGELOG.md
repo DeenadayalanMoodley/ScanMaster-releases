@@ -5,9 +5,30 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [Unreleased]
+## [2.22.0] - 2026-10-11
+
+First stable release of the 2.22 line (the Rust and Qt rewrite). It contains
+everything from the 2.22.0 betas; the changes since beta.32 are below.
+
+### Added
+
+- **Real hyperlinks**, link commands (open, edit, select, copy address, cut,
+  copy, delete, remove) and the Hyperlinks List with NVDA add-on 1.1.0 (see
+  beta.33).
+- **Print and Print Preview draw the editor's own document**, so a printout
+  is what the editor shows: fonts, styles, colours, tables and pictures
+  (scaled to fit the page), page breaks, headers and footers, in colour. They
+  used to be rebuilt in a hidden control from a simplified copy of the text.
 
 ### Changed
+
+- **Credits checked against the originals.** The credits list was compared
+  with each project's own license and README. Corrections: DTWAIN is
+  Apache-2.0 (not LGPL); the Hunspell dictionaries now list each language's
+  license and authors; the WordNet license is reproduced in full; FFmpeg's
+  build source (BtbN) and GPL-3.0+ license, EPUBCheck's copyright holders
+  (W3C, IDPF, Adobe), the Qt third-party notice and the Piper/Supertonic
+  voice terms were added or corrected; DirectML was removed (not shipped).
 
 - **About dialog: license, credits and disclaimer.** A "Show" list switches
   between About, License (built in, no longer read from a file that might
@@ -17,6 +38,10 @@ Dates use ISO 8601 (YYYY-MM-DD).
   accessibility is not guaranteed, online services and your data,
   copyright, trademarks). LICENSE.txt and THIRD-PARTY-NOTICES.txt are also
   installed next to ScanMaster.exe.
+
+## [Unreleased]
+
+### Changed
 
 - **Phase 1 dialog framework landed: F/R dialog migrated out of
   `main.rs` into a new `rust/scanmaster-app/src/dialogs/` module.**

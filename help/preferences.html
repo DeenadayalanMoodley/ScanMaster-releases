@@ -439,7 +439,10 @@ there is a <strong>provider</strong> list and a <strong>model</strong> box:</p>
   <dd><em>Default</em> uses the provider on the AI page; an empty model uses the model chosen on the AI page
   for that provider. API keys and the Ollama host always come from the AI page.</dd>
   <dt>Refresh model lists</dt>
-  <dd>Fetches the models of every provider the jobs use (the lists are kept for next time).</dd>
+  <dd>Fetches the models of every provider the jobs use (the lists are kept for next time). Until a
+  provider&rsquo;s own list has been fetched, its model box offers well-known models and the model chosen
+  for that provider on the AI page, and the page fetches the lists in the background when it opens, for
+  providers that have an API key. You can always type a model name.</dd>
 </dl>
 
 <h2 id="advanced">Advanced</h2>

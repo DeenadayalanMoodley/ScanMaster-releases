@@ -37,6 +37,9 @@ pub struct SimpleVersion {
     pub major: i64,
     pub minor: i64,
     pub build: i64,
+    /// False for a pre-release (`-beta.N`): it ranks below the final release
+    /// of the same x.y.z, whatever N is (field order is the comparison order).
+    pub final_release: bool,
     pub revision: i64,
 }
 
@@ -64,6 +67,7 @@ impl SimpleVersion {
             Some((base, suffix)) => (base, suffix.rsplit('.').next()?.parse::<i64>().ok()),
             None => (s, None),
         };
+        let final_release = !s.contains('-');
         let parts: Vec<&str> = base.split('.').collect();
         if parts.is_empty() || parts.len() > 4 {
             return None;
@@ -75,7 +79,7 @@ impl SimpleVersion {
         if let Some(rev) = suffix_revision {
             nums[3] = rev;
         }
-        Some(Self { major: nums[0], minor: nums[1], build: nums[2], revision: nums[3] })
+        Some(Self { major: nums[0], minor: nums[1], build: nums[2], final_release, revision: nums[3] })
     }
 
     pub fn to_string_full(&self) -> String {
@@ -244,9 +248,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_final_release_ranks_above_its_own_betas() {
+        let beta = SimpleVersion::parse("2.22.0-beta.34").unwrap();
+        let stable = SimpleVersion::parse("2.22.0").unwrap();
+        assert!(stable > beta, "{stable:?} vs {beta:?}");
+        assert!(SimpleVersion::parse("2.22.1-beta.1").unwrap() > stable);
+        assert!(SimpleVersion::parse("2.22.0-beta.35").unwrap() > beta);
+    }
+
+    #[test]
     fn simple_version_parses_and_pads_missing_components() {
         let v = SimpleVersion::parse("2.15.10").unwrap();
-        assert_eq!(v, SimpleVersion { major: 2, minor: 15, build: 10, revision: 0 });
+        assert_eq!(v, SimpleVersion { major: 2, minor: 15, build: 10, final_release: true, revision: 0 });
     }
 
     #[test]
@@ -268,7 +281,7 @@ mod tests {
         // dotted segment of "1.0.0-beta.10") doesn't parse as a plain
         // integer.
         let v = SimpleVersion::parse("1.0.0-beta.10").unwrap();
-        assert_eq!(v, SimpleVersion { major: 1, minor: 0, build: 0, revision: 10 });
+        assert_eq!(v, SimpleVersion { major: 1, minor: 0, build: 0, final_release: false, revision: 10 });
         // A later beta must compare strictly greater, or the update
         // checker would never offer beta.10 as an update over beta.9.
         let earlier = SimpleVersion::parse("1.0.0-beta.9").unwrap();
@@ -350,7 +363,7 @@ mod tests {
         .unwrap();
         let (picked, ver) = pick_release_record(releases.as_array().unwrap(), false).unwrap();
         assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.15.11");
-        assert_eq!(ver, SimpleVersion { major: 2, minor: 15, build: 11, revision: 0 });
+        assert_eq!(ver, SimpleVersion { major: 2, minor: 15, build: 11, final_release: true, revision: 0 });
     }
 
     #[test]
