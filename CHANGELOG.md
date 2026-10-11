@@ -100,6 +100,18 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.34] - 2026-10-11
+
+### Fixed
+
+- **Preferences > AI Tasks: the model lists were empty for most
+  providers.** They were only filled by "Refresh model lists", which
+  needs the provider's API key and a network request and never ran on
+  its own. Each list now starts with well-known models (and the model
+  chosen for that provider on the AI page), and the page fetches the
+  real list in the background for providers that have a key but no
+  saved list.
+
 ## [2.22.0-beta.33] - 2026-10-11
 
 ### Added
