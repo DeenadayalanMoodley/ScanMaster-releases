@@ -487,8 +487,30 @@ fn main() -> ExitCode {
             || format!("expected 0x000080, got 0x{fg:06X}"));
 
         // --- cleanup ---
+        // --- printing from the document ---
+        {
+            let mut text = String::new();
+            for i in 0..60 { text.push_str(&format!("Line number {i} of the first document page with some words to fill it up.\n")); }
+            text.push_str("\u{c}\nSecond document page starts here.\n");
+            editor.set_plain_text(&text).ok();
+            pump(&host, 2);
+            let pages = editor.print_begin(100, 100, 600, 800);
+            report.check("print_begin gives several pages", pages >= 3, || format!("pages={pages}"));
+            let first_dom = editor.print_page_dom(0);
+            let last_dom = editor.print_page_dom(pages - 1);
+            report.check("print_page_dom: first page 0, last page 1", first_dom == 0 && last_dom == 1, || format!("first={first_dom} last={last_dom}"));
+            let mut buf = vec![0u8; 600 * 800 * 4];
+            let ok = editor.print_render(0, 0, 800, 600, 800, &mut buf);
+            let dark = buf.chunks(4).filter(|p| p[0] < 160 && p[1] < 160 && p[2] < 160).count();
+            let white = buf.chunks(4).filter(|p| p[0] == 255 && p[1] == 255 && p[2] == 255).count();
+            report.check("print_render draws black text on white", ok && dark > 500 && white > 600 * 800 / 2, || format!("ok={ok} dark={dark} white={white}"));
+            let pages_after = editor.print_begin(300, 300, 1800, 2400);
+            report.check("more pixels per page = same pages (layout scales with dpi)", (pages_after - pages).abs() <= 1, || format!("{pages} vs {pages_after}"));
+            editor.print_end();
+        }
         // --- hyperlinks ---
-        editor.set_plain_text("See ").ok();
+        let r = editor.set_plain_text("See ");
+        pump(&host, 2);
         editor.set_selection(4, 4);
         editor.insert_link("https://example.com/x?a=1&b=2", "the site");
         pump(&host, 1);
@@ -517,6 +539,56 @@ fn main() -> ExitCode {
         let lr = editor.link_ranges();
         report.check("host html link anchor loads as a link", lr.len() == 1 && lr[0].2 == "mailto:a@b.c" && lr[0].1 - lr[0].0 == 3, || format!("{lr:?} html={reload}"));
 
+        {
+            editor.set_plain_text("Image: ").ok();
+            editor.set_selection(7, 7);
+            let bmp: &[u8] = &[
+                0x42, 0x4D, 0x3A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x28, 0x00,
+                0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x18, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00,
+            ];
+            editor.insert_image_at_caret(bmp, Some("red"), Some(96), Some(96));
+            pump(&host, 2);
+            editor.print_begin(300, 300, 1800, 2400);
+            let mut buf = vec![0u8; 1800 * 400 * 4];
+            editor.print_render(0, 0, 400, 1800, 400, &mut buf);
+            let red = buf.chunks(4).filter(|p| p[2] > 200 && p[1] < 60 && p[0] < 60).count();
+            // 96 px at 96 dpi is one inch: about 300 x 300 at 300 dpi.
+            report.check("a 96 px image is one inch on paper", red > 250 * 250 && red < 350 * 350, || format!("red pixels={red}"));
+            editor.print_end();
+            // A picture bigger than the page is scaled down to fit it.
+            editor.set_plain_text("").ok();
+            editor.set_selection(0, 0);
+            let bmp2: &[u8] = &[
+                0x42, 0x4D, 0x3A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x28, 0x00,
+                0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x18, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00,
+            ];
+            editor.insert_image_at_caret(bmp2, Some("big"), Some(2000), Some(1000));
+            pump(&host, 2);
+            editor.print_begin(100, 100, 600, 800);
+            let mut buf = vec![0u8; 600 * 800 * 4];
+            editor.print_render(0, 0, 800, 600, 800, &mut buf);
+            let mut max_x = 0usize;
+            let mut red = 0usize;
+            for (i, px) in buf.chunks(4).enumerate() {
+                if px[2] > 200 && px[1] < 60 && px[0] < 60 { red += 1; max_x = max_x.max(i % 600); }
+            }
+            report.check("an oversized picture is scaled to the page width", red > 600 * 250 && max_x >= 590, || format!("red={red} max_x={max_x}"));
+            editor.print_end();
+        }
+        {
+            editor.set_plain_text("Scaled text rendering should be grey, not coloured. Scaled text rendering should be grey.
+Second line of the sample.").ok();
+            editor.print_begin(600, 600, 3600, 4800);
+            let mut buf = vec![0u8; 450 * 600 * 4];
+            editor.print_render(0, 0, 4800, 450, 600, &mut buf);
+            let coloured = buf.chunks(4).filter(|p| (p[0].max(p[1]).max(p[2]) as i32 - p[0].min(p[1]).min(p[2]) as i32) > 40).count();
+            report.check("a shrunk (preview) page has grey, not coloured, text edges", coloured == 0, || format!("coloured pixels: {coloured}"));
+            editor.print_end();
+        }
         STATE.with(|st| { *st.borrow_mut() = None; });
         drop(editor);
         let _ = DestroyWindow(host_hwnd);

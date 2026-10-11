@@ -84,6 +84,10 @@ type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i
 type FnGetAtStr = unsafe extern "system" fn(*mut SmqhEditor, i32, *mut u16, i32) -> i32;
 type FnMoveToCell = unsafe extern "system" fn(*mut SmqhEditor, i32) -> i32;
 type FnSet2Str = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const u16) -> c_int;
+type FnPrintBegin = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32, i32) -> i32;
+type FnPrintPageDom = unsafe extern "system" fn(*mut SmqhEditor, i32) -> i32;
+type FnPrintRender = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32, i32, i32, *mut u8) -> i32;
+type FnPrintEnd = unsafe extern "system" fn(*mut SmqhEditor);
 type FnAnnounce = unsafe extern "system" fn(*mut SmqhEditor, *const u16, i32);
 type FnSetKeyFilter = unsafe extern "system" fn(*mut SmqhEditor, KeyFilter, *mut c_void);
 type FnSetMarks = unsafe extern "system" fn(*mut SmqhEditor, *const i32, *const i32, i32);
@@ -242,6 +246,10 @@ struct RawFns {
     get_math_at: FnGetAtStr,
     insert_math: FnSet2Str,
     set_link: FnSetStr,
+    print_begin: FnPrintBegin,
+    print_page_dom: FnPrintPageDom,
+    print_render: FnPrintRender,
+    print_end: FnPrintEnd,
     get_link_ranges: FnGetPlain,
     get_link_at: FnGetAtStr,
     insert_link: FnSet2Str,
@@ -403,6 +411,10 @@ impl QtHost {
         let get_math_at = sym!(FnGetAtStr, "smqh_editor_get_math_at");
         let insert_math = sym!(FnSet2Str, "smqh_editor_insert_math");
         let set_link = sym!(FnSetStr, "smqh_editor_set_link");
+        let print_begin = sym!(FnPrintBegin, "smqh_editor_print_begin");
+        let print_page_dom = sym!(FnPrintPageDom, "smqh_editor_print_page_dom");
+        let print_render = sym!(FnPrintRender, "smqh_editor_print_render");
+        let print_end = sym!(FnPrintEnd, "smqh_editor_print_end");
         let get_link_ranges = sym!(FnGetPlain, "smqh_editor_get_link_ranges");
         let get_link_at = sym!(FnGetAtStr, "smqh_editor_get_link_at");
         let insert_link = sym!(FnSet2Str, "smqh_editor_insert_link");
@@ -467,7 +479,7 @@ impl QtHost {
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
-                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_link, get_link_ranges, get_link_at, insert_link, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, copy, paste, select_all,
+                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_link, print_begin, print_page_dom, print_render, print_end, get_link_ranges, get_link_at, insert_link, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
             }),
@@ -1195,6 +1207,31 @@ impl Editor {
         let mut buf: Vec<u16> = vec![0; needed as usize + 1];
         let written = unsafe { f(self.raw, position, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
         String::from_utf16_lossy(&buf[..written.min(buf.len())])
+    }
+
+    /// Lays the document out for pages of `width_px` x `height_px` device
+    /// pixels at `dpi_x` x `dpi_y` and returns the page count (0 if it can't).
+    pub fn print_begin(&self, dpi_x: i32, dpi_y: i32, width_px: i32, height_px: i32) -> i32 {
+        unsafe { (self.host.fns.print_begin)(self.raw, dpi_x, dpi_y, width_px, height_px) }
+    }
+
+    /// The document page (between page breaks) printed page `page` is in.
+    pub fn print_page_dom(&self, page: i32) -> i32 {
+        unsafe { (self.host.fns.print_page_dom)(self.raw, page) }
+    }
+
+    /// Draws rows `[src_y, src_y + src_h)` of printed page `page`, scaled to
+    /// `out_w` x `out_h`, into `bgra` (`out_w * out_h * 4` bytes).
+    pub fn print_render(&self, page: i32, src_y: i32, src_h: i32, out_w: i32, out_h: i32, bgra: &mut [u8]) -> bool {
+        if out_w <= 0 || out_h <= 0 || bgra.len() < out_w as usize * out_h as usize * 4 {
+            return false;
+        }
+        unsafe { (self.host.fns.print_render)(self.raw, page, src_y, src_h, out_w, out_h, bgra.as_mut_ptr()) != 0 }
+    }
+
+    /// Releases the print layout.
+    pub fn print_end(&self) {
+        unsafe { (self.host.fns.print_end)(self.raw) }
     }
 
     /// Puts a hyperlink to `url` on the selection; `None` takes it off.

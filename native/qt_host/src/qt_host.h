@@ -4,6 +4,7 @@
 #include "scanmaster_qt_host.h"
 
 #include <atomic>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -138,6 +139,17 @@ public:
     // A hyperlink: its address is the mark (UserProperty + kLinkMark); the
     // text is also drawn blue and underlined.
     static constexpr int kLinkMark = 6;
+    // Printing: the document laid out for a page `wpx` x `hpx` device pixels
+    // (at `dpiX` x `dpiY`) and drawn a band at a time, exactly as the editor
+    // draws it. Returns the number of pages.
+    int printBegin(int dpiX, int dpiY, int wpx, int hpx);
+    // The document page (separated by page-break characters) printed page
+    // `page` falls in.
+    int printPageDomIndex(int page) const;
+    // Draws source rows [srcY, srcY + srcH) of printed page `page`, scaled
+    // to outW x outH, into `bgra` (outW * outH * 4 bytes, opaque).
+    bool printRender(int page, int srcY, int srcH, int outW, int outH, unsigned char* bgra);
+    void printEnd();
     void setLink(const QString& url);
     void insertLink(const QString& url, const QString& text);
     void setMark(int offset, const QString& id);
@@ -197,6 +209,11 @@ private:
     QTextDocument* m_loadedDoc = nullptr;
 
     QPointer<QTextEdit> m_edit;
+    std::unique_ptr<QTextDocument> m_printDoc;
+    std::unique_ptr<QImage> m_printDevice;
+    int m_printPageH = 0;
+    int m_printPageW = 0;
+    std::vector<int> m_printBlockDom;   // block number -> document page
     QWindow* m_qwindow = nullptr;
     smqh_event_cb_t m_cb = nullptr;
     smqh_key_cb_t m_keyCb = nullptr;

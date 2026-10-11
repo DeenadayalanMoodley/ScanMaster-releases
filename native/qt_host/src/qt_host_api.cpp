@@ -411,6 +411,29 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_comment_at(smqh_editor_t* editor, int
     return copyOut(reinterpret_cast<SmqhEditor*>(editor)->markAt(SmqhEditor::kCommentMark, position), buffer, capacity);
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_print_begin(smqh_editor_t* editor, int32_t dpi_x, int32_t dpi_y, int32_t width_px, int32_t height_px)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->printBegin(dpi_x, dpi_y, width_px, height_px);
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_print_page_dom(smqh_editor_t* editor, int32_t page)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->printPageDomIndex(page);
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_print_render(smqh_editor_t* editor, int32_t page, int32_t src_y, int32_t src_h, int32_t out_w, int32_t out_h, uint8_t* bgra)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->printRender(page, src_y, src_h, out_w, out_h, bgra) ? 1 : 0;
+}
+
+SMQH_API void SMQH_CALL smqh_editor_print_end(smqh_editor_t* editor)
+{
+    if (editor) reinterpret_cast<SmqhEditor*>(editor)->printEnd();
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_link(smqh_editor_t* editor, const wchar_t* url_utf16_or_null)
 {
     if (!editor) return SMQH_ERR_INVALID_ARG;

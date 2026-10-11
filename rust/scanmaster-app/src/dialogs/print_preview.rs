@@ -88,7 +88,6 @@ pub(crate) fn show_print_preview_dialog(hwnd_owner: HWND) {
         return;
     };
     let doc_len = source.doc_len();
-    let source_hwnd = source.hwnd();
     SOURCE.with(|c| *c.borrow_mut() = Some(source));
     let title = crate::with_active_tab(|t| t.file_path.clone())
         .flatten()
@@ -125,7 +124,7 @@ pub(crate) fn show_print_preview_dialog(hwnd_owner: HWND) {
 
     let hwnd = ensure_dialog();
     if printing::printer_ready() {
-        render_pages(hwnd, source_hwnd);
+        render_pages(hwnd);
     } else {
         // The printer is still being contacted (see `printing::warm_up_printer`):
         // open now and render when it's ready, rather than freezing.
@@ -218,18 +217,17 @@ fn margins_from_state() -> MarginsTwips {
     MarginsTwips { left, top, right, bottom }
 }
 
-fn render_pages(hwnd: HWND, richedit_hwnd: HWND) {
+fn render_pages(hwnd: HWND) {
     // Free any previously rendered set's bitmaps before replacing it -
     // the same real GDI-leak fix `dialogs::scan`'s own preview pane
     // already needed (`set_preview`'s doc comment there).
     PAGES.with(|c| printing::free_preview_pages(&c.borrow()));
 
-    let doc_len = DOC_LEN.with(|c| c.get());
     set_text(hwnd, ID_STATUS, "Rendering pages...");
     let (paper_w, paper_h) = PAPER_SIZE.with(|c| c.get());
-    let pages = SOURCE.with(|c| {
-        let source = c.borrow();
-        printing::render_preview_pages(richedit_hwnd, doc_len, margins_from_state(), 420, paper_w, paper_h, source.as_ref().and_then(|s| s.headers()))
+    let pages = SOURCE.with(|c| match c.borrow().as_ref() {
+        Some(source) => printing::render_preview_pages(source, margins_from_state(), 420, paper_w, paper_h),
+        None => Vec::new(),
     });
 
     if pages.is_empty() {
@@ -271,13 +269,11 @@ fn show_current_page(hwnd: HWND) {
 }
 
 fn do_print(hwnd: HWND) {
-    let Some(source_hwnd) = SOURCE.with(|c| c.borrow().as_ref().map(|s| s.hwnd())) else { return };
-    let doc_len = DOC_LEN.with(|c| c.get());
     let title = DOC_TITLE.with(|c| c.borrow().clone());
     let (paper_w, paper_h) = PAPER_SIZE.with(|c| c.get());
-    let result = SOURCE.with(|c| {
-        let source = c.borrow();
-        printing::print_document(hwnd, source_hwnd, doc_len, margins_from_state(), &title, paper_w, paper_h, source.as_ref().and_then(|s| s.headers()))
+    let result = SOURCE.with(|c| match c.borrow().as_ref() {
+        Some(source) => printing::print_document(hwnd, source, margins_from_state(), &title, paper_w, paper_h),
+        None => Ok(false),
     });
     match result {
         Ok(true) => set_text(hwnd, ID_STATUS, "Print job sent."),
@@ -296,10 +292,10 @@ unsafe extern "system" fn wndproc(
         windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == WAIT_TIMER => {
             if printing::printer_ready() {
                 let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), WAIT_TIMER);
-                if let Some(source_hwnd) = SOURCE.with(|c| c.borrow().as_ref().map(|s| s.hwnd())) {
+                if SOURCE.with(|c| c.borrow().is_some()) {
                     set_text(hwnd, ID_STATUS, "Rendering pages...");
                     set_enabled(hwnd, ID_PRINT_BTN, true);
-                    render_pages(hwnd, source_hwnd);
+                    render_pages(hwnd);
                 }
             }
             LRESULT(0)

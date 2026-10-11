@@ -16,6 +16,8 @@
 #include <QTextDocument>
 #include <QTextDocumentFragment>
 #include <QBuffer>
+#include <QAbstractTextDocumentLayout>
+#include <QPainter>
 #include <QByteArray>
 #include <QImage>
 #include <QImageReader>
@@ -33,6 +35,7 @@
 #include <QWindow>
 
 #include <cstring>
+#include <cmath>
 #include <mutex>
 
 #ifdef _WIN32
@@ -1733,6 +1736,181 @@ void SmqhEditor::setMark(int offset, const QString& id)
         }
     }
     c.endEditBlock();
+}
+
+
+// ---- printing ----
+namespace {
+constexpr int kPrintDomProperty = QTextFormat::UserProperty + 9;
+}
+
+int SmqhEditor::printBegin(int dpiX, int dpiY, int wpx, int hpx)
+{
+    printEnd();
+    if (!m_edit || wpx < 16 || hpx < 16) return 0;
+    m_printDoc.reset(m_edit->document()->clone());
+    QTextDocument* doc = m_printDoc.get();
+    // The editor's own margin is the editor's; the page margins are the
+    // printer's. Page breaks (a paragraph that is only form feeds) become
+    // real breaks before the next paragraph.
+    doc->setDocumentMargin(0);
+    {
+        // Grey smoothing, not coloured (ClearType) fringes: the drawing is scaled for
+        // the preview and the printer's own pixels are not an LCD's.
+        QFont f = doc->defaultFont();
+        f.setStyleStrategy(QFont::StyleStrategy(f.styleStrategy() | QFont::NoSubpixelAntialias));
+        doc->setDefaultFont(f);
+    }
+    QVector<QTextBlock> breaks;
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        const QString t = b.text();
+        bool onlyFeeds = !t.isEmpty();
+        for (const QChar c : t) if (c != QChar(0x0C)) { onlyFeeds = false; break; }
+        if (onlyFeeds) breaks.push_back(b);
+    }
+    // Mark the paragraph after each break with its document page, then drop the
+    // form-feed paragraphs (the last first, so earlier ones stay valid).
+    QVector<int> afterPositions;
+    for (const QTextBlock& b : breaks) afterPositions.push_back(b.position());
+    for (int i = breaks.size() - 1; i >= 0; --i) {
+        QTextCursor c(doc);
+        c.setPosition(afterPositions[i]);
+        QTextBlock b = c.block();
+        QTextCursor d(b);
+        const bool last = !b.next().isValid();
+        if (last) {
+            d.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+            d.removeSelectedText();
+            continue;
+        }
+        d.setPosition(b.next().position(), QTextCursor::KeepAnchor);
+        d.removeSelectedText();
+        QTextBlock after = doc->findBlock(afterPositions[i]);
+        if (after.isValid()) {
+            QTextCursor e(after);
+            QTextBlockFormat bf = e.blockFormat();
+            bf.setPageBreakPolicy(QTextFormat::PageBreak_AlwaysBefore);
+            bf.setProperty(kPrintDomProperty, qMax(i + 1, bf.property(kPrintDomProperty).toInt()));
+            e.setBlockFormat(bf);
+        }
+    }
+    // Which document page each paragraph is on.
+    m_printBlockDom.clear();
+    int dom = 0;
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        const QVariant v = b.blockFormat().property(kPrintDomProperty);
+        if (v.isValid()) dom = v.toInt();
+        m_printBlockDom.push_back(dom);
+    }
+    // A picture wider or taller than the printed area is scaled down to fit it
+    // (a scanned page, say), keeping its proportions - on screen it would be
+    // cropped. Sizes are in 96 dpi units; the layout scales them with the device.
+    {
+        const double maxW = wpx * 96.0 / qMax(1, dpiX);
+        const double maxH = hpx * 96.0 / qMax(1, dpiY);
+        struct Fit { int pos; int len; QTextImageFormat fmt; };
+        QVector<Fit> fits;
+        for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+            for (auto it = b.begin(); !it.atEnd(); ++it) {
+                const QTextFragment f = it.fragment();
+                if (!f.isValid() || !f.charFormat().isImageFormat()) continue;
+                QTextImageFormat fmt = f.charFormat().toImageFormat();
+                double w = fmt.width(), h = fmt.height();
+                if (w <= 0 || h <= 0) {
+                    const QVariant res = doc->resource(QTextDocument::ImageResource, QUrl(fmt.name()));
+                    QSize size;
+                    if (res.metaType().id() == QMetaType::QByteArray) {
+                        QBuffer buf; buf.setData(res.toByteArray()); buf.open(QIODevice::ReadOnly);
+                        size = QImageReader(&buf).size();
+                    } else if (res.metaType().id() == QMetaType::QImage) {
+                        size = res.value<QImage>().size();
+                    }
+                    if (!size.isValid()) continue;
+                    w = size.width(); h = size.height();
+                }
+                const double k = qMin(1.0, qMin(maxW / w, maxH / h));
+                if (k >= 1.0) { if (fmt.width() <= 0) continue; else continue; }
+                fmt.setWidth(w * k);
+                fmt.setHeight(h * k);
+                fits.push_back({ f.position(), f.length(), fmt });
+            }
+        }
+        for (const Fit& fit : fits) {
+            QTextCursor c(doc);
+            c.setPosition(fit.pos);
+            c.setPosition(fit.pos + fit.len, QTextCursor::KeepAnchor);
+            c.setCharFormat(fit.fmt);
+        }
+    }
+    // The device the document is laid out for: fonts and images scale with its resolution.
+    m_printDevice.reset(new QImage(1, 1, QImage::Format_RGB32));
+    m_printDevice->setDotsPerMeterX(int(dpiX / 0.0254));
+    m_printDevice->setDotsPerMeterY(int(dpiY / 0.0254));
+    doc->documentLayout()->setPaintDevice(m_printDevice.get());
+    doc->setPageSize(QSizeF(wpx, hpx));
+    m_printPageW = wpx;
+    m_printPageH = hpx;
+    return qMax(1, doc->pageCount());
+}
+
+int SmqhEditor::printPageDomIndex(int page) const
+{
+    if (!m_printDoc || m_printPageH <= 0) return 0;
+    const QPointF top(0, double(page) * m_printPageH + 1);
+    const int pos = m_printDoc->documentLayout()->hitTest(top, Qt::FuzzyHit);
+    const int n = m_printDoc->findBlock(qMax(0, pos)).blockNumber();
+    if (n < 0 || n >= int(m_printBlockDom.size())) return 0;
+    return m_printBlockDom[size_t(n)];
+}
+
+bool SmqhEditor::printRender(int page, int srcY, int srcH, int outW, int outH, unsigned char* bgra)
+{
+    if (!m_printDoc || !bgra || outW <= 0 || outH <= 0 || srcH <= 0) return false;
+    QImage out(bgra, outW, outH, outW * 4, QImage::Format_ARGB32_Premultiplied);
+    out.fill(Qt::white);
+    const bool oneToOne = (outW == m_printPageW && outH == srcH);
+    // Text is always drawn at full size, never through a scaling painter, which
+    // smooths it with coloured (ClearType) fringes; a smaller output (the
+    // preview's) is that drawing shrunk, a band at a time.
+    const int band = 256;
+    const double ky = double(outH) / srcH;
+    for (int y = 0; y < srcH; y += band) {
+        const int h = qMin(band, srcH - y);
+        QImage tile(m_printPageW, h, QImage::Format_ARGB32_Premultiplied);
+        tile.fill(Qt::white);
+        {
+            QPainter p(&tile);
+            p.setRenderHint(QPainter::TextAntialiasing, true);
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            const double top = double(page) * m_printPageH + srcY + y;
+            p.translate(0, -top);
+            QAbstractTextDocumentLayout::PaintContext ctx;
+            ctx.clip = QRectF(0, top, m_printPageW, h);
+            // Paper is white and ink is black, whatever colour scheme the editor is in.
+            ctx.palette.setColor(QPalette::Text, Qt::black);
+            ctx.palette.setColor(QPalette::Base, Qt::white);
+            m_printDoc->documentLayout()->draw(&p, ctx);
+        }
+        if (oneToOne) {
+            memcpy(bgra + size_t(y) * outW * 4, tile.constBits(), size_t(h) * outW * 4);
+            continue;
+        }
+        const int destTop = int(std::lround(y * ky));
+        const int destBottom = int(std::lround((y + h) * ky));
+        const int destH = qMax(1, qMin(outH, destBottom) - destTop);
+        if (destTop >= outH) break;
+        const QImage small = tile.scaled(outW, destH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        memcpy(bgra + size_t(destTop) * outW * 4, small.constBits(), size_t(destH) * outW * 4);
+    }
+    return true;
+}
+
+void SmqhEditor::printEnd()
+{
+    m_printDoc.reset();
+    m_printDevice.reset();
+    m_printBlockDom.clear();
+    m_printPageH = m_printPageW = 0;
 }
 
 // Puts a hyperlink to `url` on the selection (drawn blue and underlined); an

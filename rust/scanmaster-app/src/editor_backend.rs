@@ -208,6 +208,10 @@ impl EditorBackend for QtEditorRef {
     fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
     fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
     fn set_link(&self, url: Option<&str>) { self.0.set_link(url) }
+    fn print_begin(&self, dpi_x: i32, dpi_y: i32, width_px: i32, height_px: i32) -> i32 { self.0.print_begin(dpi_x, dpi_y, width_px, height_px) }
+    fn print_page_dom(&self, page: i32) -> i32 { self.0.print_page_dom(page) }
+    fn print_render(&self, page: i32, src_y: i32, src_h: i32, out_w: i32, out_h: i32, bgra: &mut [u8]) -> bool { self.0.print_render(page, src_y, src_h, out_w, out_h, bgra) }
+    fn print_end(&self) { self.0.print_end() }
     fn insert_link(&self, url: &str, text: &str) { self.0.insert_link(url, text) }
     fn link_ranges(&self) -> Vec<(i32, i32, String)> { self.0.link_ranges() }
     fn link_at(&self, position: i32) -> Option<String> { self.0.link_at(position) }
@@ -1406,6 +1410,16 @@ pub trait EditorBackend {
     fn insert_math(&self, _mathml: &str, text: &str) {
         self.insert_at_caret(text);
     }
+    /// Printing straight from the editor's own document (Qt): lays it out for
+    /// pages of `width_px` x `height_px` device pixels and returns the page
+    /// count; 0 if this editor cannot (then pages are formatted elsewhere).
+    fn print_begin(&self, _dpi_x: i32, _dpi_y: i32, _width_px: i32, _height_px: i32) -> i32 { 0 }
+    /// The document page printed page `page` is in.
+    fn print_page_dom(&self, _page: i32) -> i32 { 0 }
+    /// Draws rows `[src_y, src_y + src_h)` of printed page `page`, scaled to
+    /// `out_w` x `out_h`, as opaque BGRA.
+    fn print_render(&self, _page: i32, _src_y: i32, _src_h: i32, _out_w: i32, _out_h: i32, _bgra: &mut [u8]) -> bool { false }
+    fn print_end(&self) {}
     /// Puts a hyperlink to `url` on the selection; `None` takes it off.
     fn set_link(&self, _url: Option<&str>) {}
     /// Replaces the selection with `text` as a hyperlink to `url`. Without
@@ -1676,6 +1690,10 @@ impl EditorBackend for QtEditor {
     fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
     fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
     fn set_link(&self, url: Option<&str>) { self.inner.set_link(url); }
+    fn print_begin(&self, dpi_x: i32, dpi_y: i32, width_px: i32, height_px: i32) -> i32 { self.inner.print_begin(dpi_x, dpi_y, width_px, height_px) }
+    fn print_page_dom(&self, page: i32) -> i32 { self.inner.print_page_dom(page) }
+    fn print_render(&self, page: i32, src_y: i32, src_h: i32, out_w: i32, out_h: i32, bgra: &mut [u8]) -> bool { self.inner.print_render(page, src_y, src_h, out_w, out_h, bgra) }
+    fn print_end(&self) { self.inner.print_end() }
     fn insert_link(&self, url: &str, text: &str) { self.inner.insert_link(url, text); }
     fn link_ranges(&self) -> Vec<(i32, i32, String)> { self.inner.link_ranges() }
     fn link_at(&self, position: i32) -> Option<String> { Some(self.inner.link_at(position)).filter(|s| !s.is_empty()) }

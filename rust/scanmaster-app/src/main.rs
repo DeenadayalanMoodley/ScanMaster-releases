@@ -7890,7 +7890,6 @@ fn do_print(hwnd: HWND) {
         let _ = show_message_box(hwnd, "No document is open.", "Print");
         return;
     };
-    let doc_len = source.doc_len();
     let title = with_active_tab(|t| t.file_path.clone())
         .flatten()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -7910,7 +7909,7 @@ fn do_print(hwnd: HWND) {
         .map(|db| (db.get_setting_int("prefs.page_setup_width", 0), db.get_setting_int("prefs.page_setup_height", 0)))
         .unwrap_or((0, 0));
 
-    match printing::print_document(hwnd, source.hwnd(), doc_len, margins, &title, paper_w, paper_h, source.headers()) {
+    match printing::print_document(hwnd, &source, margins, &title, paper_w, paper_h) {
         Ok(true) => println!("[scanmaster-app] File > Print: job sent"),
         Ok(false) => {} // user cancelled the Print dialog
         Err(e) => { let _ = show_message_box(hwnd, &format!("Print failed: {e}"), "Print"); }

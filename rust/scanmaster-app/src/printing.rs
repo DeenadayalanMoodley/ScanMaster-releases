@@ -320,7 +320,15 @@ fn release_format_range(richedit_hwnd: HWND) {
 /// than silently showing nothing). `paper_width_twips`/`_height` are
 /// Page Setup's chosen size (0/0 for "use the printer's own default" -
 /// see `open_printer_dc_for_paper_size`'s own doc comment).
-pub(crate) fn render_preview_pages(richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, preview_width: i32, paper_width_twips: i32, paper_height_twips: i32, headers: Option<&Headers>) -> Vec<PreviewPage> {
+pub(crate) fn render_preview_pages(source: &PrintSource, margins: MarginsTwips, preview_width: i32, paper_width_twips: i32, paper_height_twips: i32) -> Vec<PreviewPage> {
+    if source.qt {
+        render_preview_pages_qt(margins, preview_width, paper_width_twips, paper_height_twips, source.headers())
+    } else {
+        render_preview_pages_richedit(source.hwnd(), source.doc_len(), margins, preview_width, paper_width_twips, paper_height_twips, source.headers())
+    }
+}
+
+fn render_preview_pages_richedit(richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, preview_width: i32, paper_width_twips: i32, paper_height_twips: i32, headers: Option<&Headers>) -> Vec<PreviewPage> {
     let Some(printer_dc) = open_printer_dc_for_paper_size(paper_width_twips, paper_height_twips) else { return Vec::new() };
     let (rc_page, rc) = page_geometry(printer_dc, margins);
     let total = headers.map_or(0, |_| count_pages(richedit_hwnd, printer_dc, rc, rc_page, doc_len));
@@ -414,7 +422,52 @@ unsafe extern "system" fn print_dialog_hook(
     0
 }
 
-pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, doc_title: &str, paper_width_twips: i32, paper_height_twips: i32, headers: Option<&Headers>) -> Result<bool, String> {
+pub(crate) fn print_document(hwnd_owner: HWND, source: &PrintSource, margins: MarginsTwips, doc_title: &str, paper_width_twips: i32, paper_height_twips: i32) -> Result<bool, String> {
+    if source.qt {
+        print_document_qt(hwnd_owner, margins, doc_title, paper_width_twips, paper_height_twips, source.headers())
+    } else {
+        print_document_richedit(hwnd_owner, source.hwnd(), source.doc_len(), margins, doc_title, paper_width_twips, paper_height_twips, source.headers())
+    }
+}
+
+/// Shows the Print dialog; the printer's device context for what was chosen,
+/// or `None` if it was cancelled.
+fn choose_printer(hwnd_owner: HWND, paper_width_twips: i32, paper_height_twips: i32) -> Option<HDC> {
+    use windows::Win32::UI::Controls::Dialogs::{PrintDlgW, PRINTDLGW, PD_ENABLEPRINTHOOK, PD_RETURNDC};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
+    let init_devmode = build_custom_devmode_bytes(paper_width_twips, paper_height_twips).and_then(|(_, dm_bytes)| unsafe {
+        let hmem = GlobalAlloc(GHND, dm_bytes.len()).ok()?;
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            global_free(hmem);
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(dm_bytes.as_ptr(), ptr as *mut u8, dm_bytes.len());
+        let _ = GlobalUnlock(hmem);
+        Some(hmem)
+    });
+    let mut pd = PRINTDLGW {
+        lStructSize: std::mem::size_of::<PRINTDLGW>() as u32,
+        hwndOwner: hwnd_owner,
+        // The classic dialog (a print hook), not the Windows 11 one that sits
+        // on "Connecting" while an unreachable default printer times out.
+        Flags: PD_RETURNDC | PD_ENABLEPRINTHOOK,
+        lpfnPrintHook: Some(print_dialog_hook),
+        nFromPage: 1,
+        nToPage: 1,
+        nMinPage: 1,
+        nMaxPage: 1,
+        nCopies: 1,
+        hDevMode: init_devmode.unwrap_or_default(),
+        ..Default::default()
+    };
+    let printed = unsafe { PrintDlgW(&mut pd) }.as_bool();
+    if !pd.hDevMode.is_invalid() { unsafe { global_free(pd.hDevMode); } }
+    if !pd.hDevNames.is_invalid() { unsafe { global_free(windows::Win32::Foundation::HGLOBAL(pd.hDevNames.0)); } }
+    (printed && !pd.hDC.is_invalid()).then_some(pd.hDC)
+}
+
+fn print_document_richedit(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, doc_title: &str, paper_width_twips: i32, paper_height_twips: i32, headers: Option<&Headers>) -> Result<bool, String> {
     use windows::Win32::UI::Controls::Dialogs::{PrintDlgW, PRINTDLGW, PD_ENABLEPRINTHOOK, PD_RETURNDC};
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
 
@@ -524,7 +577,11 @@ pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32
 // ---------------------------------------------------------------------------
 
 pub(crate) struct PrintSource {
-    bridge: std::sync::Arc<crate::richedit_bridge::RichEditBridge>,
+    /// The page formatter (RichEdit tabs and headers); `None` when the Qt
+    /// editor lays the pages out itself.
+    bridge: Option<std::sync::Arc<crate::richedit_bridge::RichEditBridge>>,
+    /// Pages come from the Qt editor's own document.
+    qt: bool,
     /// The document's headers and footers, if it has any.
     headers: Option<Headers>,
     /// Hidden parent that owns `bridge`'s window when we built the formatter
@@ -533,8 +590,8 @@ pub(crate) struct PrintSource {
 }
 
 impl PrintSource {
-    pub(crate) fn hwnd(&self) -> HWND { self.bridge.hwnd() }
-    pub(crate) fn doc_len(&self) -> i32 { self.bridge.get_document_length() }
+    pub(crate) fn hwnd(&self) -> HWND { self.bridge.as_ref().map(|b| b.hwnd()).unwrap_or_default() }
+    pub(crate) fn doc_len(&self) -> i32 { self.bridge.as_ref().map(|b| b.get_document_length()).unwrap_or(0) }
     pub(crate) fn headers(&self) -> Option<&Headers> { self.headers.as_ref() }
 }
 
@@ -563,8 +620,13 @@ pub(crate) fn print_source_for_active_tab() -> Option<PrintSource> {
     let title = if doc.metadata.title.trim().is_empty() { title.unwrap_or_default() } else { doc.metadata.title.clone() };
 
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        let headers = Headers::new(&doc, &title, &bridge);
-        return Some(PrintSource { bridge, holder: None, headers });
+        let headers = Headers::new(&doc, &title, Some(&bridge));
+        return Some(PrintSource { bridge: Some(bridge), qt: false, holder: None, headers });
+    }
+    // The Qt editor draws its own pages; only the headers need a RichEdit.
+    if crate::editor_backend::active_backend_kind() == crate::editor_backend::BackendKind::Qt {
+        let headers = Headers::new(&doc, &title, None);
+        return Some(PrintSource { bridge: None, qt: true, holder: None, headers });
     }
 
     let holder = unsafe {
@@ -582,8 +644,178 @@ pub(crate) fn print_source_for_active_tab() -> Option<PrintSource> {
         }
     };
     bridge.load_pages(&doc.pages, Some(&image_data));
-    let headers = Headers::new(&doc, &title, &bridge);
-    Some(PrintSource { bridge, holder: Some(holder), headers })
+    let headers = Headers::new(&doc, &title, Some(&bridge));
+    Some(PrintSource { bridge: Some(bridge), qt: false, holder: Some(holder), headers })
+}
+
+// ---------------------------------------------------------------------------
+// Qt pages
+//
+// The Qt editor lays the document out and draws it itself: the same text,
+// fonts, sizes, styles, colours, tables and pictures as on screen, at the
+// printer's own resolution, a band at a time (a whole page at 600 dpi would be
+// over 100 MB). Nothing is rebuilt in another control, so what prints is what
+// the editor shows.
+// ---------------------------------------------------------------------------
+
+/// A printout laid out by the editor.
+struct QtJob {
+    /// The printed area's size and place on the page, in device pixels.
+    width: i32,
+    height: i32,
+    left: i32,
+    top: i32,
+    pages: i32,
+}
+
+fn twips_to_px(twips: i32, dpi: i32) -> i32 {
+    (twips as i64 * dpi as i64 / 1440) as i32
+}
+
+/// Lays the active editor's document out for the page area `rc` (twips).
+fn qt_begin(dc: HDC, rc: RECT) -> Option<QtJob> {
+    let (dpi_x, dpi_y) = unsafe {
+        (GetDeviceCaps(Some(dc), LOGPIXELSX).max(96), GetDeviceCaps(Some(dc), windows::Win32::Graphics::Gdi::LOGPIXELSY).max(96))
+    };
+    let width = twips_to_px(rc.right - rc.left, dpi_x);
+    let height = twips_to_px(rc.bottom - rc.top, dpi_y);
+    let pages = crate::with_active_editor(|e| e.print_begin(dpi_x, dpi_y, width, height))?;
+    (pages > 0).then(|| QtJob { width, height, left: twips_to_px(rc.left, dpi_x), top: twips_to_px(rc.top, dpi_y), pages })
+}
+
+fn qt_end() {
+    crate::with_active_editor(|e| e.print_end());
+}
+
+/// Draws one printed page's text onto `dc`. `scale` is how much smaller the
+/// drawing is than the printer's pixels (the preview's), or `None` for full
+/// size, which goes down in bands.
+fn qt_draw_page(job: &QtJob, page: i32, dc: HDC, scale: Option<f64>) {
+    use windows::Win32::Graphics::Gdi::{StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY};
+    let draw = |dest_y: i32, dest_h: i32, src_y: i32, src_h: i32, out_w: i32, out_h: i32| {
+        let mut buf = vec![0u8; out_w as usize * out_h as usize * 4];
+        let ok = crate::with_active_editor(|e| e.print_render(page, src_y, src_h, out_w, out_h, &mut buf)).unwrap_or(false);
+        if !ok {
+            return;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: out_w,
+                biHeight: -out_h, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            windows::Win32::Graphics::Gdi::SetStretchBltMode(dc, windows::Win32::Graphics::Gdi::HALFTONE);
+            StretchDIBits(dc, job.left, job.top + dest_y, job.width, dest_h, 0, 0, out_w, out_h, Some(buf.as_ptr() as *const _), &info, DIB_RGB_COLORS, SRCCOPY);
+        }
+    };
+    match scale {
+        Some(f) => {
+            let out_w = ((job.width as f64 * f).round() as i32).max(1);
+            let out_h = ((job.height as f64 * f).round() as i32).max(1);
+            draw(0, job.height, 0, job.height, out_w, out_h);
+        }
+        None => {
+            const BAND: i32 = 256;
+            let mut y = 0;
+            while y < job.height {
+                let h = BAND.min(job.height - y);
+                draw(y, h, y, h, job.width, h);
+                y += h;
+            }
+        }
+    }
+}
+
+fn render_preview_pages_qt(margins: MarginsTwips, preview_width: i32, paper_width_twips: i32, paper_height_twips: i32, headers: Option<&Headers>) -> Vec<PreviewPage> {
+    let Some(printer_dc) = open_printer_dc_for_paper_size(paper_width_twips, paper_height_twips) else { return Vec::new() };
+    let (rc_page, rc) = page_geometry(printer_dc, margins);
+    let (px_w, px_h) = page_pixels(printer_dc);
+    let Some(job) = qt_begin(printer_dc, rc) else {
+        unsafe { let _ = DeleteDC(printer_dc); }
+        return Vec::new();
+    };
+    let total = job.pages as usize;
+    let preview_height = if px_w > 0 { (preview_width as i64 * px_h as i64 / px_w as i64) as i32 } else { (preview_width * 13 / 10).max(1) };
+    let scale = preview_width as f64 / px_w.max(1) as f64;
+
+    let mut pages = Vec::new();
+    for page in 0..job.pages.min(2000) {
+        unsafe {
+            let mem_dc = CreateCompatibleDC(Some(printer_dc));
+            let bitmap = CreateCompatibleBitmap(printer_dc, preview_width, preview_height);
+            let old_bmp = SelectObject(mem_dc, HGDIOBJ(bitmap.0));
+            let _ = SetMapMode(mem_dc, MM_ANISOTROPIC);
+            let _ = SetWindowExtEx(mem_dc, px_w.max(1), px_h.max(1), None);
+            let _ = SetViewportExtEx(mem_dc, preview_width, preview_height, None);
+            let white = HBRUSH(windows::Win32::Graphics::Gdi::GetStockObject(WHITE_BRUSH).0);
+            FillRect(mem_dc, &RECT { left: 0, top: 0, right: px_w, bottom: px_h }, white);
+
+            qt_draw_page(&job, page, mem_dc, Some(scale));
+            if let Some(h) = headers {
+                let dom = crate::with_active_editor(|e| e.print_page_dom(page)).unwrap_or(0).max(0) as usize;
+                h.draw_page(mem_dc, printer_dc, rc_page, rc, dom, page as usize + 1, total);
+            }
+            let _ = SelectObject(mem_dc, old_bmp);
+            let _ = DeleteDC(mem_dc);
+            pages.push(PreviewPage { bitmap: bitmap.0 as isize });
+        }
+    }
+    qt_end();
+    unsafe { let _ = DeleteDC(printer_dc); }
+    pages
+}
+
+fn print_document_qt(hwnd_owner: HWND, margins: MarginsTwips, doc_title: &str, paper_width_twips: i32, paper_height_twips: i32, headers: Option<&Headers>) -> Result<bool, String> {
+    use windows::Win32::Graphics::Gdi::{PHYSICALOFFSETX, PHYSICALOFFSETY, SetViewportOrgEx};
+    let Some(printer_dc) = choose_printer(hwnd_owner, paper_width_twips, paper_height_twips) else { return Ok(false) };
+    let (rc_page, rc) = page_geometry(printer_dc, margins);
+    let Some(job) = qt_begin(printer_dc, rc) else {
+        unsafe { let _ = DeleteDC(printer_dc); }
+        return Err("There is nothing to print.".to_string());
+    };
+    let total = job.pages as usize;
+    let (off_x, off_y) = unsafe { (GetDeviceCaps(Some(printer_dc), PHYSICALOFFSETX), GetDeviceCaps(Some(printer_dc), PHYSICALOFFSETY)) };
+
+    let title_w: Vec<u16> = doc_title.encode_utf16().chain(std::iter::once(0)).collect();
+    let doc_info = DOCINFOW { cbSize: std::mem::size_of::<DOCINFOW>() as i32, lpszDocName: PCWSTR(title_w.as_ptr()), ..Default::default() };
+    let fail = |message: &str| {
+        qt_end();
+        unsafe { let _ = EndDoc(printer_dc); let _ = DeleteDC(printer_dc); }
+        Err(message.to_string())
+    };
+    unsafe {
+        if StartDocW(printer_dc, &doc_info) <= 0 {
+            qt_end();
+            let _ = DeleteDC(printer_dc);
+            return Err("StartDocW failed - the printer may be offline or unreachable".to_string());
+        }
+        for page in 0..job.pages {
+            if StartPage(printer_dc) <= 0 {
+                return fail("StartPage failed");
+            }
+            // Coordinates are from the page's corner, not the printable area's.
+            let _ = SetViewportOrgEx(printer_dc, -off_x, -off_y, None);
+            qt_draw_page(&job, page, printer_dc, None);
+            if let Some(h) = headers {
+                let dom = crate::with_active_editor(|e| e.print_page_dom(page)).unwrap_or(0).max(0) as usize;
+                h.draw_page(printer_dc, printer_dc, rc_page, rc, dom, page as usize + 1, total);
+            }
+            if EndPage(printer_dc) <= 0 {
+                return fail("EndPage failed");
+            }
+        }
+        let _ = EndDoc(printer_dc);
+    }
+    qt_end();
+    unsafe { let _ = DeleteDC(printer_dc); }
+    Ok(true)
 }
 
 /// Counts the printed pages (for {PAGES}): a measuring pass, nothing drawn.
@@ -630,14 +862,14 @@ impl Drop for Headers {
 
 impl Headers {
     /// `None` when the document has no headers or footers at all.
-    fn new(doc: &scanmaster_core::Document, title: &str, body: &crate::richedit_bridge::RichEditBridge) -> Option<Self> {
+    fn new(doc: &scanmaster_core::Document, title: &str, body: Option<&crate::richedit_bridge::RichEditBridge>) -> Option<Self> {
         use windows::core::w;
         use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
         if !doc.has_headers_footers() {
             return None;
         }
         // Each document page starts after a form feed (`load_pages`).
-        let text = body.get_text_range(0, body.get_document_length());
+        let text = body.map(|b| b.get_text_range(0, b.get_document_length())).unwrap_or_default();
         let mut page_starts = vec![0];
         for (i, unit) in text.encode_utf16().enumerate() {
             if unit == 0x0C {
@@ -669,6 +901,11 @@ impl Headers {
     /// all; the page's text starts at `char_start`).
     fn draw(&self, dc: HDC, target: HDC, rc_page: RECT, rc_body: RECT, printed: usize, total: usize, char_start: i32) {
         let page_index = self.page_starts.partition_point(|&s| s <= char_start).saturating_sub(1);
+        self.draw_page(dc, target, rc_page, rc_body, page_index, printed, total);
+    }
+
+    /// The same, for the document page `page_index` the printed page is in.
+    fn draw_page(&self, dc: HDC, target: HDC, rc_page: RECT, rc_body: RECT, page_index: usize, printed: usize, total: usize) {
         let (header, footer) = self.doc.header_footer_for(page_index, printed);
         // Everything here is in twips, like `EM_FORMATRANGE`'s rectangles.
         let hf = &self.doc.header_footer;

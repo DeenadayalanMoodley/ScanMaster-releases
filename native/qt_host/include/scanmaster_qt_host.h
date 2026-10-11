@@ -376,6 +376,10 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_math_ranges(smqh_editor_t* editor, wc
 // "start\tend\tid\n" lines; at gives the id at `position`.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_comment(smqh_editor_t* editor, const wchar_t* id_utf16_or_null);
 SMQH_API int32_t SMQH_CALL smqh_editor_get_comment_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+SMQH_API int32_t SMQH_CALL smqh_editor_print_begin(smqh_editor_t* editor, int32_t dpi_x, int32_t dpi_y, int32_t width_px, int32_t height_px);
+SMQH_API int32_t SMQH_CALL smqh_editor_print_page_dom(smqh_editor_t* editor, int32_t page);
+SMQH_API int32_t SMQH_CALL smqh_editor_print_render(smqh_editor_t* editor, int32_t page, int32_t src_y, int32_t src_h, int32_t out_w, int32_t out_h, uint8_t* bgra);
+SMQH_API void SMQH_CALL smqh_editor_print_end(smqh_editor_t* editor);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_link(smqh_editor_t* editor, const wchar_t* url_utf16_or_null);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_link(smqh_editor_t* editor, const wchar_t* url_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_get_link_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
