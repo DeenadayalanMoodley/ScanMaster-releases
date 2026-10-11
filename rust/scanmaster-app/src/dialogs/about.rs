@@ -35,6 +35,8 @@ pub(crate) const WINDOW_TITLE: &str = "About ScanMaster";
 pub(crate) const ABOUT_ID_VERSION: i32 = 3401;
 pub(crate) const ABOUT_ID_LICENSE: i32 = 3402;
 pub(crate) const ABOUT_ID_COPY_BTN: i32 = 3403;
+pub(crate) const ABOUT_ID_SECTION: i32 = 3404;
+pub(crate) const ABOUT_ID_TEXT: i32 = 3405;
 pub(crate) const ABOUT_ID_CLOSE_BTN: i32 = 2; // IDCANCEL
 
 thread_local! {
@@ -81,8 +83,8 @@ fn ensure_dialog() -> HWND {
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
+                620,
                 560,
-                520,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None,
                 Some(instance),
@@ -115,63 +117,77 @@ fn register_about_class(instance: windows::Win32::Foundation::HINSTANCE) {
     }
 }
 
+/// What the About dialog can show, in the order of its "Show" list.
+const SECTIONS: [&str; 4] = ["About", "License", "Credits and third-party licenses", "Disclaimer"];
+
+const LICENSE_TEXT: &str = include_str!("../../../../LICENSE");
+const CREDITS_TEXT: &str = include_str!("../../assets/about_credits.txt");
+const DISCLAIMER_TEXT: &str = include_str!("../../assets/about_disclaimer.txt");
+
+/// A text as an EDIT control wants it: CR LF line breaks.
+fn edit_text(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+fn about_text() -> String {
+    format!(
+        "Version {}\r\n\r\nAccessible word processor for Windows: scan, read, edit and publish documents with a screen reader.\r\n\r\nCopyright \u{00A9} 2026 Deenadayalan Moodley. Released under the MIT License.\r\n\r\nScanMaster is provided as is, with no warranty. OCR, proofreading, speech and AI results can contain mistakes: always check them against the original. Some optional features send your content to online services you choose.\r\n\r\nChoose License, Credits and third-party licenses, or Disclaimer in the Show list for the full text.\r\n\r\nReleases and updates: https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn section_text(index: usize) -> String {
+    match index {
+        1 => edit_text(LICENSE_TEXT),
+        2 => edit_text(CREDITS_TEXT),
+        3 => edit_text(DISCLAIMER_TEXT),
+        _ => about_text(),
+    }
+}
+
 fn create_about_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_SETCURSEL};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
     let static_class = framework::to_wide("STATIC");
+    let combo_class = framework::to_wide("COMBOBOX");
     let edit_class = framework::to_wide("EDIT");
     let button_class = framework::to_wide("BUTTON");
 
-    // Header: "ScanMaster" bold
-    framework::control(hwnd, instance, &static_class, "ScanMaster", 0, 12, 10, 536, 24, 0);
+    framework::control(hwnd, instance, &static_class, "ScanMaster", 0, 12, 10, 590, 24, 0);
 
-    // Version line
-    let version_text = format!(
-        "Version {}\r\n\r\nAccessible word processor for Windows.\r\nCopyright \u{00A9} 2026 Deenadayalan Moodley.",
-        env!("CARGO_PKG_VERSION")
-    );
-    framework::control(
-        hwnd, instance, &edit_class, &version_text,
-        framework::MULTILINE_READONLY_STYLE,
-        12, 40, 536, 80, ABOUT_ID_VERSION,
-    );
-
-    // License label
-    framework::control(hwnd, instance, &static_class, "License (MIT):", 0, 12, 128, 200, 18, 0);
-
-    // License text (read-only multiline)
-    let license = read_license_text();
-    framework::control(
-        hwnd, instance, &edit_class, &license,
-        framework::MULTILINE_READONLY_STYLE,
-        12, 150, 536, 300, ABOUT_ID_LICENSE,
-    );
-
-    // Copy button
-    framework::control(
-        hwnd, instance, &button_class, "Cop&y version",
-        framework::PUSHBUTTON_STYLE, 12, 460, 100, 24, ABOUT_ID_COPY_BTN,
-    );
-
-    // Close button
-    framework::control(
-        hwnd, instance, &button_class, "Cl&ose",
-        framework::PUSHBUTTON_STYLE, 448, 460, 100, 24, ABOUT_ID_CLOSE_BTN,
-    );
-}
-
-/// Read the LICENSE file from the app directory. Falls back to a
-/// short notice if the file can't be found.
-fn read_license_text() -> String {
-    let candidates = [
-        "LICENSE",
-        "../LICENSE",
-        "../../LICENSE",
-    ];
-    for path in &candidates {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            return text;
+    framework::control(hwnd, instance, &static_class, "&Show:", 0, 12, 44, 50, 18, 0);
+    let list_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */ | 0x0020_0000 /* WS_VSCROLL */;
+    let combo = framework::control(hwnd, instance, &combo_class, "", list_style, 66, 40, 330, 200, ABOUT_ID_SECTION);
+    for name in SECTIONS {
+        let w = framework::to_wide(name);
+        unsafe {
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
         }
     }
-    "See LICENSE file in the application directory.".to_string()
+    unsafe {
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), None);
+    }
+
+    framework::control(
+        hwnd, instance, &edit_class, &about_text(),
+        framework::MULTILINE_READONLY_STYLE | windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0,
+        12, 72, 590, 400, ABOUT_ID_TEXT,
+    );
+    let _ = unsafe { GetDlgItem(Some(hwnd), ABOUT_ID_TEXT) };
+
+    framework::control(hwnd, instance, &button_class, "Cop&y version", framework::PUSHBUTTON_STYLE, 12, 484, 100, 24, ABOUT_ID_COPY_BTN);
+    framework::control(hwnd, instance, &button_class, "Cl&ose", framework::PUSHBUTTON_STYLE, 502, 484, 100, 24, ABOUT_ID_CLOSE_BTN);
+}
+
+/// Shows the chosen section in the text box.
+fn show_section(hwnd: HWND, index: usize) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW};
+    unsafe {
+        if let Ok(edit) = GetDlgItem(Some(hwnd), ABOUT_ID_TEXT) {
+            let wide = framework::to_wide(&section_text(index));
+            let _ = SetWindowTextW(edit, PCWSTR(wide.as_ptr()));
+        }
+    }
 }
 
 unsafe extern "system" fn about_wndproc(
@@ -191,7 +207,15 @@ unsafe extern "system" fn about_wndproc(
         }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
+                ABOUT_ID_SECTION if code == 1 /* CBN_SELCHANGE */ => {
+                    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
+                    if let Ok(combo) = GetDlgItem(Some(hwnd), ABOUT_ID_SECTION) {
+                        let index = SendMessageW(combo, CB_GETCURSEL, None, None).0.max(0) as usize;
+                        show_section(hwnd, index);
+                    }
+                }
                 ABOUT_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 ABOUT_ID_COPY_BTN => {
                     // Copy version text to clipboard

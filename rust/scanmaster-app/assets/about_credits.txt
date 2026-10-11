@@ -1,0 +1,99 @@
+CREDITS AND THIRD-PARTY LICENSES
+
+ScanMaster is Copyright (c) 2026 Deenadayalan Moodley and released under the MIT License (see License). It is built on the work of many other people and projects. Thank you to everyone listed here. Each component remains under its own license; where one is included in full, it is in the folder named below, next to the application.
+
+--------------------------------------------------------------
+USER INTERFACE AND EDITOR
+--------------------------------------------------------------
+
+Qt 6 (Core, Gui, Widgets) - The Qt Company and Qt contributors. Licensed under the GNU Lesser General Public License version 3 (LGPL-3.0). https://www.qt.io
+  The text editor is a Qt text editor. ScanMaster uses a modified build of Qt's Windows platform plugin (qwindows.dll) that adds screen reader support (named styles, tables, links and text attributes). The Qt libraries are dynamic libraries shipped as separate files next to ScanMaster.exe, so you may replace them with your own build of Qt as the LGPL allows. The source code of the modification is in the project repository (native\qt_host\qwindows_patch) and the Qt source is available from https://download.qt.io.
+
+Windows (Win32, COM, Windows Runtime, UI Automation, GDI, Windows.Media.Ocr, Windows.Data.Pdf, SAPI 5 and the Windows speech voices) - Microsoft Corporation. Part of Windows; used through the Windows API.
+
+--------------------------------------------------------------
+RUST LIBRARIES (statically included in ScanMaster.exe)
+--------------------------------------------------------------
+
+MIT or Apache-2.0 (your choice):
+  serde and serde_json (Erick Tryzelaar, David Tolnay and contributors); thiserror (David Tolnay); chrono (the chrono developers); image (the image-rs developers); krilla (Laurenz Stampfl); mdns-sd (keepsimple); ort (pyke.io); rand (the Rand Project Developers); regex (the Rust Project Developers); sha2 and aes-gcm (RustCrypto Developers); unicode-normalization (kwantam and contributors); ureq (Martin Algesten); windows and windows-core (Microsoft); base64 (Alice Maz and Marshall Pierce).
+
+MIT:
+  tokio (Tokio Contributors); rusqlite (the rusqlite developers; includes SQLite, which is in the public domain); zip (Mathijs van de Nes and contributors); quick-xml (Johann Tuffe and contributors); fancy-regex (Raph Levien and contributors); pulldown-cmark (Raph Levien and contributors); lopdf (Junfeng Liu); pdf-extract (Jeff Muizelaar); printpdf (Felix Schutt); imageproc (theotherphil and contributors); rustybuzz (Caleb Maclennan and contributors); math-core (Hiromu Sugiura).
+
+MathCAT - Neil Soiffer and the DAISY Consortium. MIT. Speech and braille for mathematics, with its built-in rules. https://github.com/daisy/MathCAT
+
+oar-ocr - Wang Xin. Apache-2.0. The PaddleOCR engine in Rust. https://github.com/greatv/oar-ocr
+
+zspell - Trevor Gross. Apache-2.0. Spell checking with Hunspell dictionaries.
+
+if-addrs - MaidSafe developers. MIT or BSD-3-Clause.
+
+libloading - Simonas Kazlauskas. ISC.
+
+The libraries these use are credited and licensed in their own packages; the full list of every Rust package in the build, with its license, is in the project repository (Cargo.lock).
+
+--------------------------------------------------------------
+RECOGNITION AND OCR
+--------------------------------------------------------------
+
+Tesseract OCR 5.4 and Leptonica - the Tesseract OCR contributors (originally Hewlett-Packard, then Google) and Dan Bloomberg. Apache-2.0 (Tesseract) and the Leptonica license (BSD-2-Clause style). The trained language data (tessdata) is under Apache-2.0. https://github.com/tesseract-ocr/tesseract (folder tools\tesseract)
+
+PaddleOCR / PP-OCR models (PP-OCRv3, v4, v5 detection and recognition) - PaddlePaddle authors, Baidu. Apache-2.0. https://github.com/PaddlePaddle/PaddleOCR (folder tools\paddleocr)
+
+ONNX Runtime and DirectML - Microsoft Corporation. MIT.
+
+Docling (optional add-on, downloaded on request) - the Docling project, IBM Research and the LF AI and Data Foundation. docling.rs is MIT; the layout models are Apache-2.0; the TableFormer models are CDLA-Permissive-2.0 or Apache-2.0; PDFium is BSD-3-Clause. https://github.com/docling-project
+
+Scanner access: WIA and eSCL (Windows and the AirPrint/Mopria standards); TWAIN through the DTWAIN library by Dynarithmic Software, licensed under the GNU Lesser General Public License (https://github.com/dynarithmic/twain_library, folder tools\dtwain).
+
+--------------------------------------------------------------
+PROOFING AND LANGUAGE
+--------------------------------------------------------------
+
+LanguageTool - Daniel Naber, Marcin Milkowski and the LanguageTool contributors. GNU Lesser General Public License 2.1 or later (LGPL-2.1+). Grammar and style checking, run locally. https://languagetool.org (folder tools\languagetool, with its license and third-party license files)
+
+Eclipse Temurin (OpenJDK) 17 - the Eclipse Adoptium project and the OpenJDK community. GNU General Public License version 2 with the Classpath Exception. The Java runtime that LanguageTool and EPUBCheck run on. https://adoptium.net (folder tools\jre, with its NOTICE and legal files)
+
+Hunspell dictionaries (folder tools\dictionaries) - the LibreOffice dictionaries and the individual dictionary authors, each under its own license (a mix of MPL-2.0, LGPL, GPL, Creative Commons and permissive licenses). Each dictionary's license is stated in the dictionary's own README and files at https://github.com/LibreOffice/dictionaries. English dictionaries include SCOWL/the en_US dictionary (a permissive license, https://wordlist.aspell.net) and the British English dictionary by Marco A.G. Pinto.
+
+WordNet 3.1 - Princeton University. The WordNet License (a permissive license that requires this notice): "WordNet Release 3.1. This software and database is being provided to you, the LICENSEE, by Princeton University under the following license. By obtaining, using and/or copying this software and database, you agree that you have read, understood, and will comply with these terms and conditions. Permission to use, copy, modify and distribute this software and database and its documentation for any purpose and without fee or royalty is hereby granted, provided that you agree to comply with the following copyright notice and statements, including the disclaimer, and that the same appear on ALL copies of the software, database and documentation, including modifications that you make for internal use or for distribution. WordNet 3.1 Copyright 2011 by Princeton University. All rights reserved. THIS SOFTWARE AND DATABASE IS PROVIDED \"AS IS\" AND PRINCETON UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED. The name of Princeton University or Princeton may not be used in advertising or publicity pertaining to distribution of the software and/or database." https://wordnet.princeton.edu (folder tools\wordnet)
+
+--------------------------------------------------------------
+DOCUMENTS, AUDIO AND PUBLISHING
+--------------------------------------------------------------
+
+FFmpeg - the FFmpeg developers. Used as a separate program for audio encoding and chapters. The build included is licensed under the GNU General Public License version 3 or later (GPL-3.0+). Source code and license: https://ffmpeg.org (folder tools\ffmpeg).
+
+Pandoc - John MacFarlane and contributors. Used as a separate program to convert documents. GNU General Public License version 2 or later (GPL-2.0+). Source code: https://pandoc.org (tools\pandoc.exe).
+
+EPUBCheck - the World Wide Web Consortium (W3C) and the DAISY Consortium. BSD-3-Clause. Used to validate EPUB and talking books. https://github.com/w3c/epubcheck (folder tools\epubcheck, with its license and third-party licenses).
+
+DAISY and EPUB standards - the DAISY Consortium and the W3C. ScanMaster writes books following these open standards.
+
+--------------------------------------------------------------
+VOICES (optional add-ons, downloaded on request)
+--------------------------------------------------------------
+
+Supertonic - Supertone Inc. Neural voices, under the OpenRAIL-M license (https://huggingface.co/Supertone).
+Kokoro - hexgrad (Kokoro-82M, Apache-2.0), with the kokoro-onnx packaging by thewh1teagle (MIT). The phonemizer in ScanMaster is a port of the rules of the misaki project (Apache-2.0).
+Piper voices - the Piper project (Michael Hansen, rhasspy, and the Open Home Foundation) and the voice authors. The voice models are MIT-licensed (https://github.com/OHF-Voice/piper1-gpl). ScanMaster runs the models itself with ONNX Runtime and eSpeak NG's phoneme data; it does not include Piper's own program code.
+eSpeak NG - the eSpeak NG authors. GNU General Public License version 3 (GPL-3.0). Downloaded separately when you add Piper, used only through its public library interface, and never bundled in ScanMaster's installer. https://github.com/espeak-ng/espeak-ng
+Microsoft online voices - available through Microsoft's own service when you choose them; the terms of that service apply.
+
+--------------------------------------------------------------
+SERVICES YOU CHOOSE TO USE
+--------------------------------------------------------------
+
+AI providers: OpenAI, Anthropic, Google (Gemini), Mistral AI, OpenRouter, Hugging Face, Ollama and Ollama Cloud. Cloud OCR: Mistral OCR, Mathpix and Datalab. These are services run by those companies, used with your own keys and under their terms; they are not part of ScanMaster.
+
+--------------------------------------------------------------
+SCREEN READER SUPPORT
+--------------------------------------------------------------
+
+NVDA (NV Access) - the free screen reader ScanMaster is developed and tested with. https://www.nvaccess.org
+ScanMaster Accessibility NVDA add-on (optional, released with ScanMaster) - GNU General Public License version 2.
+
+--------------------------------------------------------------
+
+If you believe a component is missing, or its credit or license is wrong, please tell the project so it can be corrected.

@@ -162,6 +162,12 @@ if (Test-Path $ChangelogSrc) {
     Copy-Item $ChangelogSrc (Join-Path $HelpDst "CHANGELOG.md") -Force
     Write-Host "  Copied CHANGELOG.md to $HelpDst"
 }
+# The license, credits and disclaimer also ship as plain files (the About
+# dialog has them built in).
+Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $DistPath "LICENSE.txt") -Force
+$Credits = Join-Path $RustRoot "scanmaster-app\assets"
+Get-Content (Join-Path $Credits "about_credits.txt"), (Join-Path $Credits "about_disclaimer.txt") | Set-Content (Join-Path $DistPath "THIRD-PARTY-NOTICES.txt") -Encoding utf8
+Write-Host "  Wrote LICENSE.txt and THIRD-PARTY-NOTICES.txt"
 
 # ---------------------------------------------------------------------------
 # 4. Reuse tools\ from an existing dist\ScanMaster\ (real downloaded

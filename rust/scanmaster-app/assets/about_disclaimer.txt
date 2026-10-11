@@ -1,0 +1,19 @@
+DISCLAIMER
+
+NO WARRANTY. ScanMaster is provided "as is", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose and non-infringement. In no event shall the author or contributors be liable for any claim, damages or other liability, whether in an action of contract, tort or otherwise, arising from, out of or in connection with the software or its use. See the License for the full terms.
+
+CHECK THE RESULTS. Scanning, optical character recognition (OCR), proofreading, spelling and grammar checking, language detection, text-to-speech, equation reading, audio and talking-book export, document conversion and every feature that uses artificial intelligence can make mistakes. Text may be misread, words may be changed or left out, headings, tables and equations may be wrongly structured, and descriptions of pictures may be inaccurate or invented. Always check the result against the original before you rely on it, publish it, submit it, or use it for anything where an error matters (medical, legal, financial, safety, academic or contractual material in particular).
+
+ACCESSIBILITY. ScanMaster is built to work with screen readers, but it does not guarantee that a document you produce meets any accessibility standard or legal requirement (such as WCAG, PDF/UA, EPUB Accessibility, Section 508 or the European Accessibility Act). Use the checking tools, and a person, to confirm it.
+
+ONLINE SERVICES AND YOUR DATA. Some features send your text, page images or audio to services run by other companies, but only when you choose to use them and have supplied the credentials: AI providers (OpenAI, Anthropic, Google, Mistral, OpenRouter, Hugging Face, Ollama Cloud and others), cloud OCR (Mistral OCR, Mathpix, Datalab), online voices, and downloads of optional add-ons and voices. Those services are outside ScanMaster's control and have their own terms, privacy policies, prices and usage limits, which you accept when you use them. Do not send material you do not have the right or the permission to share. Features that use a local engine (the default OCR, offline voices, Ollama on your own computer, LanguageTool and the dictionaries) do not send your documents anywhere.
+
+COPYRIGHT. You are responsible for having the right to scan, copy, convert, read aloud, print and distribute the documents you work with. Respect the copyright, licensing and contractual terms of the material.
+
+BACKUPS. Keep copies of your originals and save your work often. ScanMaster can convert and overwrite files, and the author is not responsible for lost or damaged data.
+
+THIRD-PARTY COMPONENTS. ScanMaster includes and uses software, dictionaries and models made by others, listed under Credits, each under its own license. They are provided under their own terms and warranties, and their authors are not responsible for ScanMaster.
+
+TRADEMARKS. Windows, Microsoft, Word, Edge and Narrator are trademarks of Microsoft Corporation. NVDA is a product of NV Access. JAWS is a trademark of Freedom Scientific. Qt is a trademark of The Qt Company. OpenAI, Anthropic, Google, Mistral, Hugging Face and all other names are trademarks of their owners. ScanMaster is an independent project and is not affiliated with, endorsed by, or sponsored by any of them.
+
+This notice does not limit any rights you have under law that cannot be excluded.

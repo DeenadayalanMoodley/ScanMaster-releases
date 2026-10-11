@@ -414,6 +414,8 @@ Type: files; Name: "{app}\createdump.exe"
 ; MissingMethodException: TextWriter.WriteLine(object) when the portable
 ; auto-updater ran the helper).
 Source: "{#DistDir}\ScanMaster.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion
+Source: "{#DistDir}\LICENSE.txt"; DestDir: "{app}"; Components: core; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#DistDir}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Components: core; Flags: ignoreversion skipifsourcedoesntexist
 ; Auto-update helper exe (single-file publish; bundled so portable installs can
 ; swap files atomically on a /Help/Check-for-updates flow).
 Source: "{#DistDir}\ScanMaster.UpdateHelper.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion skipifsourcedoesntexist

@@ -9,6 +9,15 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ### Changed
 
+- **About dialog: license, credits and disclaimer.** A "Show" list switches
+  between About, License (built in, no longer read from a file that might
+  be missing), Credits and third-party licenses (every library, tool,
+  model and service ScanMaster uses, with its license; Qt's LGPL notice
+  included) and Disclaimer (no warranty, check OCR/AI results,
+  accessibility is not guaranteed, online services and your data,
+  copyright, trademarks). LICENSE.txt and THIRD-PARTY-NOTICES.txt are also
+  installed next to ScanMaster.exe.
+
 - **Phase 1 dialog framework landed: F/R dialog migrated out of
   `main.rs` into a new `rust/scanmaster-app/src/dialogs/` module.**
   Tier 1 item 1 of `docs/plan-v2.22-phase1-dialogs.md`. Behavior
