@@ -50,13 +50,14 @@ everything from the 2.22.0 betas; the changes since beta.32 are below.
   "Document": UI Automation reports an Edit control (Qt's UIA plugin
   patched, step 7 of `patch_qt_scanmaster.py`), and the window answers MSAA
   as a text box, which is what JAWS' own "UIA Edits" rule looks for before
-  it reads the text through UI Automation. Checked with Narrator by
-  recording its speech: before, "Document window"; now "Document, Edit",
-  and the characters are read as the caret moves. JAWS could not be
-  checked by ear on the development machine.
-  NVDA is unchanged in how it reads text (typing, Enter, blank lines and
-  arrow keys pass the UI Automation regression), but it now hears
-  "Document, edit" rather than "ScanMaster" on entering the editor.
+  it reads the text through UI Automation. Checked by recording speech
+  and reading NVDA's log, old build against new: Narrator said "Document
+  window" and now says "Document, Edit" and reads the characters as the
+  caret moves; JAWS read nothing of the text and now says "document
+  edit", echoes typing, reads the line on Enter, Up and Down, and the
+  characters on Left; NVDA reads typing, Enter and lines exactly as
+  before, and now hears "Document, edit" instead of "Document window"
+  on entering the editor.
   `SCANMASTER_UIA_WINDOW=1` and `SCANMASTER_MSAA_OFF=1` (environment
   variables) bring back the old answers, for comparing screen readers.
 
