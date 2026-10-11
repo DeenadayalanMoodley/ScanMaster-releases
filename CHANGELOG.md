@@ -5,6 +5,40 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.1] - 2026-10-11
+
+### Fixed
+
+- **Narrator and JAWS could not see the editor.** The editor was reported
+  to UI Automation as a window called "ScanMaster", and to MSAA as a plain
+  window, so Narrator said only "Document window" and JAWS (which first
+  asks for the MSAA role) found no text. It is now an *edit* named
+  "Document": UI Automation reports an Edit control (Qt's UIA plugin
+  patched, step 7 of `patch_qt_scanmaster.py`), and the window answers MSAA
+  as a text box, which is what JAWS' own "UIA Edits" rule looks for before
+  it reads the text through UI Automation. Checked by recording speech
+  and reading NVDA's log, old build against new: Narrator said "Document
+  window" and now says "Document, Edit" and reads the characters as the
+  caret moves; JAWS read nothing of the text and now says "document
+  edit", echoes typing, reads the line on Enter, Up and Down, and the
+  characters on Left; NVDA reads typing, Enter and lines exactly as
+  before, and now hears "Document, edit" instead of "Document window"
+  on entering the editor.
+  `SCANMASTER_UIA_WINDOW=1` and `SCANMASTER_MSAA_OFF=1` (environment
+  variables) bring back the old answers, for comparing screen readers.
+
+### Changed
+
+- **AI Tasks offers only models that suit each job.** Image descriptions
+  and OCR list only models that can read pictures; proofreading, layout,
+  grammar, the AI Assistant and the dictionary list chat models (no
+  embedding, speech, drawing or OCR-only models). Ollama, OpenRouter and
+  Mistral are asked what each model can do; for other providers the name
+  is read. If a provider's models can't be told apart, the whole list is
+  shown. Choosing a model without vision for an image job also now gives
+  a clear message naming the installed models that can read images,
+  instead of Ollama's "Multimodal data provided" error.
+
 ## [2.22.0] - 2026-10-11
 
 First stable release of the 2.22 line (the Rust and Qt rewrite). It contains
@@ -41,37 +75,7 @@ everything from the 2.22.0 betas; the changes since beta.32 are below.
 
 ## [Unreleased]
 
-### Fixed
-
-- **Narrator and JAWS could not see the editor.** The editor was reported
-  to UI Automation as a window called "ScanMaster", and to MSAA as a plain
-  window, so Narrator said only "Document window" and JAWS (which first
-  asks for the MSAA role) found no text. It is now an *edit* named
-  "Document": UI Automation reports an Edit control (Qt's UIA plugin
-  patched, step 7 of `patch_qt_scanmaster.py`), and the window answers MSAA
-  as a text box, which is what JAWS' own "UIA Edits" rule looks for before
-  it reads the text through UI Automation. Checked by recording speech
-  and reading NVDA's log, old build against new: Narrator said "Document
-  window" and now says "Document, Edit" and reads the characters as the
-  caret moves; JAWS read nothing of the text and now says "document
-  edit", echoes typing, reads the line on Enter, Up and Down, and the
-  characters on Left; NVDA reads typing, Enter and lines exactly as
-  before, and now hears "Document, edit" instead of "Document window"
-  on entering the editor.
-  `SCANMASTER_UIA_WINDOW=1` and `SCANMASTER_MSAA_OFF=1` (environment
-  variables) bring back the old answers, for comparing screen readers.
-
 ### Changed
-
-- **AI Tasks offers only models that suit each job.** Image descriptions
-  and OCR list only models that can read pictures; proofreading, layout,
-  grammar, the AI Assistant and the dictionary list chat models (no
-  embedding, speech, drawing or OCR-only models). Ollama, OpenRouter and
-  Mistral are asked what each model can do; for other providers the name
-  is read. If a provider's models can't be told apart, the whole list is
-  shown. Choosing a model without vision for an image job also now gives
-  a clear message naming the installed models that can read images,
-  instead of Ollama's "Multimodal data provided" error.
 
 - **Phase 1 dialog framework landed: F/R dialog migrated out of
   `main.rs` into a new `rust/scanmaster-app/src/dialogs/` module.**
