@@ -44,7 +44,8 @@ thread_local! {
 }
 
 /// Model lists fetched in the background: (provider key, models).
-static FETCHED: Mutex<Vec<(String, Result<Vec<String>, String>)>> = Mutex::new(Vec::new());
+/// (provider key, models, what each model can do as `ai_model_caps` lines).
+static FETCHED: Mutex<Vec<(String, Result<Vec<String>, String>, String)>> = Mutex::new(Vec::new());
 
 fn provider_label(task: AiTask) -> &'static str {
     match task {
@@ -172,11 +173,33 @@ fn cached_models(key: &str) -> Vec<String> {
     models
 }
 
+/// The models a job should be offered: those that can read pictures for the
+/// jobs that send pictures, chat models for the rest. Where the provider's
+/// own list has not said what each can do, the names are read; if nothing
+/// would be left, the whole list is offered rather than an empty one.
+fn models_for(task: usize, provider: &str) -> Vec<String> {
+    let all = cached_models(provider);
+    let known = crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting(&format!("prefs.ai_upload_model_caps.{provider}")))
+        .map(|t| crate::ai_model_caps::decode(&t))
+        .unwrap_or_default();
+    let needs_vision = AiTask::ALL[task].needs_vision();
+    let fitting: Vec<String> = all
+        .iter()
+        .filter(|m| crate::ai_model_caps::suits(known.get(*m).copied().unwrap_or_else(|| crate::ai_model_caps::guess(m)), needs_vision))
+        .cloned()
+        .collect();
+    if fitting.is_empty() { all } else { fitting }
+}
+
 /// Whether the provider's own model list has been fetched before.
 fn has_fetched(key: &str) -> bool {
-    crate::preferences_db_for_dialogs()
-        .and_then(|db| db.get_setting(&format!("prefs.ai_upload_models.{key}")))
-        .is_some_and(|s| !s.trim().is_empty())
+    // The list and what each model can do (lists saved before that was
+    // recorded are fetched again).
+    crate::preferences_db_for_dialogs().is_some_and(|db| {
+        db.get_setting(&format!("prefs.ai_upload_models.{key}")).is_some_and(|s| !s.trim().is_empty())
+            && db.get_setting(&format!("prefs.ai_upload_model_caps.{key}")).is_some()
+    })
 }
 
 /// Fills a task's model list for its provider, keeping the text typed.
@@ -196,7 +219,7 @@ fn fill_models(hwnd: HWND, i: usize, models: &[String]) {
 fn on_provider_changed(hwnd: HWND, i: usize) {
     let provider = effective_provider(hwnd, i);
     framework::set_control_text(item(hwnd, row_id(i, 3)), "");
-    fill_models(hwnd, i, &cached_models(&provider));
+    fill_models(hwnd, i, &models_for(i, &provider));
     framework::set_enabled(hwnd, row_id(i, 3), has_models(&provider));
     update_status(hwnd);
 }
@@ -228,7 +251,7 @@ pub(crate) fn load(hwnd: HWND) {
         }
         let effective = effective_provider(hwnd, i);
         framework::set_control_text(item(hwnd, row_id(i, 3)), "");
-        fill_models(hwnd, i, &cached_models(&effective));
+        fill_models(hwnd, i, &models_for(i, &effective));
         framework::set_control_text(item(hwnd, row_id(i, 3)), &model);
         framework::set_enabled(hwnd, row_id(i, 3), has_models(&effective));
     }
@@ -291,7 +314,7 @@ fn fetch(hwnd: HWND, providers: Vec<String>) {
     framework::set_control_text(item(hwnd, ID_STATUS), &format!("Fetching model lists from {} provider(s)...", providers.len()));
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
-        let results: Vec<(String, Result<Vec<String>, String>)> = providers
+        let results: Vec<(String, Result<Vec<String>, String>, String)> = providers
             .into_iter()
             .map(|key| {
                 let target = match key.as_str() {
@@ -299,7 +322,12 @@ fn fetch(hwnd: HWND, providers: Vec<String>) {
                     _ => crate::ai_upload::Target::Ai { provider: key.clone(), model: String::new() },
                 };
                 let list = crate::ai_upload::list_models(&target);
-                (key, list)
+                // What each model can do, so each job is offered the right kind.
+                let caps = match (&list, &target) {
+                    (Ok(names), crate::ai_upload::Target::Ai { .. }) => crate::ai_model_caps::fetch(&key, &crate::ai_upload::ai_config(&key, ""), names),
+                    _ => String::new(),
+                };
+                (key, list, caps)
             })
             .collect();
         *FETCHED.lock().unwrap() = results;
@@ -313,11 +341,12 @@ pub(crate) fn on_models_loaded(hwnd: HWND) {
     let results = std::mem::take(&mut *FETCHED.lock().unwrap());
     let db = crate::preferences_db_for_dialogs();
     let mut failed = Vec::new();
-    for (key, result) in &results {
+    for (key, result, caps) in &results {
         match result {
             Ok(models) => {
                 if let Some(db) = &db {
                     let _ = db.set_setting(&format!("prefs.ai_upload_models.{key}"), &models.join("\n"));
+                    let _ = db.set_setting(&format!("prefs.ai_upload_model_caps.{key}"), caps);
                 }
             }
             Err(e) => failed.push(format!("{key}: {e}")),
@@ -326,7 +355,7 @@ pub(crate) fn on_models_loaded(hwnd: HWND) {
     for i in 0..AiTask::ALL.len() {
         let provider = effective_provider(hwnd, i);
         if has_models(&provider) {
-            fill_models(hwnd, i, &cached_models(&provider));
+            fill_models(hwnd, i, &models_for(i, &provider));
         }
     }
     framework::set_enabled(hwnd, ID_REFRESH, true);

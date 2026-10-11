@@ -148,7 +148,7 @@ pub(crate) fn run(job: &UploadJob, progress: &dyn Fn(u32, u32), status: &dyn Fn(
     }
 }
 
-fn ai_config(provider: &str, model: &str) -> scanmaster_core::ai::AiProviderConfig {
+pub(crate) fn ai_config(provider: &str, model: &str) -> scanmaster_core::ai::AiProviderConfig {
     let db = crate::preferences_db_for_dialogs();
     let setting = |k: &str| db.as_ref().and_then(|d| d.get_setting(k)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let base_url = if provider == scanmaster_core::ai::provider_keys::OLLAMA {

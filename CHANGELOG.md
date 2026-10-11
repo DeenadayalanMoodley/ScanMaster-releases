@@ -43,6 +43,16 @@ everything from the 2.22.0 betas; the changes since beta.32 are below.
 
 ### Changed
 
+- **AI Tasks offers only models that suit each job.** Image descriptions
+  and OCR list only models that can read pictures; proofreading, layout,
+  grammar, the AI Assistant and the dictionary list chat models (no
+  embedding, speech, drawing or OCR-only models). Ollama, OpenRouter and
+  Mistral are asked what each model can do; for other providers the name
+  is read. If a provider's models can't be told apart, the whole list is
+  shown. Choosing a model without vision for an image job also now gives
+  a clear message naming the installed models that can read images,
+  instead of Ollama's "Multimodal data provided" error.
+
 - **Phase 1 dialog framework landed: F/R dialog migrated out of
   `main.rs` into a new `rust/scanmaster-app/src/dialogs/` module.**
   Tier 1 item 1 of `docs/plan-v2.22-phase1-dialogs.md`. Behavior

@@ -443,6 +443,11 @@ there is a <strong>provider</strong> list and a <strong>model</strong> box:</p>
   provider&rsquo;s own list has been fetched, its model box offers well-known models and the model chosen
   for that provider on the AI page, and the page fetches the lists in the background when it opens, for
   providers that have an API key. You can always type a model name.</dd>
+  <dt>Models offered for each job</dt>
+  <dd>Image descriptions and OCR list only models that can read pictures; the other jobs list chat models,
+  leaving out embedding, speech, drawing and OCR-only models, so you cannot pick a model that does not
+  suit the job. Ollama, OpenRouter and Mistral say what each model can do; for other providers it is
+  worked out from the model&rsquo;s name. If the models cannot be told apart, the whole list is shown.</dd>
 </dl>
 
 <h2 id="advanced">Advanced</h2>
