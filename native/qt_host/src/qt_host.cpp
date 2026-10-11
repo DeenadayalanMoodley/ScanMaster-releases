@@ -41,6 +41,7 @@
 #ifdef _WIN32
 #  include <windows.h>
 #  include <commctrl.h>  // SetWindowSubclass
+#  include <oleacc.h>     // CreateStdAccessibleProxyW, LresultFromObject
 #endif
 
 namespace {
@@ -82,6 +83,36 @@ QVector<SmqhEditor*>& uiaEditors()
     return vec;
 }
 
+// Every editor, so MSAA questions about its window can be answered whether or
+// not the host installed a UIA callback.
+QVector<SmqhEditor*>& allEditors()
+{
+    static QVector<SmqhEditor*> vec;
+    return vec;
+}
+
+#ifdef _WIN32
+// What the window answers MSAA (IAccessible) clients with. Qt 6 only speaks
+// UI Automation, so an MSAA client (JAWS looks at the MSAA role first) was
+// told the window is a plain window and went no further. JAWS' own rules
+// ("UIA Edits": a window that supports UI Automation and has the MSAA role
+// Text) then read it through UI Automation, as Narrator does. Windows' own
+// proxy for the "Edit" class gives the Text role, the right state and the
+// focus; the text itself is read through UI Automation.
+bool answerMsaaClient(HWND hwnd, WPARAM wParam, qintptr* result)
+{
+    if (qEnvironmentVariableIsSet("SCANMASTER_MSAA_OFF")) return false;
+    IAccessible* acc = nullptr;
+    const HRESULT hr = CreateStdAccessibleProxyW(hwnd, L"Edit", OBJID_CLIENT, IID_IAccessible, reinterpret_cast<void**>(&acc));
+    if (FAILED(hr) || !acc) return false;
+    const LRESULT lr = LresultFromObject(IID_IAccessible, wParam, acc);
+    acc->Release();
+    if (static_cast<LONG>(lr) < 0) return false;
+    if (result) *result = static_cast<qintptr>(lr);
+    return true;
+}
+#endif
+
 class SmqhUiaEventFilter : public QAbstractNativeEventFilter {
 public:
     bool nativeEventFilter(const QByteArray& eventType, void* message,
@@ -93,6 +124,16 @@ public:
         }
         MSG* msg = static_cast<MSG*>(message);
         if (!msg || msg->message != WM_GETOBJECT) return false;
+
+        // MSAA: the editor's own window answers as a text box.
+        if (static_cast<LONG>(msg->lParam) == static_cast<LONG>(OBJID_CLIENT)) {
+            for (SmqhEditor* ed : allEditors()) {
+                if (ed && ed->isEditorWindow(msg->hwnd)) {
+                    if (answerMsaaClient(msg->hwnd, msg->wParam, result)) return true;
+                    break;
+                }
+            }
+        }
 
         // Log every WM_GETOBJECT so we can see whether NVDA even
         // queries the widget and what OBJID it asks for.
@@ -168,6 +209,15 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
     ensureQApplication();
 
     m_edit = new QTextEdit();
+    allEditors().append(this);
+    ensureUiaFilterInstalled();
+    // Screen readers (Narrator, JAWS) say this name with the control type;
+    // it used to be the window title.
+    m_edit->setAccessibleName(QStringLiteral("Document"));
+    // SCANMASTER_UIA_WINDOW=1 gives back the old answer for UI Automation (a
+    // window, not an edit), for comparing screen readers.
+    if (qEnvironmentVariableIsSet("SCANMASTER_UIA_WINDOW"))
+        m_edit->setProperty("smqhWindowControl", true);
     m_edit->setAcceptRichText(true);
     m_edit->setReadOnly(false);
 
@@ -199,6 +249,9 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
         SetWindowLongPtrW(child, GWL_EXSTYLE,
             GetWindowLongPtrW(child, GWL_EXSTYLE) & ~(WS_EX_APPWINDOW | WS_EX_TOOLWINDOW));
         SetParent(child, parent);
+        // An MSAA client reads a window's text as its value; the title Qt gave
+        // it ("ScanMaster") is not the document's text.
+        SetWindowTextW(child, L"");
         SetWindowPos(child, nullptr, x, y, w, h,
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         // Tell IsDialogMessageW to leave our widget alone - see the
@@ -287,6 +340,7 @@ void SmqhEditor::onContextMenuRequested(const QPoint& viewportPos)
 SmqhEditor::~SmqhEditor()
 {
     uiaEditors().removeAll(this);
+    allEditors().removeAll(this);
     loadHtmlCancel();
     if (m_edit) {
         m_edit->deleteLater();
@@ -305,6 +359,16 @@ void SmqhEditor::installUiaFilter(smqh_wm_getobject_cb_t cb, void* user_data)
     } else {
         uiaEditors().removeAll(this);
     }
+}
+
+bool SmqhEditor::isEditorWindow(void* hwnd) const
+{
+#ifdef _WIN32
+    return hwnd && m_qwindow && reinterpret_cast<HWND>(m_qwindow->winId()) == reinterpret_cast<HWND>(hwnd);
+#else
+    (void)hwnd;
+    return false;
+#endif
 }
 
 bool SmqhEditor::ownsHwnd(void* hwnd) const
@@ -1899,8 +1963,8 @@ bool SmqhEditor::printRender(int page, int srcY, int srcH, int outW, int outH, u
         const int destBottom = int(std::lround((y + h) * ky));
         const int destH = qMax(1, qMin(outH, destBottom) - destTop);
         if (destTop >= outH) break;
-        const QImage small = tile.scaled(outW, destH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        memcpy(bgra + size_t(destTop) * outW * 4, small.constBits(), size_t(destH) * outW * 4);
+        const QImage shrunk = tile.scaled(outW, destH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        memcpy(bgra + size_t(destTop) * outW * 4, shrunk.constBits(), size_t(destH) * outW * 4);
     }
     return true;
 }

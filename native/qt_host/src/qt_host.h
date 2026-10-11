@@ -175,6 +175,8 @@ public:
     // by the widget/viewport - used by the native event filter to
     // scope its WM_GETOBJECT intercept to just our widget's windows.
     bool ownsHwnd(void* hwnd) const;
+    // The editor's own native window (not a child of it).
+    bool isEditorWindow(void* hwnd) const;
 
     smqh_wm_getobject_cb_t uiaCallback() const { return m_uia_cb; }
     void* uiaCallbackUser() const { return m_uia_cb_user; }

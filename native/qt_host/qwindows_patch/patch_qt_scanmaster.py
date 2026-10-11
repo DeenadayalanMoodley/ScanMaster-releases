@@ -32,6 +32,11 @@ The additions:
    headers; RangeFromChild maps a cell back to its text (NVDA's table
    navigation); Qt's cell/frame markers (U+FDD0/U+FDD1) read as line
    breaks, and the caret on one is a blank line.
+7. The editor is a top-level widget (hosted in the frame with SetParent),
+   which Qt reports as a UIA *window*. Narrator and JAWS go by control
+   type, so an editable text accessible is reported as an *edit*
+   (`patch_main_provider`). A QObject property `smqhWindowControl` set
+   to true on the widget brings the old behaviour back.
 """
 
 import argparse
@@ -41,6 +46,31 @@ from pathlib import Path
 
 TARGET_RELATIVE = "src/plugins/platforms/windows/uiautomation/qwindowsuiatextrangeprovider.cpp"
 TEXT_PROVIDER_RELATIVE = "src/plugins/platforms/windows/uiautomation/qwindowsuiatextprovider.cpp"
+MAIN_PROVIDER_RELATIVE = "src/plugins/platforms/windows/uiautomation/qwindowsuiamainprovider.cpp"
+
+
+def patch_main_provider(source: Path) -> None:
+    """Report an editable-text top-level widget as an edit, not a window."""
+    path = source / MAIN_PROVIDER_RELATIVE
+    text = path.read_text(encoding="utf-8")
+    old = "    bool topLevelWindow = accessible->parent() && (accessible->parent()->role() == QAccessible::Application);\n"
+    marker = "smqhWindowControl"
+    if marker in text:
+        return
+    if text.count(old) != 1:
+        raise RuntimeError(f"Source mismatch: expected exactly one occurrence of {old[:90]!r}")
+    new = old + (
+        "    // ScanMaster patch: the editor is a top-level widget hosted in the\n"
+        "    // frame; it is an edit, not a window (Narrator and JAWS go by the\n"
+        "    // control type). The property smqhWindowControl restores the old answer.\n"
+        "    if (topLevelWindow && accessible->role() == QAccessible::EditableText) {\n"
+        "        const QObject *smqhObject = accessible->object();\n"
+        "        if (!smqhObject || !smqhObject->property(\"smqhWindowControl\").toBool())\n"
+        "            topLevelWindow = false;\n"
+        "    }\n"
+    )
+    text = text.replace(old, new, 1)
+    path.write_text(text, encoding="utf-8")
 
 
 def patch(source: Path) -> None:
@@ -286,10 +316,18 @@ def patch(source: Path) -> None:
     )
     provider.write_text(ptext, encoding="utf-8")
 
+    patch_main_provider(source)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path,
                         help="root of a patched Qt 6.11.2 source tree "
                              "(BookMaster's patch already applied)")
-    patch(parser.parse_args().source)
+    parser.add_argument("--main-provider-only", action="store_true",
+                        help="apply only step 7 to a tree that already has the other patches")
+    args = parser.parse_args()
+    if args.main_provider_only:
+        patch_main_provider(args.source)
+    else:
+        patch(args.source)
