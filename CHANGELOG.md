@@ -5,6 +5,24 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.2] - 2026-10-12
+
+### Fixed
+
+- **Narrator threw the caret back after the first typed letter.** Typing
+  "This is a test" with Narrator running gave "his is a testT": Narrator
+  keeps the text position it took while the document was empty and
+  selects it after the first letter, so the rest of the line went in front
+  of that letter. The editor now ignores a select request on a text
+  position made before the text last changed (step 9 of
+  `patch_qt_scanmaster.py`). Reproduced with a script that does what
+  Narrator does: the old build scrambled the line every time, the new one
+  types it correctly.
+- **The paragraph unit was the whole document.** For screen readers that
+  ask for the current paragraph (Narrator does), the second line of a
+  document came back together with the first. A paragraph now ends at a
+  line break or a table cell boundary (step 8).
+
 ## [2.22.1] - 2026-10-11
 
 ### Fixed
