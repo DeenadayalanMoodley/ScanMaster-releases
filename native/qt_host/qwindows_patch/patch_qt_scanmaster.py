@@ -37,6 +37,8 @@ The additions:
    type, so an editable text accessible is reported as an *edit*
    (`patch_main_provider`). A QObject property `smqhWindowControl` set
    to true on the widget brings the old behaviour back.
+8. The Paragraph text unit had no separator in Qt, so a paragraph was the
+   whole document (`patch_paragraph_unit`); Narrator asks for it.
 """
 
 import argparse
@@ -47,6 +49,23 @@ from pathlib import Path
 TARGET_RELATIVE = "src/plugins/platforms/windows/uiautomation/qwindowsuiatextrangeprovider.cpp"
 TEXT_PROVIDER_RELATIVE = "src/plugins/platforms/windows/uiautomation/qwindowsuiatextprovider.cpp"
 MAIN_PROVIDER_RELATIVE = "src/plugins/platforms/windows/uiautomation/qwindowsuiamainprovider.cpp"
+
+
+def patch_paragraph_unit(source: Path) -> None:
+    """Make TextUnit_Paragraph end at a line break (stock Qt: the whole text)."""
+    path = source / "src/plugins/platforms/windows/uiautomation/qwindowsuiautils.cpp"
+    text = path.read_text(encoding="utf-8")
+    if "smqhParagraph" in text:
+        return
+    nl = "\\n"  # the two characters backslash-n, as written in the C++ source
+    old = "            || ((unit == TextUnit_Line) && (ch.toLatin1() == '" + nl + "'));\n"
+    if text.count(old) != 1:
+        raise RuntimeError(f"Source mismatch: expected exactly one occurrence of {old[:90]!r}")
+    new = ("            || ((unit == TextUnit_Line) && (ch.toLatin1() == '" + nl + "'))\n"
+           "            // ScanMaster patch (smqhParagraph): a paragraph ends at a line break\n"
+           "            // or a table cell/frame marker, not at the end of the document.\n"
+           "            || ((unit == TextUnit_Paragraph) && (ch == QChar(u'" + nl + "') || ch.unicode() == 0xFDD0 || ch.unicode() == 0xFDD1));\n")
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
 def patch_main_provider(source: Path) -> None:
@@ -317,6 +336,7 @@ def patch(source: Path) -> None:
     provider.write_text(ptext, encoding="utf-8")
 
     patch_main_provider(source)
+    patch_paragraph_unit(source)
 
 
 if __name__ == "__main__":
@@ -329,5 +349,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.main_provider_only:
         patch_main_provider(args.source)
+        patch_paragraph_unit(args.source)
     else:
         patch(args.source)
