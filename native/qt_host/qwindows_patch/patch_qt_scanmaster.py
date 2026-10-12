@@ -68,6 +68,50 @@ def patch_paragraph_unit(source: Path) -> None:
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
+def patch_stale_select(source: Path) -> None:
+    """Ignore Select() on a range made before the text last changed.
+
+    Narrator keeps the range it made for an empty document and selects it
+    after the first typed letter, throwing the caret back to the start, so
+    the rest of the line is typed before that letter."""
+    base = source / "src/plugins/platforms/windows/uiautomation"
+    header = base / "qwindowsuiatextrangeprovider.h"
+    cpp = base / "qwindowsuiatextrangeprovider.cpp"
+    h = header.read_text(encoding="utf-8")
+    c = cpp.read_text(encoding="utf-8")
+    if "m_smqhLength" in h:
+        return
+    old_h = "    int m_endOffset;\n"
+    old_ctor = "    m_endOffset(endOffset)\n{\n"
+    old_sel = "    // unselects all and adds a new selection\n    unselect();\n"
+    for text, old in ((h, old_h), (c, old_ctor), (c, old_sel)):
+        if text.count(old) != 1:
+            raise RuntimeError(f"Source mismatch: expected exactly one occurrence of {old[:90]!r}")
+    h = h.replace(old_h, old_h + "    int m_smqhLength = -1; // text length when this range was made\n", 1)
+    c = c.replace(old_ctor, old_ctor +
+        "    if (QAccessibleInterface *smqhAccessible = accessibleInterface()) {\n"
+        "        if (QAccessibleTextInterface *smqhText = smqhAccessible->textInterface())\n"
+        "            m_smqhLength = smqhText->characterCount();\n"
+        "    }\n", 1)
+    c = c.replace(old_sel,
+        "    // ScanMaster patch: a range made before the text changed is stale; selecting\n"
+        "    // it would move the caret back to where the text used to end.\n"
+        "    if (m_smqhLength >= 0 && textInterface->characterCount() != m_smqhLength)\n"
+        "        return S_OK;\n" + old_sel, 1)
+    nl = "\n"
+    old_clone = ("    *pRetVal = makeComObject<QWindowsUiaTextRangeProvider>(id(), m_startOffset, m_endOffset).Detach();" + nl
+                 + "    return S_OK;" + nl + "}" + nl + nl + "// Two ranges")
+    if c.count(old_clone) != 1:
+        raise RuntimeError("Source mismatch: Clone")
+    c = c.replace(old_clone,
+        "    auto smqhClone = makeComObject<QWindowsUiaTextRangeProvider>(id(), m_startOffset, m_endOffset);" + nl
+        + "    smqhClone->m_smqhLength = m_smqhLength; // a copy of a stale range is stale" + nl
+        + "    *pRetVal = smqhClone.Detach();" + nl
+        + "    return S_OK;" + nl + "}" + nl + nl + "// Two ranges", 1)
+    header.write_text(h, encoding="utf-8")
+    cpp.write_text(c, encoding="utf-8")
+
+
 def patch_main_provider(source: Path) -> None:
     """Report an editable-text top-level widget as an edit, not a window."""
     path = source / MAIN_PROVIDER_RELATIVE
@@ -337,6 +381,7 @@ def patch(source: Path) -> None:
 
     patch_main_provider(source)
     patch_paragraph_unit(source)
+    patch_stale_select(source)
 
 
 if __name__ == "__main__":
@@ -350,5 +395,6 @@ if __name__ == "__main__":
     if args.main_provider_only:
         patch_main_provider(args.source)
         patch_paragraph_unit(args.source)
+        patch_stale_select(args.source)
     else:
         patch(args.source)
