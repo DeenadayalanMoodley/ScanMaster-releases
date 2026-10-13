@@ -182,6 +182,85 @@ def patch_line_units(source: Path) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+SMQH_SCROLL = r'''    // ScanMaster patch (smqhScroll): Qt's scrollToSubstring moves the caret to
+    // the range. Scrolling a range into view must not: Narrator scrolls the
+    // range it holds into view as you type, which threw the caret back to
+    // where that range was.
+    if (QTextEdit *smqhEdit = qobject_cast<QTextEdit *>(accessible->object())) {
+        QTextCursor smqhCursor(smqhEdit->document());
+        smqhCursor.setPosition(qBound(0, m_startOffset, qMax(0, smqhEdit->document()->characterCount() - 1)));
+        const QRect smqhRect = smqhEdit->cursorRect(smqhCursor);
+        const int smqhHeight = smqhEdit->viewport()->height();
+        if (smqhRect.top() < 0 || smqhRect.bottom() > smqhHeight) {
+            QScrollBar *smqhBar = smqhEdit->verticalScrollBar();
+            smqhBar->setValue(smqhBar->value() + smqhRect.top() - (alignToTop ? 0 : smqhHeight - smqhRect.height()));
+        }
+        return S_OK;
+    }
+'''
+
+
+SMQH_RECENT_EDIT_HELPER = r'''
+// ScanMaster patch (smqhRecentEdit): true while the text was changed a moment
+// ago. Narrator selects (a collapsed range at the start of the document or the
+// line) right after each typed letter, which put the caret there and the rest
+// of the line in front of the first letter; a select that close to typing is
+// not the user's.
+static QElapsedTimer s_smqhEditClock;
+static bool s_smqhEdited = false;
+static QPointer<QTextDocument> s_smqhDocument;
+
+static bool smqhRecentlyEdited(QAccessibleInterface *accessible)
+{
+    QTextEdit *edit = qobject_cast<QTextEdit *>(accessible->object());
+    if (!edit)
+        return false;
+    QTextDocument *doc = edit->document();
+    if (s_smqhDocument != doc) {
+        s_smqhDocument = doc;
+        QObject::connect(doc, &QTextDocument::contentsChanged, doc, [] {
+            s_smqhEditClock.restart();
+            s_smqhEdited = true;
+        });
+    }
+    return s_smqhEdited && s_smqhEditClock.elapsed() < 700;
+}
+
+'''
+
+
+def patch_recent_edit(source: Path) -> None:
+    """Ignore a UIA Select() that comes right after the text changed."""
+    path = source / "src/plugins/platforms/windows/uiautomation/qwindowsuiatextrangeprovider.cpp"
+    text = path.read_text(encoding="utf-8")
+    if "smqhRecentlyEdited" in text:
+        return
+    anchor_inc = "#include <QtWidgets/QScrollBar>\n"
+    anchor_sel = "    // ScanMaster patch: a range made before the text changed is stale; selecting\n"
+    for anchor in (anchor_inc, anchor_sel):
+        if text.count(anchor) != 1:
+            raise RuntimeError(f"Source mismatch: expected exactly one occurrence of {anchor[:90]!r}")
+    text = text.replace(anchor_inc, anchor_inc + "#include <QtCore/QElapsedTimer>\n#include <QtCore/QPointer>\n#include <QtGui/QTextDocument>\n"
+                        + SMQH_RECENT_EDIT_HELPER, 1)
+    text = text.replace(anchor_sel, "    if (smqhRecentlyEdited(accessible))\n        return S_OK;\n" + anchor_sel, 1)
+    path.write_text(text, encoding="utf-8")
+
+
+def patch_scroll_into_view(source: Path) -> None:
+    """ScrollIntoView must scroll, not move the caret."""
+    path = source / "src/plugins/platforms/windows/uiautomation/qwindowsuiatextrangeprovider.cpp"
+    text = path.read_text(encoding="utf-8")
+    if "smqhScroll" in text:
+        return
+    old = "    textInterface->scrollToSubstring(m_startOffset, m_endOffset);\n    return S_OK;\n"
+    if text.count(old) != 1:
+        raise RuntimeError(f"Source mismatch: expected exactly one occurrence of {old[:90]!r}")
+    text = text.replace(old, SMQH_SCROLL + old, 1)
+    if "#include <QtWidgets/QScrollBar>" not in text:
+        text = text.replace('#include "scanmaster_table_p.h"\n', '#include "scanmaster_table_p.h"\n#include <QtWidgets/QScrollBar>\n', 1)
+    path.write_text(text, encoding="utf-8")
+
+
 def patch_paragraph_unit(source: Path) -> None:
     """Make TextUnit_Paragraph end at a line break (stock Qt: the whole text)."""
     path = source / "src/plugins/platforms/windows/uiautomation/qwindowsuiautils.cpp"
@@ -514,6 +593,8 @@ def patch(source: Path) -> None:
     patch_paragraph_unit(source)
     patch_stale_select(source)
     patch_line_units(source)
+    patch_scroll_into_view(source)
+    patch_recent_edit(source)
 
 
 if __name__ == "__main__":
@@ -529,5 +610,7 @@ if __name__ == "__main__":
         patch_paragraph_unit(args.source)
         patch_stale_select(args.source)
         patch_line_units(args.source)
+        patch_scroll_into_view(args.source)
+        patch_recent_edit(args.source)
     else:
         patch(args.source)
