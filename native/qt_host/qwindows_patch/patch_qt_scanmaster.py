@@ -51,6 +51,137 @@ TEXT_PROVIDER_RELATIVE = "src/plugins/platforms/windows/uiautomation/qwindowsuia
 MAIN_PROVIDER_RELATIVE = "src/plugins/platforms/windows/uiautomation/qwindowsuiamainprovider.cpp"
 
 
+SMQH_LINE_HELPER = r'''
+// ScanMaster patch (smqhLineUnits): the bounds of the visual (wrapped) line at
+// `pos`, the same lines ExpandToEnclosingUnit gives; a blank line is one
+// separator long so that stepping can pass it.
+static void smqhLineBounds(QAccessibleTextInterface *ti, const QString &text, int pos, int *s, int *e)
+{
+    const int len = text.size();
+    pos = qBound(0, pos, len);
+    auto isSep = [](QChar ch) { return ch == QChar(u'\n') || ch.unicode() == 0xFDD0 || ch.unicode() == 0xFDD1; };
+    if (pos < len && isSep(text[pos]) && (pos == 0 || isSep(text[pos - 1]))) {
+        *s = pos;
+        *e = pos + 1;
+        return;
+    }
+    int ls = -1, le = -1;
+    ti->textAtOffset(qBound(0, pos, len - 1), QAccessible::LineBoundary, &ls, &le);
+    if (ls >= 0 && le > ls && le <= len) {
+        if (le < len && text[le - 1] != QChar(u'\n') && text[le] == QChar(u'\n'))
+            ++le;
+        *s = ls;
+        *e = le;
+        return;
+    }
+    int s0 = pos < len ? pos : len - 1;
+    while (s0 > 0 && !isSep(text[s0 - 1]))
+        --s0;
+    int e0 = pos;
+    while (e0 < len && !isSep(text[e0]))
+        ++e0;
+    if (e0 < len)
+        ++e0;
+    *s = s0;
+    *e = qMax(e0, s0 + 1);
+}
+
+'''
+
+SMQH_LINE_MOVE = r'''    if (unit == TextUnit_Line) {
+        // ScanMaster patch (smqhLineUnits): move by visual lines, as
+        // ExpandToEnclosingUnit counts them, not by whole paragraphs. A wrapped
+        // line leaves out the space it wrapped at, so the next line starts a
+        // little after this one ends.
+        const QString smqhText = textInterface->text(0, len);
+        int &position = endpoint == TextPatternRangeEndpoint_Start ? m_startOffset : m_endOffset;
+        int p = qBound(0, position, len);
+        int moved = 0;
+        int ls = 0, le = 0;
+        auto nextStart = [&](int s, int e) {
+            for (int q = e; q < len; ++q) {
+                int a = 0, b = 0;
+                smqhLineBounds(textInterface, smqhText, q, &a, &b);
+                if (a > s)
+                    return a;
+            }
+            return len;
+        };
+        while (moved < qAbs(count)) {
+            if (count > 0) {
+                smqhLineBounds(textInterface, smqhText, p, &ls, &le);
+                if (endpoint == TextPatternRangeEndpoint_Start) {
+                    const int next = nextStart(ls, le);
+                    if (next >= len)
+                        break;
+                    p = next;
+                } else if (p < le) {
+                    p = le;
+                } else {
+                    const int next = nextStart(ls, le);
+                    if (next >= len)
+                        break;
+                    smqhLineBounds(textInterface, smqhText, next, &ls, &le);
+                    p = le;
+                }
+            } else {
+                if (p <= 0)
+                    break;
+                smqhLineBounds(textInterface, smqhText, endpoint == TextPatternRangeEndpoint_Start ? p : p - 1, &ls, &le);
+                if (endpoint == TextPatternRangeEndpoint_Start) {
+                    if (ls < p) {
+                        p = ls;
+                    } else {
+                        smqhLineBounds(textInterface, smqhText, p - 1, &ls, &le);
+                        p = ls;
+                    }
+                } else {
+                    if (ls <= 0) {
+                        p = 0;
+                    } else {
+                        smqhLineBounds(textInterface, smqhText, ls - 1, &ls, &le);
+                        p = le;
+                    }
+                }
+            }
+            ++moved;
+        }
+        if (count < 0)
+            moved = -moved;
+        position = p;
+        if (endpoint == TextPatternRangeEndpoint_Start) {
+            if (m_endOffset < m_startOffset)
+                m_endOffset = m_startOffset;
+        } else if (m_startOffset > m_endOffset) {
+            m_startOffset = m_endOffset;
+        }
+        *pRetVal = moved;
+        return S_OK;
+    }
+
+'''
+
+
+def patch_line_units(source: Path) -> None:
+    """Move text ranges by visual lines (stock Qt: by paragraphs), matching
+    ExpandToEnclosingUnit, so a screen reader that steps through lines sees a
+    wrapped paragraph as the several lines it is."""
+    path = source / "src/plugins/platforms/windows/uiautomation/qwindowsuiatextrangeprovider.cpp"
+    text = path.read_text(encoding="utf-8")
+    if "smqhLineBounds" in text:
+        return
+    anchor_fn = "// Moves an endpoint an specific number of units.\n"
+    anchor_move = ("    if (unit == TextUnit_Character) {\n"
+                   "        if (endpoint == TextPatternRangeEndpoint_Start) {\n"
+                   "            int boundedValue")
+    for anchor in (anchor_fn, anchor_move):
+        if text.count(anchor) != 1:
+            raise RuntimeError(f"Source mismatch: expected exactly one occurrence of {anchor[:90]!r}")
+    text = text.replace(anchor_fn, SMQH_LINE_HELPER + anchor_fn, 1)
+    text = text.replace(anchor_move, SMQH_LINE_MOVE + anchor_move, 1)
+    path.write_text(text, encoding="utf-8")
+
+
 def patch_paragraph_unit(source: Path) -> None:
     """Make TextUnit_Paragraph end at a line break (stock Qt: the whole text)."""
     path = source / "src/plugins/platforms/windows/uiautomation/qwindowsuiautils.cpp"
@@ -382,6 +513,7 @@ def patch(source: Path) -> None:
     patch_main_provider(source)
     patch_paragraph_unit(source)
     patch_stale_select(source)
+    patch_line_units(source)
 
 
 if __name__ == "__main__":
@@ -396,5 +528,6 @@ if __name__ == "__main__":
         patch_main_provider(args.source)
         patch_paragraph_unit(args.source)
         patch_stale_select(args.source)
+        patch_line_units(args.source)
     else:
         patch(args.source)
