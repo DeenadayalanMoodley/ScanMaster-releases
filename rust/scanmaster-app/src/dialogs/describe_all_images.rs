@@ -58,6 +58,8 @@ struct Run {
     failed: usize,
     first_error: Option<String>,
     provider: String,
+    /// Images in the document when the run began.
+    image_count: usize,
 }
 
 thread_local! {
@@ -215,6 +217,7 @@ fn start(hwnd: HWND) {
     if images.is_empty() {
         return message(hwnd, "This document has no images.");
     }
+    let image_count = images.len();
     if only_missing {
         images.retain(|i| !i.2);
         if images.is_empty() {
@@ -228,6 +231,7 @@ fn start(hwnd: HWND) {
             jobs: images.iter().map(|(p, b, had)| Job { position: *p, fingerprint: fingerprint(b), had_alt: *had }).collect(),
             length: Some(length),
             provider: format!("{} ({})", configured.provider_name, configured.cfg.model),
+            image_count,
             ..Default::default()
         }
     });
@@ -267,12 +271,19 @@ fn start(hwnd: HWND) {
 }
 
 /// Finds a job's image now: where it was, or wherever its picture moved.
-fn locate(editor: &dyn crate::editor_backend::EditorBackend, job: &Job) -> Option<i32> {
+fn locate(editor: &dyn crate::editor_backend::EditorBackend, job: &Job, image_count: usize) -> Option<i32> {
     let matches = |p: i32| editor.image_at(p).is_some_and(|i| fingerprint(&i.bytes) == job.fingerprint);
     if matches(job.position) {
         return Some(job.position);
     }
-    image_positions(editor).into_iter().find(|p| matches(*p))
+    if let Some(p) = image_positions(editor).into_iter().find(|p| matches(*p)) {
+        return Some(p);
+    }
+    // The editor hands back an image's bytes in another encoding once it has
+    // drawn the picture (the original file before, a PNG after), so the
+    // fingerprint no longer matches although it is the same image: when no
+    // image has come or gone, the picture is still where it was.
+    (image_positions(editor).len() == image_count && editor.image_at(job.position).is_some()).then_some(job.position)
 }
 
 fn apply_pending(hwnd: HWND) {
@@ -294,8 +305,9 @@ fn apply_pending(hwnd: HWND) {
             };
             let Some(job) = run.jobs.get(index) else { return };
             let length = run.length.unwrap_or(Length::Short);
+            let image_count = run.image_count;
             let applied = crate::with_active_editor(|editor| {
-                let position = locate(editor, job)?;
+                let position = locate(editor, job, image_count)?;
                 if length == Length::Short {
                     return Some(editor.set_image_alt_text_at(position, text.trim()));
                 }
@@ -325,7 +337,7 @@ fn apply_pending(hwnd: HWND) {
     RUN.with(|r| {
         let run = r.borrow();
         let finished = run.done + run.failed;
-        set(hwnd, ID_STATUS, &format!("Described {} of {} image(s) with {}…", finished, run.jobs.len(), run.provider));
+        set(hwnd, ID_STATUS, &format!("Described {} of {} image(s) with {}{}…", run.done, run.jobs.len(), run.provider, if run.failed > 0 { format!(" ({finished} tried, {} failed)", run.failed) } else { String::new() }));
     });
 }
 

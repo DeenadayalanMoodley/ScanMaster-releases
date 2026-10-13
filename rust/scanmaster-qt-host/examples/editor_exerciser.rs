@@ -397,6 +397,46 @@ fn main() -> ExitCode {
             !editor.set_image_alt_text_at(0, "x"),
             || "unexpectedly succeeded on plain text".into());
 
+        // Describe All Images: several images, alt text set through the
+        // element positions (last first), then read back and saved.
+        // Loaded the way a real document is: HTML with one placeholder per image.
+        let page = "<html><body><p>one</p><p>\u{FFFC}</p><p>two</p><p>\u{FFFC}</p><p>three</p><p>\u{FFFC}</p></body></html>";
+        let imgs: Vec<scanmaster_qt_host::LoadImage<'_>> = (0..3)
+            .map(|_| scanmaster_qt_host::LoadImage { bytes: bmp, alt: None, width: 0, height: 0 })
+            .collect();
+        editor.load_html_document(page, &imgs).ok();
+        pump(&host, 2);
+        let first_bytes = editor.image_at(4).map(|i| i.0);
+        for _ in 0..30 { pump(&host, 1); }
+        editor.set_selection(10, 10);
+        for _ in 0..30 { pump(&host, 1); }
+        {
+            // Drawing the images makes Qt decode them.
+            editor.print_begin(100, 100, 600, 800);
+            let mut buf = vec![0u8; 600 * 800 * 4];
+            editor.print_render(0, 0, 800, 600, 800, &mut buf);
+            editor.print_end();
+        }
+        let later_bytes = editor.image_at(4).map(|i| i.0);
+        println!("  image bytes first {} later {} same {}", first_bytes.as_ref().map_or(0, |b| b.len()), later_bytes.as_ref().map_or(0, |b| b.len()), first_bytes == later_bytes);
+        let positions: Vec<i32> = editor.elements().into_iter().filter(|e| e.1 == 3).map(|e| e.0).collect();
+        report.check("elements finds the three images", positions.len() == 3, || format!("got {positions:?}"));
+        for (n, p) in positions.iter().enumerate().rev() {
+            let ok = editor.set_image_alt_text_at(*p, &format!("described {n}"));
+            report.check("describe-all: set alt returns true", ok, || format!("position {p}"));
+        }
+        pump(&host, 1);
+        for p in &positions {
+            println!("  positions {positions:?}: image_at({p}) alt = {:?}", editor.image_at(*p).map(|i| i.1));
+        }
+        println!("  plain {:?}; elements {:?}; image_at(3) {:?}; image_at(8) {:?}", editor.plain_text(), editor.elements(), editor.image_at(3).map(|i| i.1), editor.image_at(8).map(|i| i.1));
+        let html = editor.structured_html();
+        for n in 0..3 {
+            report.check("describe-all: alt text is in the saved html",
+                html.contains(&format!("alt=\"described {n}\"")),
+                || format!("html: {html}"));
+        }
+
         // --- clipboard: copy/cut/paste round-trip ---
         editor.set_plain_text("clipboard sample").ok();
         pump(&host, 1);
