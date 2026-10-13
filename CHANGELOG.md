@@ -5,6 +5,29 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.3] - 2026-10-13
+
+### Fixed
+
+- **Describe All Images could report every image done and set none.** Each
+  description is matched to its image by the image's bytes, and the editor
+  gives an image's bytes back in another encoding once it has drawn the
+  picture, so the match failed. When no image has been added or removed
+  during the run, a description now goes to the image at its original
+  position. The progress line also counted failed images as described; it
+  now counts only the ones described and says how many failed.
+- **Narrator saw a wrapped paragraph as one long line.** Asked which line
+  the caret is on, the editor gave the wrapped line, but when a screen
+  reader stepped to the next or previous line it stepped by whole
+  paragraphs, so the two answers disagreed. Both now use the wrapped lines
+  (step 10 of `patch_qt_scanmaster.py`).
+- **Scrolling a range into view moved the caret.** Qt's UI Automation
+  `ScrollIntoView` put the real caret at the range; Narrator calls it as
+  you type. It now only scrolls (step 11).
+- **Narrator's select right after typing threw the caret to the start.** A
+  select that arrives within 0.7 seconds of a text change is ignored
+  (step 12).
+
 ## [2.22.2] - 2026-10-12
 
 ### Fixed
