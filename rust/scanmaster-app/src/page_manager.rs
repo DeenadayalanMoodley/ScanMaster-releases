@@ -358,6 +358,29 @@ pub(crate) fn delete_page(editor: &dyn EditorBackend) {
     editor.replace_range(SelectionRange { start, end: delete_end }, "");
 }
 
+/// `pages` with the pages at `a` and `b` exchanged, every block of each intact.
+pub(crate) fn pages_swapped(pages: &[scanmaster_core::Page], a: usize, b: usize) -> Vec<scanmaster_core::Page> {
+    let mut out = pages.to_vec();
+    if a < out.len() && b < out.len() {
+        out.swap(a, b);
+    }
+    out
+}
+
+/// Exchanges pages `p_idx` and `q_idx` through the document model and loads the
+/// result back. False (nothing changed) when the editor's pages don't match
+/// the page count, in which case the caller falls back to moving text.
+fn move_pages_structured(editor: &dyn EditorBackend, count: i32, p_idx: i32, q_idx: i32) -> bool {
+    let (doc, image_data) = editor.extract_document();
+    if doc.pages.len() != count as usize {
+        return false;
+    }
+    let pages = pages_swapped(&doc.pages, p_idx as usize, q_idx as usize);
+    editor.load_pages(&pages, Some(&image_data));
+    editor.mark_dirty();
+    true
+}
+
 /// Move the current page up or down. Direct port of C# `PageMove`.
 ///
 /// Real bug fixed here (found live via the Reorder Pages dialog - the
@@ -382,6 +405,13 @@ pub(crate) fn move_page(editor: &dyn EditorBackend, up: bool) {
 
     let swap_idx = if up { cur - 1 } else { cur + 1 };
     let (p_idx, q_idx) = if cur < swap_idx { (cur, swap_idx) } else { (swap_idx, cur) };
+
+    // Swap the two pages as pages (blocks, images, tables, formatting), not as
+    // text: moving their text alone dropped everything that isn't text.
+    if move_pages_structured(editor, count, p_idx, q_idx) {
+        go_to_page(editor, swap_idx);
+        return;
+    }
 
     let p_start = offsets.get(p_idx as usize).copied().unwrap_or(0);
     let p_end = offsets.get((p_idx + 1) as usize).copied().unwrap_or_else(|| editor.document_length());
@@ -500,4 +530,31 @@ pub(crate) fn page_status_string(editor: &dyn EditorBackend) -> String {
     let count = page_count(editor);
     let (line, col) = editor.caret_line_col();
     format!("Page {} of {}   Ln {}, Col {}", cur + 1, count, line, col)
+}
+
+#[cfg(test)]
+mod page_swap_tests {
+    use scanmaster_core::{Block, BlockType, Page};
+
+    fn page_with(block: Block) -> Page {
+        Page { blocks: vec![block], ..Default::default() }
+    }
+
+    /// Real bug this guards against: moving a page rewrote its text, so images,
+    /// tables and everything else that is not text vanished with the move.
+    #[test]
+    fn swapping_pages_keeps_every_block_of_both_pages() {
+        let image = Block { block_kind: BlockType::Image, image_path: Some("images/image1.png".into()), image_alt: Some("A cat".into()), ..Default::default() };
+        let heading = Block { block_kind: BlockType::Heading, level: 2, ..Default::default() };
+        let pages = vec![page_with(image.clone()), page_with(heading.clone()), page_with(Block::default())];
+        let swapped = super::pages_swapped(&pages, 0, 1);
+        assert_eq!(swapped.len(), 3);
+        assert_eq!(swapped[0].blocks[0].block_kind, BlockType::Heading);
+        assert_eq!(swapped[1].blocks[0].block_kind, BlockType::Image);
+        assert_eq!(swapped[1].blocks[0].image_path.as_deref(), Some("images/image1.png"));
+        assert_eq!(swapped[1].blocks[0].image_alt.as_deref(), Some("A cat"));
+        assert_eq!(swapped[2].blocks.len(), 1, "the page that did not move changed");
+        // Out-of-range indexes change nothing.
+        assert_eq!(super::pages_swapped(&pages, 0, 9).len(), 3);
+    }
 }
