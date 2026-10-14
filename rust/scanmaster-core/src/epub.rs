@@ -251,8 +251,8 @@ fn append_runs(out: &mut String, runs: &[Run]) {
     for r in runs {
         // An equation as MathML (EPUB 3 reading systems and screen readers
         // speak and navigate it).
-        if let Some(m) = r.math.as_deref().filter(|m| m.trim_start().starts_with("<math")) {
-            out.push_str(m);
+        if let Some(m) = r.math.as_deref().filter(|m| m.trim_start().starts_with("<math")).and_then(crate::safe_markup::safe_mathml) {
+            out.push_str(&m);
             continue;
         }
         let mut t = esc(&r.text);
@@ -274,8 +274,8 @@ fn append_runs(out: &mut String, runs: &[Run]) {
         if r.subscript {
             t = format!("<sub>{t}</sub>");
         }
-        if let Some(colour) = &r.colour {
-            t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(colour));
+        if let Some(colour) = r.colour.as_deref().and_then(crate::safe_markup::css_colour) {
+            t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(&colour));
         }
         t = crate::html::mark_run(r, t);
         out.push_str(&t);

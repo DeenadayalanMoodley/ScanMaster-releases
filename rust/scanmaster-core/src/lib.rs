@@ -33,6 +33,7 @@ pub mod tagged_pdf;
 pub mod talking_book;
 pub mod piper;
 pub mod rtf;
+pub mod safe_markup;
 pub mod smdx;
 pub mod speech;
 pub mod supertonic;

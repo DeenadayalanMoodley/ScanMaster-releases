@@ -5049,7 +5049,14 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
                 if src.contains("://") {
                     return None; // never fetch from the network while opening a file
                 }
-                std::fs::read(base.join(percent_decode_path(src))).ok()
+                // Only a picture inside the page's own folder: a page that points an
+                // image at another file (an absolute path, `..\..\`, a network path)
+                // must not get that file's bytes into the document.
+                let file = scanmaster_core::safe_markup::resolve_under(&base, &percent_decode_path(src))?;
+                if std::fs::metadata(&file).ok()?.len() > scanmaster_core::safe_markup::MAX_IMPORTED_IMAGE_BYTES as u64 {
+                    return None;
+                }
+                std::fs::read(file).ok().filter(|b| scanmaster_core::safe_markup::looks_like_image(b))
             });
             Ok(doc)
         }

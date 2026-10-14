@@ -164,7 +164,8 @@ pub fn resolve_html_images(doc: &mut Document, load: &dyn Fn(&str) -> Option<Vec
                 b.image_path = Some(key.clone());
                 continue;
             }
-            let bytes = if src.starts_with("data:") { decode_data_uri(&src) } else { load(&src) };
+            let bytes = if src.starts_with("data:") { decode_data_uri(&src) } else { load(&src) }
+                .filter(|b| b.len() <= crate::safe_markup::MAX_IMPORTED_IMAGE_BYTES);
             if let Some(bytes) = bytes {
                 let (ext, _) = image_ext_mime(&bytes, &src);
                 let key = format!("images/image{}.{ext}", data.len() + 1);
@@ -346,8 +347,8 @@ fn append_runs(out: &mut String, runs: &[Run]) {
     for r in runs {
         // An equation is written as its MathML, which browsers, EPUB readers
         // and screen readers (MathCAT, MathPlayer) understand.
-        if let Some(m) = r.math.as_deref().filter(|m| m.trim_start().starts_with("<math")) {
-            out.push_str(m);
+        if let Some(m) = r.math.as_deref().filter(|m| m.trim_start().starts_with("<math")).and_then(crate::safe_markup::safe_mathml) {
+            out.push_str(&m);
             continue;
         }
         let mut t = esc(&r.text);
@@ -369,14 +370,14 @@ fn append_runs(out: &mut String, runs: &[Run]) {
         if r.subscript {
             t = format!("<sub>{t}</sub>");
         }
-        if let Some(colour) = &r.colour {
-            t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(colour));
+        if let Some(colour) = r.colour.as_deref().and_then(crate::safe_markup::css_colour) {
+            t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(&colour));
         }
         if let Some(cs) = r.char_style.as_deref().filter(|s| !s.is_empty()) {
             t = format!("<span data-char-style=\"{}\">{t}</span>", esc_attr(cs));
         }
-        if let Some(url) = r.link.as_deref().filter(|u| !u.is_empty()) {
-            t = format!("<a href=\"{}\">{t}</a>", esc_attr(url));
+        if let Some(url) = r.link.as_deref().and_then(crate::safe_markup::safe_href) {
+            t = format!("<a href=\"{}\">{t}</a>", esc_attr(&url));
         }
         t = mark_run(r, t);
         out.push_str(&t);
@@ -394,7 +395,7 @@ fn css_styles(styles: &HashMap<String, Style>) -> String {
         if let Some(lvl_str) = s.name.strip_prefix("Heading ") {
             if let Ok(lvl) = lvl_str.parse::<i32>() {
                 let size = s.font_size.map(|fs| format!("font-size:{}pt;", fs as f64 / 2.0)).unwrap_or_default();
-                let face = s.font_face.as_ref().map(|f| format!("font-family:'{f}';")).unwrap_or_default();
+                let face = s.font_face.as_ref().map(|f| format!("font-family:'{}';", crate::safe_markup::css_font_name(f))).unwrap_or_default();
                 let bold = if s.bold == Some(true) { "font-weight:bold;" } else { "" };
                 let ital = if s.italic == Some(true) { "font-style:italic;" } else { "" };
                 out.push_str(&format!("h{lvl} {{ {face}{size}{bold}{ital} }}\n"));
@@ -1926,5 +1927,46 @@ mod tests {
         let blocks = &reimported.pages[0].blocks;
         assert!(blocks.iter().any(|b| b.runs.iter().any(|r| r.text == "My Title")));
         assert!(blocks.iter().any(|b| b.runs.iter().any(|r| r.text == "My paragraph text.")));
+    }
+
+    fn doc_with_runs(runs: Vec<Run>) -> Document {
+        Document { pages: vec![Page { blocks: vec![Block { runs, ..Default::default() }], ..Default::default() }], ..Default::default() }
+    }
+
+    /// Real bug this guards against: an equation was written into the page exactly
+    /// as stored, so MathML followed by a script element reached the output.
+    #[test]
+    fn export_does_not_pass_a_script_through_an_equation() {
+        let hostile = "<math></math><script>alert(1)</script>".to_string();
+        let html = export_html(&doc_with_runs(vec![Run { text: "x squared".into(), math: Some(hostile), ..Default::default() }]));
+        assert!(!html.contains("<script"), "{html}");
+        assert!(html.contains("x squared"), "the equation's text should be written instead");
+        let fine = "<math><mi>x</mi></math>".to_string();
+        let html = export_html(&doc_with_runs(vec![Run { text: "x".into(), math: Some(fine), ..Default::default() }]));
+        assert!(html.contains("<math><mi>x</mi></math>"), "{html}");
+    }
+
+    #[test]
+    fn export_does_not_write_script_links_or_css_escapes() {
+        let html = export_html(&doc_with_runs(vec![
+            Run { text: "click".into(), link: Some("javascript:alert(1)".into()), ..Default::default() },
+            Run { text: "file".into(), link: Some("file:///C:/Windows/win.ini".into()), ..Default::default() },
+            Run { text: "ok".into(), link: Some("https://example.com/".into()), ..Default::default() },
+            Run { text: "coloured".into(), colour: Some("red;background:url(http://x/a)".into()), ..Default::default() },
+        ]));
+        assert!(!html.contains("javascript:") && !html.contains("file:///"), "{html}");
+        assert!(html.contains("<a href=\"https://example.com/\">ok</a>"), "{html}");
+        assert!(html.contains("click") && html.contains("coloured"), "the words must remain");
+        assert!(!html.contains("url(http"), "{html}");
+    }
+
+    #[test]
+    fn a_hostile_heading_font_cannot_close_the_stylesheet() {
+        let mut doc = doc_with_runs(vec![Run { text: "t".into(), ..Default::default() }]);
+        let style = crate::dom::Style { name: "Heading 1".into(), font_face: Some("x'}</style><script>alert(1)</script>".into()), ..Default::default() };
+        doc.styles.insert(style.name.clone(), style);
+        let html = export_html(&doc);
+        assert!(!html.contains("<script"), "{html}");
+        assert_eq!(html.matches("</style>").count(), 1);
     }
 }
