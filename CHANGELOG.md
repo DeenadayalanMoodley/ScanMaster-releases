@@ -5,6 +5,22 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.4] - 2026-10-14
+
+### Fixed
+
+- **After maximizing, the menu bar was cut in half and a toolbar was
+  hidden.** Seen at 150% display scaling: only the top half of File, Edit,
+  View and the rest showed, with the Formatting toolbar directly under them.
+  Two causes. The Formatting toolbar moved itself to the top of the window
+  whenever the window was resized, so it sat on top of the Standard toolbar;
+  the toolbars are now placed only by the program. And Windows could measure
+  the menu bar for the wrong size after a maximize or restore; the frame is
+  now measured again, once per change of state. The first cause was found and
+  checked at 100% scaling (maximize, restore, maximize: both toolbars stay in
+  place). The menu measuring could not be reproduced at 100%, so tell us if
+  the menu is still cut off after updating.
+
 ## [2.22.3] - 2026-10-13
 
 ### Fixed
