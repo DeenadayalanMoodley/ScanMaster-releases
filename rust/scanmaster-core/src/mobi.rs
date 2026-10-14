@@ -74,6 +74,10 @@ struct PalmDb<'a> {
 }
 
 impl<'a> PalmDb<'a> {
+    fn bytes_len(&self) -> usize {
+        self.bytes.len()
+    }
+
     fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         if bytes.len() < 78 {
             return Err("not a Kindle book (file too short)".to_string());
@@ -202,8 +206,13 @@ impl MobiHeader {
 /// The book's markup: text records 1..=N, trailing entries trimmed,
 /// decompressed and joined.
 fn raw_text(db: &PalmDb, base: usize, h: &MobiHeader) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(h.text_length);
+    // `text_length` is what the file claims; the room reserved follows what is
+    // really there, and the text may not grow past the limit.
+    let mut out = Vec::with_capacity(h.text_length.min(db.bytes_len().saturating_mul(8)).min(crate::limits::MAX_BOOK_TEXT_BYTES));
     for i in 1..=h.text_records {
+        if out.len() > crate::limits::MAX_BOOK_TEXT_BYTES {
+            return Err("the book's text is larger than ScanMaster will unpack".to_string());
+        }
         let rec = db.record(base + i).ok_or("a text record is missing")?;
         let rec = trim_trailing_entries(rec, h.extra_flags);
         match h.compression {
@@ -565,5 +574,15 @@ mod tests {
         assert_eq!(image_number("kindle:embed:000A"), Some(10));
         assert_eq!(image_number("mobi-image:12"), Some(12));
         assert_eq!(image_number("images/x.png"), None);
+    }
+
+    /// Real bug this guards against: the room for the text was reserved from the
+    /// length the file's header claims, so a tiny file claiming 4 GB reserved 4 GB.
+    #[test]
+    fn a_header_claiming_a_huge_text_does_not_reserve_it() {
+        let html = b"<p>Tiny.</p>";
+        let bytes = build_mobi(&[html.to_vec()], 1, u32::MAX as usize, &[], 0);
+        let doc = read_mobi(&bytes, "fallback");
+        assert!(doc.is_ok(), "{:?}", doc.err());
     }
 }

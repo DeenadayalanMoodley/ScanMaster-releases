@@ -156,6 +156,10 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, DocxError> {
 
 pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxError> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
+    crate::limits::begin_archive();
+    if crate::limits::check_entry_count(zip.len()).is_err() {
+        return Err(DocxError::Invalid("the .docx holds too many parts"));
+    }
 
     let document_bytes = read_zip_entry(&mut zip, "word/document.xml")
         .ok_or(DocxError::Invalid("word/document.xml not found in .docx"))?;
@@ -463,10 +467,9 @@ fn math_run(node: &XmlNode) -> Option<Run> {
 }
 
 fn read_zip_entry<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
-    let mut entry = zip.by_name(name).ok()?;
-    let mut buf = Vec::new();
-    entry.read_to_end(&mut buf).ok()?;
-    Some(buf)
+    let entry = zip.by_name(name).ok()?;
+    // Counted against the archive's limits (see `limits`); too big reads as missing.
+    crate::limits::read_archive_entry(entry).ok()
 }
 
 // ---------------------------------------------------------------------------

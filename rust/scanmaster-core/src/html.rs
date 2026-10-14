@@ -449,6 +449,9 @@ fn parse_ordered(xml: &[u8]) -> Result<HtmlNode, quick_xml::Error> {
     loop {
         match reader.read_event_into(&mut buf)? {
             Event::Start(e) => {
+                if stack.len() >= crate::limits::MAX_XML_DEPTH {
+                    return Err(crate::limits::depth_error());
+                }
                 let (name, attrs) = start_name_attrs(&e)?;
                 stack.push((name, attrs, Vec::new()));
             }
@@ -1968,5 +1971,12 @@ mod tests {
         let html = export_html(&doc);
         assert!(!html.contains("<script"), "{html}");
         assert_eq!(html.matches("</style>").count(), 1);
+    }
+
+    #[test]
+    fn importing_very_deeply_nested_html_does_not_overflow_the_stack() {
+        let deep = format!("<html><body>{}text{}</body></html>", "<div>".repeat(100_000), "</div>".repeat(100_000));
+        let doc = import_html(&deep, "Deep");
+        assert!(!doc.pages.is_empty());
     }
 }

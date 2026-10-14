@@ -496,6 +496,10 @@ fn now_utc_iso() -> String {
 
 pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubError> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
+    crate::limits::begin_archive();
+    if crate::limits::check_entry_count(zip.len()).is_err() {
+        return Err(EpubError::Invalid("the book holds too many files"));
+    }
 
     let container_bytes =
         read_zip_entry(&mut zip, "META-INF/container.xml").ok_or(EpubError::Invalid("META-INF/container.xml not found"))?;
@@ -755,10 +759,9 @@ fn build_toc_from_ncx<'a>(
 // ---------------------------------------------------------------------------
 
 fn read_zip_entry<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
-    let mut entry = zip.by_name(name).ok()?;
-    let mut buf = Vec::new();
-    entry.read_to_end(&mut buf).ok()?;
-    Some(buf)
+    let entry = zip.by_name(name).ok()?;
+    // Counted against the archive's limits (see `limits`); too big reads as missing.
+    crate::limits::read_archive_entry(entry).ok()
 }
 
 fn dir_of(path: &str) -> String {

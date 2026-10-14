@@ -181,13 +181,10 @@ fn join_url(base: &str, segment: &str) -> String {
 fn http_get_text(url: &str) -> Result<String, String> {
     let agent = agent_for(&host_of(url));
     let mut response = agent.get(url).call().map_err(|e| format!("HTTP request to {url} failed: {e}"))?;
-    let mut text = String::new();
-    response
-        .body_mut()
-        .as_reader()
-        .read_to_string(&mut text)
+    // A scanner's answer is a small XML document: a bigger one is not read.
+    let bytes = scanmaster_core::limits::read_limited(response.body_mut().as_reader(), scanmaster_core::limits::MAX_HTTP_TEXT_BYTES)
         .map_err(|e| format!("failed to read response body: {e}"))?;
-    Ok(text)
+    String::from_utf8(bytes).map_err(|_| "the response was not text".to_string())
 }
 
 /// HTTP POST with string body.
@@ -197,26 +194,18 @@ fn http_post_text(url: &str, body: &str, content_type: &str) -> Result<String, S
         .header("Content-Type", content_type)
         .send(body.as_bytes())
         .map_err(|e| format!("HTTP POST to {url} failed: {e}"))?;
-    let mut text = String::new();
-    response
-        .body_mut()
-        .as_reader()
-        .read_to_string(&mut text)
+    // A scanner's answer is a small XML document: a bigger one is not read.
+    let bytes = scanmaster_core::limits::read_limited(response.body_mut().as_reader(), scanmaster_core::limits::MAX_HTTP_TEXT_BYTES)
         .map_err(|e| format!("failed to read response body: {e}"))?;
-    Ok(text)
+    String::from_utf8(bytes).map_err(|_| "the response was not text".to_string())
 }
 
 /// HTTP GET returning raw bytes.
 fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
     let agent = agent_for(&host_of(url));
     let mut response = agent.get(url).call().map_err(|e| format!("HTTP GET from {url} failed: {e}"))?;
-    let mut bytes = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("failed to read response body: {e}"))?;
-    Ok(bytes)
+    scanmaster_core::limits::read_limited(response.body_mut().as_reader(), scanmaster_core::limits::MAX_HTTP_IMAGE_BYTES)
+        .map_err(|e| format!("failed to read response body: {e}"))
 }
 
 // ---------------------------------------------------------------------------

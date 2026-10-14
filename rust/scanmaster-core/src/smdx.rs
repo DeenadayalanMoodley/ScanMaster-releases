@@ -8,7 +8,7 @@
 //! other - see `xmltree.rs`'s doc comment for the one deliberate,
 //! already-flagged simplification (namespace-unaware parsing).
 
-use std::io::{Cursor, Read, Write as _};
+use std::io::{Cursor, Write as _};
 
 use quick_xml::events::{BytesDecl, BytesText, Event};
 use quick_xml::writer::Writer;
@@ -85,14 +85,14 @@ pub fn write_smdx(doc: &Document) -> Result<Vec<u8>, SmdxError> {
 /// `SmdxReader.ReadStream`.
 pub fn read_smdx(bytes: &[u8]) -> Result<Document, SmdxError> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
+    crate::limits::begin_archive();
+    crate::limits::check_entry_count(zip.len())?;
 
     let xml_bytes = {
-        let mut entry = zip
+        let entry = zip
             .by_name("document.xml")
             .map_err(|_| SmdxError::Invalid("document.xml not found in .smdx"))?;
-        let mut buf = Vec::new();
-        entry.read_to_end(&mut buf)?;
-        buf
+        crate::limits::read_archive_entry(entry)?
     };
 
     let mut image_data = std::collections::HashMap::new();
@@ -101,8 +101,7 @@ pub fn read_smdx(bytes: &[u8]) -> Result<Document, SmdxError> {
         let name = entry.name().to_string();
         if let Some(stripped) = name.strip_prefix("images/") {
             let _ = stripped; // key stays the full "images/..." path, matching C#'s entry.FullName
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
+            let buf = crate::limits::read_archive_entry(&mut entry)?;
             image_data.insert(name, buf);
         }
     }

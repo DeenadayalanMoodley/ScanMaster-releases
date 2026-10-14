@@ -1,0 +1,101 @@
+//! Size limits for reading content that comes from other people's files and
+//! from the network. A small compressed file can expand to gigabytes, and a
+//! nested file can be deep enough to overflow the stack; these keep one bad
+//! file from taking the program down. The limits are well above real books.
+
+use std::cell::Cell;
+use std::io::{self, Read};
+
+/// The largest single entry read from an archive.
+pub const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+/// The most that is read from one archive in total.
+pub const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// The most entries an archive may hold.
+pub const MAX_ARCHIVE_ENTRIES: usize = 100_000;
+/// The deepest nesting of elements accepted in XML.
+pub const MAX_XML_DEPTH: usize = 512;
+/// The largest text answer (XML, JSON) taken from a device or server.
+pub const MAX_HTTP_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+/// The largest picture (a scanned page) taken from a device or server.
+pub const MAX_HTTP_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+/// The largest text a book may unpack to.
+pub const MAX_BOOK_TEXT_BYTES: usize = 512 * 1024 * 1024;
+
+fn too_big(what: &str, max: u64) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{what} is larger than the {} MB limit", max / (1024 * 1024)))
+}
+
+/// All of `reader`, or an error if it holds more than `max` bytes. The bytes are
+/// counted as they arrive, not taken from a size the file declares.
+pub fn read_limited(reader: impl Read, max: u64) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    reader.take(max.saturating_add(1)).read_to_end(&mut out)?;
+    if out.len() as u64 > max {
+        return Err(too_big("the data", max));
+    }
+    Ok(out)
+}
+
+thread_local! {
+    static ARCHIVE_LEFT: Cell<u64> = const { Cell::new(MAX_ARCHIVE_BYTES) };
+}
+
+/// Starts counting the bytes read from a new archive on this thread.
+pub fn begin_archive() {
+    ARCHIVE_LEFT.with(|c| c.set(MAX_ARCHIVE_BYTES));
+}
+
+/// Fails if an archive holds too many entries.
+pub fn check_entry_count(count: usize) -> io::Result<()> {
+    if count > MAX_ARCHIVE_ENTRIES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the archive holds {count} entries; the limit is {MAX_ARCHIVE_ENTRIES}")));
+    }
+    Ok(())
+}
+
+/// One entry of the archive begun with `begin_archive`: all its bytes, or an
+/// error when it is over the per-entry limit or the archive is over its total.
+pub fn read_archive_entry(reader: impl Read) -> io::Result<Vec<u8>> {
+    let left = ARCHIVE_LEFT.with(Cell::get);
+    let allowed = MAX_ENTRY_BYTES.min(left);
+    let bytes = read_limited(reader, allowed).map_err(|_| {
+        if left < MAX_ENTRY_BYTES { too_big("the archive", MAX_ARCHIVE_BYTES) } else { too_big("an entry of the archive", MAX_ENTRY_BYTES) }
+    })?;
+    ARCHIVE_LEFT.with(|c| c.set(left - bytes.len() as u64));
+    Ok(bytes)
+}
+
+/// The XML parse error for nesting deeper than `MAX_XML_DEPTH`.
+pub fn depth_error() -> quick_xml::Error {
+    quick_xml::Error::Io(std::sync::Arc::new(io::Error::new(io::ErrorKind::InvalidData, "the XML is nested too deeply")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_limited_stops_at_the_limit() {
+        assert_eq!(read_limited(&b"abcd"[..], 4).unwrap(), b"abcd");
+        assert!(read_limited(&b"abcde"[..], 4).is_err());
+        // An endless source must stop, not fill memory.
+        assert!(read_limited(io::repeat(0), 1024).is_err());
+    }
+
+    #[test]
+    fn archive_total_is_counted_across_entries() {
+        begin_archive();
+        ARCHIVE_LEFT.with(|c| c.set(10));
+        assert_eq!(read_archive_entry(&b"123456"[..]).unwrap().len(), 6);
+        assert!(read_archive_entry(&b"1234567"[..]).is_err(), "the second entry goes over the total");
+        assert_eq!(read_archive_entry(&b"1234"[..]).unwrap().len(), 4);
+        begin_archive();
+        assert_eq!(read_archive_entry(&b"x"[..]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn too_many_entries_are_refused() {
+        assert!(check_entry_count(MAX_ARCHIVE_ENTRIES).is_ok());
+        assert!(check_entry_count(MAX_ARCHIVE_ENTRIES + 1).is_err());
+    }
+}

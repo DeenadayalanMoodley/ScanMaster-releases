@@ -3788,11 +3788,11 @@ fn import_smf(bytes: &[u8], fallback_title: &str) -> Result<scanmaster_core::Doc
     use std::io::Read;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not an SMF (ZIP) file: {e}"))?;
     let names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    scanmaster_core::limits::begin_archive();
+    scanmaster_core::limits::check_entry_count(names.len()).map_err(|e| e.to_string())?;
     let mut entry_bytes = |name: &str| -> Option<Vec<u8>> {
-        let mut e = zip.by_name(name).ok()?;
-        let mut buf = Vec::new();
-        e.read_to_end(&mut buf).ok()?;
-        Some(buf)
+        let e = zip.by_name(name).ok()?;
+        scanmaster_core::limits::read_archive_entry(e).ok()
     };
     let mut doc = scanmaster_core::Document::default();
     doc.metadata.title = fallback_title.to_string();
@@ -4258,12 +4258,14 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
                 return;
             }
         };
-        let mut buf = Vec::new();
-        if let Err(e) = std::io::Read::read_to_end(&mut entry, &mut buf) {
-            let _ = show_message_box(hwnd, &format!("Could not extract '{selected}':\n{e}"), "Open Error");
-            return;
+        scanmaster_core::limits::begin_archive();
+        match scanmaster_core::limits::read_archive_entry(&mut entry) {
+            Ok(buf) => buf,
+            Err(e) => {
+                let _ = show_message_box(hwnd, &format!("Could not extract '{selected}':\n{e}"), "Open Error");
+                return;
+            }
         }
-        buf
     };
 
     let tmp_dir = std::env::temp_dir().join(format!("scanmaster_zip_{}_{}",
@@ -5114,11 +5116,11 @@ fn web_page_zip_document(
     title: &str,
 ) -> Result<scanmaster_core::Document, String> {
     let read = |archive: &mut zip::ZipArchive<std::io::Cursor<&Vec<u8>>>, name: &str| -> Option<Vec<u8>> {
-        let mut entry = archive.by_name(name).ok()?;
-        let mut buf = Vec::new();
-        std::io::Read::read_to_end(&mut entry, &mut buf).ok()?;
-        Some(buf)
+        let entry = archive.by_name(name).ok()?;
+        scanmaster_core::limits::read_archive_entry(entry).ok()
     };
+    scanmaster_core::limits::begin_archive();
+    scanmaster_core::limits::check_entry_count(archive.len()).map_err(|e| e.to_string())?;
     let html = read(archive, "index.html").ok_or("index.html could not be read")?;
     let mut doc = scanmaster_core::html::import_html(&String::from_utf8_lossy(&html), title);
     // Read every non-HTML entry up front; the resolver's closure can't borrow

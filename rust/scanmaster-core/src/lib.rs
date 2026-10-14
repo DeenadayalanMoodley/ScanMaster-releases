@@ -23,6 +23,7 @@ pub mod html;
 pub mod image_classes;
 pub mod kokoro;
 pub mod lang_tags;
+pub mod limits;
 pub mod math;
 pub mod logging;
 pub mod markdown;

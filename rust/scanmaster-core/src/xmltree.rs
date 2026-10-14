@@ -70,7 +70,12 @@ pub fn parse(xml: &[u8]) -> Result<XmlNode, quick_xml::Error> {
 
     loop {
         match reader.read_event_into(&mut buf)? {
-            Event::Start(e) => stack.push(node_from_start(&e)?),
+            Event::Start(e) => {
+                if stack.len() >= crate::limits::MAX_XML_DEPTH {
+                    return Err(crate::limits::depth_error());
+                }
+                stack.push(node_from_start(&e)?)
+            }
             Event::Empty(e) => {
                 let node = node_from_start(&e)?;
                 attach(&mut stack, &mut root, node);
@@ -159,6 +164,17 @@ fn node_from_start(e: &BytesStart) -> Result<XmlNode, quick_xml::Error> {
 
 #[cfg(test)]
 mod tests {
+    /// Real bug this guards against: nesting was unlimited, so a file of a few
+    /// hundred thousand `<a>` tags could overflow the stack when the tree was
+    /// walked or dropped.
+    #[test]
+    fn very_deep_nesting_is_refused_not_followed() {
+        let deep = format!("{}{}", "<a>".repeat(100_000), "</a>".repeat(100_000));
+        assert!(parse(deep.as_bytes()).is_err());
+        let fine = format!("{}x{}", "<a>".repeat(100), "</a>".repeat(100));
+        assert!(parse(fine.as_bytes()).is_ok());
+    }
+
     use super::*;
 
     #[test]
