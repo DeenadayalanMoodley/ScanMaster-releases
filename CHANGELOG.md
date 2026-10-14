@@ -5,6 +5,18 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.7] - 2026-10-14
+
+More from the code audit (`rust/SCANMASTER_RUST_AUDIT.md`): content from other people's files can no longer put active content into what you export, and EPUB export keeps pictures.
+
+### Fixed
+
+- **An equation could carry a script into an exported page.** Equations are written as MathML exactly as stored, so one that ended `</math><script>...` put that script into the HTML or EPUB. An equation is now read as XML and written back with only the MathML elements and attributes that equations use; one that is anything else is written as its plain text.
+- **A heading font name could end the page's stylesheet.** Font names are cut down to letters, digits, spaces, `-`, `_` and `.`; text colours must be a plain colour (`#rrggbb`, a name, or `rgb(...)`).
+- **Links could be `javascript:` or `file:` addresses.** Exports now write only web, mail, phone, relative and in-page links (other links keep their words, without the link), and a link in the editor opens only if it is a web, mail or phone address.
+- **A web page could pull in other files from your computer as pictures.** Opening an HTML file now takes a picture only from the page's own folder (no absolute or network path, no `..`), only if it is really a picture, and not over 64 MB.
+- **EPUB export lost every picture.** Pictures are now put in the book with their alternative text (a picture whose bytes can't be found is written as "[Image: description]"), and read back as pictures.
+
 ## [2.22.6] - 2026-10-14
 
 From an audit of the Rust code (`rust/SCANMASTER_RUST_AUDIT.md`); each fix below was confirmed in the code first.
