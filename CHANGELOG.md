@@ -5,6 +5,22 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.5] - 2026-10-14
+
+### Fixed
+
+- **Menu bar still cut in half after maximizing at 150% scaling.** Version
+  2.22.4 put the toolbars right but the menu bar stayed too short for its
+  words. The program did not handle Windows' message that the window's
+  display scaling changed (the window moved to a monitor with other scaling,
+  or the scaling changed), which is what makes Windows measure the title bar
+  and menu bar for the new scaling; it now takes the rectangle Windows
+  suggests. Not reproducible at 100% scaling, so this is untested at 150%.
+- **Diagnostics for it.** The log (`scanmaster.log`) now has `[Frame]` lines
+  after start-up, a maximize or restore and a scaling change: the window's
+  and the system's DPI, and the menu bar's position and height. If the menu
+  is still cut off, send those lines.
+
 ## [2.22.4] - 2026-10-14
 
 ### Fixed
