@@ -12,7 +12,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 use std::ffi::CString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// The staged inner-app binary name. Deliberately kept identical to the C#
@@ -103,11 +103,36 @@ fn promote_new_files(root: &Path) {
         if new_path.extension().and_then(|e| e.to_str()) != Some("new") {
             continue;
         }
-        let real_path = new_path.with_extension("");
-        if real_path.is_file() {
-            let _ = std::fs::remove_file(&real_path);
+        promote_one(&new_path);
+    }
+}
+
+/// Puts `new_path` (`x.new`) in place of `x` without ever leaving `x` missing:
+/// the old file is renamed aside first (a running exe can be renamed), and put
+/// back if the new one can't be moved into place. Used to delete the old file
+/// first, so a failed rename left no file at all.
+fn promote_one(new_path: &Path) {
+    let real_path = new_path.with_extension("");
+    let backup = {
+        let mut b = real_path.clone().into_os_string();
+        b.push(".old");
+        PathBuf::from(b)
+    };
+    let had_real = real_path.is_file();
+    if had_real {
+        let _ = std::fs::remove_file(&backup);
+        if std::fs::rename(&real_path, &backup).is_err() {
+            return; // can't move it aside: keep the old file and the .new file
         }
-        let _ = std::fs::rename(&new_path, &real_path);
+    }
+    if std::fs::rename(new_path, &real_path).is_err() {
+        if had_real {
+            let _ = std::fs::rename(&backup, &real_path);
+        }
+        return;
+    }
+    if had_real {
+        let _ = std::fs::remove_file(&backup);
     }
 }
 
@@ -194,6 +219,27 @@ mod tests {
         let dir = unique_temp_dir("run_app");
         let code = run_app(&cmd_exe, &dir, &["/C".to_string(), "exit".to_string(), "7".to_string()]).expect("real cmd.exe spawn should succeed");
         assert_eq!(code, 7, "expected the real child process's exit code to propagate");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real bug this guards against: the old file was deleted before the rename,
+    /// so when the rename failed there was no file at all.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_promotion_keeps_the_original() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = unique_temp_dir("promote_fail");
+        std::fs::write(dir.join("app.exe"), b"old").unwrap();
+        std::fs::write(dir.join("app.exe.new"), b"new").unwrap();
+        // Open without sharing: renaming the file now fails.
+        let _lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("app.exe.new")).unwrap();
+        promote_new_files(&dir);
+        assert_eq!(std::fs::read(dir.join("app.exe")).unwrap(), b"old", "the original was lost");
+        assert!(dir.join("app.exe.new").exists());
+        assert!(!dir.join("app.exe.old").exists(), "a stray backup was left");
+        drop(_lock);
+        promote_new_files(&dir);
+        assert_eq!(std::fs::read(dir.join("app.exe")).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
