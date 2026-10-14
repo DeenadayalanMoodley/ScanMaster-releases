@@ -5,6 +5,17 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.8] - 2026-10-14
+
+From the code audit (`rust/SCANMASTER_RUST_AUDIT.md`): a damaged or hostile file can no longer use up all the memory or overflow the stack.
+
+### Fixed
+
+- **A small file could expand to gigabytes.** Reading a `.smdx`, `.docx`, `.epub`, `.smf` or a web-page `.zip` now counts the bytes actually unpacked: an entry over 256 MB, an archive over 2 GB in total, or an archive with over 100,000 entries is refused with a message instead of filling memory.
+- **A file nested thousands of levels deep could crash the program.** XML and HTML nested more than 512 levels deep is refused (an HTML page then opens as plain text blocks).
+- **A Kindle book could claim a huge size.** Room for a book's text was reserved from the length its header claims, so a tiny file claiming 4 GB reserved 4 GB; the room now follows what is really in the file, and a book that unpacks to over 512 MB is refused.
+- **A scanner could send an endless answer.** Scanner replies are read up to 16 MB for text and 512 MB for a scanned page.
+
 ## [2.22.7] - 2026-10-14
 
 More from the code audit (`rust/SCANMASTER_RUST_AUDIT.md`): content from other people's files can no longer put active content into what you export, and EPUB export keeps pictures.
