@@ -5791,6 +5791,40 @@ const WM_APP_RAISE_TAB_NOTIFICATION: u32 = 0x8004;
 const WM_APP_BROWSE_KEY: u32 = 0x8090;
 /// Qt editor: a space/Enter/Tab was just typed - apply autocorrect.
 const WM_APP_AUTOCORRECT: u32 = 0x8091;
+const WM_DPICHANGED_MSG: u32 = 0x02E0;
+
+/// Writes the numbers that decide the size of the title bar and menu bar to the log,
+/// so a menu bar that is too short for its text can be diagnosed from the log alone.
+fn log_frame_metrics(hwnd: HWND, why: &str) {
+    use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuBarInfo, GetSystemMetrics, IsZoomed, MENUBARINFO, OBJID_MENU};
+    unsafe {
+        let mut bar = MENUBARINFO { cbSize: std::mem::size_of::<MENUBARINFO>() as u32, ..Default::default() };
+        let have_bar = GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mut bar).is_ok();
+        let mut window = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut window);
+        let mut origin = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin);
+        let bar_height = if have_bar { bar.rcBar.bottom - bar.rcBar.top } else { -1 };
+        scanmaster_core::logging::log_info(
+            "Frame",
+            &format!(
+                "{why}: window dpi {} system dpi {} maximized {} window top {} client top {} menu bar {}..{} (height {}) SM_CYMENU {} SM_CYCAPTION {}",
+                GetDpiForWindow(hwnd),
+                GetDpiForSystem(),
+                IsZoomed(hwnd).as_bool(),
+                window.top,
+                origin.y,
+                if have_bar { bar.rcBar.top } else { -1 },
+                if have_bar { bar.rcBar.bottom } else { -1 },
+                bar_height,
+                GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CYMENU),
+                GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CYCAPTION),
+            ),
+        );
+    }
+}
+
 /// Posted after a maximize or restore: have Windows measure the menu bar again.
 const WM_APP_REMEASURE_MENU: u32 = 0x80B0;
 thread_local! {
@@ -10723,7 +10757,29 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 LRESULT(0)
             }
+            // The window moved to a monitor with another scaling (or the scaling was
+            // changed): take the rectangle Windows suggests, which is what makes it
+            // measure the title bar and menu bar for the new scaling.
+            WM_DPICHANGED_MSG => {
+                unsafe {
+                    let suggested = &*(lparam.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SET_WINDOW_POS_FLAGS(0x0004 | 0x0010), // NOZORDER | NOACTIVATE
+                    );
+                    let _ = windows::Win32::UI::WindowsAndMessaging::DrawMenuBar(hwnd);
+                }
+                log_frame_metrics(hwnd, &format!("dpi changed to {}", (wparam.0 >> 16) & 0xFFFF));
+                reflow_layout(hwnd);
+                LRESULT(0)
+            }
             WM_APP_REMEASURE_MENU => {
+                log_frame_metrics(hwnd, "before re-measure");
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::DrawMenuBar(hwnd);
                     let _ = SetWindowPos(
@@ -10737,6 +10793,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     );
                 }
                 reflow_layout(hwnd);
+                log_frame_metrics(hwnd, "after re-measure");
                 LRESULT(0)
             }
             WM_NOTIFY => {
