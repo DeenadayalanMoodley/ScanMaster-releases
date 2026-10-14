@@ -5791,6 +5791,12 @@ const WM_APP_RAISE_TAB_NOTIFICATION: u32 = 0x8004;
 const WM_APP_BROWSE_KEY: u32 = 0x8090;
 /// Qt editor: a space/Enter/Tab was just typed - apply autocorrect.
 const WM_APP_AUTOCORRECT: u32 = 0x8091;
+/// Posted after a maximize or restore: have Windows measure the menu bar again.
+const WM_APP_REMEASURE_MENU: u32 = 0x80B0;
+thread_local! {
+    /// The last window state (0 restored, 2 maximized) the menu bar was re-measured for.
+    static MENU_FRAME_STATE: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
+}
 /// Qt editor: Shift+Tab - outdent.
 const WM_APP_SHIFT_TAB: u32 = 0x8092;
 /// Tab (wparam 1) / Shift+Tab (0) in a table: to the next / previous cell.
@@ -10704,6 +10710,32 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_SIZE => {
+                reflow_layout(hwnd);
+                // Maximizing or restoring can leave the menu bar measured for the
+                // wrong size (at 150% its words were cut in half and the toolbars
+                // sat over it): have Windows measure the frame again, once per
+                // change of state, after this resize has finished.
+                let state = wparam.0 as u32;
+                if (state == 0 || state == 2) && MENU_FRAME_STATE.with(|c| c.replace(state)) != state {
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(hwnd), WM_APP_REMEASURE_MENU, WPARAM(0), LPARAM(0));
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_APP_REMEASURE_MENU => {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::DrawMenuBar(hwnd);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SET_WINDOW_POS_FLAGS(0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020), // NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED
+                    );
+                }
                 reflow_layout(hwnd);
                 LRESULT(0)
             }
