@@ -1225,6 +1225,12 @@ fn window_height(hwnd: HWND) -> i32 {
 /// built-in proxy for these window classes), unlike WPF's ToolBar, which
 /// needed no special-casing here either - the interesting comparison is
 /// against the WPF *status bar*, which did (see StatusBarAutomationPeer.cs).
+/// Common-control styles: the toolbars are placed by `reflow_layout`. Without
+/// these a toolbar re-aligns itself to the top of the window whenever it is
+/// resized, so after a maximize the Formatting toolbar sat on top of the
+/// Standard one.
+const CCS_NOPARENTALIGN: u32 = 0x8;
+
 fn create_toolbar(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINSTANCE) -> HWND {
     unsafe {
         let class_name = to_wide("ToolbarWindow32");
@@ -1232,7 +1238,7 @@ fn create_toolbar(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINST
             Default::default(),
             PCWSTR(class_name.as_ptr()),
             None,
-            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TBSTYLE_FLAT | TBSTYLE_TOOLTIPS),
+            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_NOPARENTALIGN),
             0,
             0,
             0,
@@ -1393,7 +1399,7 @@ fn create_formatting_toolbar(hwnd_parent: HWND, instance: windows::Win32::Founda
             Default::default(),
             PCWSTR(class_name.as_ptr()),
             None,
-            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TBSTYLE_FLAT | TBSTYLE_TOOLTIPS),
+            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_NOPARENTALIGN),
             0,
             0,
             0,
@@ -1874,6 +1880,18 @@ fn reflow_layout(hwnd_parent: HWND) {
             }
         }
     });
+    // A toolbar nudges itself when it is resized (by the height of its divider
+    // line): put both back where they belong, now that the sizes are settled.
+    for (bar, y, h) in [
+        (TOOLBAR.with(|cell| *cell.borrow()), 0, toolbar_height),
+        (FMT_TOOLBAR.with(|cell| *cell.borrow()), toolbar_height, fmt_toolbar_height),
+    ] {
+        if let Some(bar) = bar {
+            unsafe {
+                let _ = SetWindowPos(bar, None, 0, y, client_rect.right - client_rect.left, h, SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0));
+            }
+        }
+    }
     let toolbar_height = toolbar_height + fmt_toolbar_height;
 
     // Tab strip band, docked full-width below the toolbar - same
