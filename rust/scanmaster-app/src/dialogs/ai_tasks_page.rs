@@ -21,7 +21,7 @@ const ID_STATUS: i32 = 5303;
 const ID_ROW0: i32 = 5310;
 
 /// The message posted when the model lists have been fetched.
-pub(crate) const WM_TASK_MODELS_LOADED: u32 = 0x8032;
+pub(crate) const WM_TASK_MODELS_LOADED: u32 = 0x8034;
 
 const fn row_id(task: usize, part: i32) -> i32 {
     ID_ROW0 + task as i32 * 4 + part

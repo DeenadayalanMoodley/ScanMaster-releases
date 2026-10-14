@@ -1601,3 +1601,26 @@ mod ai_provider_key_mapping_tests {
         assert_eq!(key, provider_keys::OLLAMA_CLOUD);
     }
 }
+#[cfg(test)]
+mod window_message_tests {
+    use super::*;
+
+    /// Real bug this guards against: the AI Tasks "Refresh models" message and the
+    /// provider account message were both 0x8032, so the earlier match arm took
+    /// both and the refresh never completed.
+    #[test]
+    fn the_custom_messages_of_the_preferences_window_are_all_different() {
+        let messages = [
+            ("PREF_WM_AI_MODELS_LOADED", PREF_WM_AI_MODELS_LOADED),
+            ("PREF_WM_MISTRAL_MODELS_LOADED", PREF_WM_MISTRAL_MODELS_LOADED),
+            ("WM_TASK_MODELS_LOADED", crate::dialogs::ai_tasks_page::WM_TASK_MODELS_LOADED),
+            ("WM_ACCOUNT_CHECKED", crate::dialogs::provider_account_section::WM_ACCOUNT_CHECKED),
+            ("WM_MODEL_PRICE", crate::dialogs::provider_account_section::WM_MODEL_PRICE),
+        ];
+        for (i, (name_a, a)) in messages.iter().enumerate() {
+            for (name_b, b) in &messages[i + 1..] {
+                assert_ne!(a, b, "{name_a} and {name_b} share the message id {a:#x}");
+            }
+        }
+    }
+}

@@ -10965,12 +10965,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_APP_QT_EDITOR_EVENT => {
                 let kind = wparam.0;
                 QT_EVENT_PENDING.fetch_and(!(1u32 << (kind as u32)), std::sync::atomic::Ordering::AcqRel);
-                if kind == scanmaster_qt_host::EventKind::ContextMenu as usize {
-                    show_editor_context_menu(hwnd);
-                    return LRESULT(0);
-                }
-                if kind == scanmaster_qt_host::EventKind::SelectionChanged as usize {
-                    caret_feedback();
+                #[cfg(feature = "qt-editor")]
+                {
+                    if kind == scanmaster_qt_host::EventKind::ContextMenu as usize {
+                        show_editor_context_menu(hwnd);
+                        return LRESULT(0);
+                    }
+                    if kind == scanmaster_qt_host::EventKind::SelectionChanged as usize {
+                        caret_feedback();
+                    }
                 }
                 if kind == 1 {
                     comment_feedback::invalidate();
