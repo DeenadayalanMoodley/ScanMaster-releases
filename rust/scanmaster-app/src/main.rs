@@ -26,6 +26,7 @@
 // `wait_for_async_operation`/`mpsc::recv()` calls.
 
 mod addon_manager;
+mod safe_write;
 mod dark_mode;
 mod ai_upload;
 mod ai_describe;
@@ -702,6 +703,24 @@ fn with_active_tab_mut<R>(f: impl FnOnce(&mut document_tab::DocumentTab) -> R) -
     })
 }
 
+/// Keeps the window responding until the background save that was just started has
+/// finished and its result has been applied to the tab (give up after ten minutes).
+fn wait_for_background_save() {
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
+    let started = std::time::Instant::now();
+    let busy = || dialogs::pdf_progress::is_import_running() || PENDING_SAVE_DONE.lock().unwrap().is_some();
+    while busy() && started.elapsed() < std::time::Duration::from_secs(600) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Real, serious gap found via a systematic sweep for `RichEditBridge`
 /// methods that are fully implemented but never called anywhere (the same
 /// class of bug as the just-fixed autocorrect/live-spellcheck ones):
@@ -749,6 +768,9 @@ fn confirm_discard_unsaved_changes_for_tab(hwnd: HWND, tab_index: usize) -> bool
     match response {
         r if r == windows::Win32::UI::WindowsAndMessaging::IDYES => {
             do_file_save(hwnd);
+            // The save runs in the background: wait for it, or the tab still looks
+            // unsaved and the close is called off although "Yes" was chosen.
+            wait_for_background_save();
             !tab_is_dirty(tab_index).unwrap_or(false)
         }
         r if r == windows::Win32::UI::WindowsAndMessaging::IDNO => true,
@@ -4807,8 +4829,12 @@ fn open_new_tab(
 /// "Untitled" tab to a real filename, so the strip doesn't keep showing the
 /// stale placeholder name.
 fn refresh_active_tab_strip_label() {
-    let index = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
-    let label = with_active_tab(|t| t.tab_label.clone());
+    refresh_tab_strip_label(ACTIVE_TAB_INDEX.with(std::cell::Cell::get));
+}
+
+/// Pushes tab `index`'s `tab_label` into its tab-strip item.
+fn refresh_tab_strip_label(index: usize) {
+    let label = TABS.with(|cell| cell.borrow().get(index).map(|t| t.tab_label.clone()));
     let (Some(hwnd_tabstrip), Some(label)) = (TAB_STRIP.with(|cell| *cell.borrow()), label) else {
         return;
     };
@@ -5267,7 +5293,7 @@ fn do_file_export_as(hwnd: HWND) {
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
         let result = encode_document_bytes(&doc, format)
-            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| format!("failed to write {}: {e}", path.display())));
+            .and_then(|bytes| safe_write::write_atomically(&path, &bytes));
         *PENDING_EXPORT_DONE.lock().unwrap() = Some(result.map(|()| name));
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_EXPORT_DONE, WPARAM(0), LPARAM(0));
@@ -5354,6 +5380,9 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
     // would silently hold a stale, wrong-tab `Document` as this save's
     // metadata source.
     let metadata_source = with_active_tab(|t| t.document.clone()).flatten().unwrap_or_default();
+    // Which tab this is a save of, and which state of its text: the save runs in
+    // the background and the user may switch tabs or keep typing meanwhile.
+    let (save_tab_id, save_revision) = with_active_tab(|t| (t.id, t.revision)).unwrap_or((0, 0));
     let format = file_format_for(&path);
     // Shared with File > Open's background import (`open_document_at_path`'s
     // own doc comment) and Batch/Split Convert - one progress dialog and one
@@ -5416,20 +5445,16 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
     std::thread::spawn(move || {
         let result = encode_document_bytes(&doc, format).and_then(|bytes| {
             let byte_count = bytes.len();
-            if backup && path_for_thread.is_file() {
-                let mut bak = path_for_thread.clone().into_os_string();
-                bak.push(".bak");
-                if let Err(e) = std::fs::copy(&path_for_thread, &bak) {
-                    println!("[scanmaster-app] File > Save: backup to {} failed: {e}", std::path::Path::new(&bak).display());
-                }
+            // A backup that was asked for and could not be made stops the save:
+            // overwriting without it would break what the setting promises.
+            if backup {
+                safe_write::make_backup(&path_for_thread)?;
             }
-            std::fs::write(&path_for_thread, &bytes)
-                .map(|()| byte_count)
-                .map_err(|e| format!("failed to write {}: {e}", path_for_thread.display()))
+            safe_write::write_atomically(&path_for_thread, &bytes).map(|()| byte_count)
         });
         match result {
             Ok(byte_count) => {
-                *PENDING_SAVE_DONE.lock().unwrap() = Some((doc, path_for_thread, byte_count));
+                *PENDING_SAVE_DONE.lock().unwrap() = Some(SaveDone { doc, path: path_for_thread, byte_count, tab_id: save_tab_id, revision: save_revision });
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                         Some(HWND(hwnd_raw as *mut _)), WM_APP_SAVE_DONE, WPARAM(0), LPARAM(0),
@@ -6014,8 +6039,17 @@ const WM_APP_QT_LOAD_DONE: u32 = 0x800B;
 /// files) on the UI thread once `WM_APP_SAVE_DONE` arrives - same
 /// `Mutex`-backed-`static` cross-thread hand-off pattern as
 /// `PENDING_PDF_IMPORT` above, for the identical reason.
-static PENDING_SAVE_DONE: std::sync::Mutex<Option<(scanmaster_core::Document, std::path::PathBuf, usize)>> =
-    std::sync::Mutex::new(None);
+static PENDING_SAVE_DONE: std::sync::Mutex<Option<SaveDone>> = std::sync::Mutex::new(None);
+
+/// What a finished background save hands back: the document and file, how many
+/// bytes, and which tab (and which state of its text) the save was of.
+struct SaveDone {
+    doc: scanmaster_core::Document,
+    path: std::path::PathBuf,
+    byte_count: usize,
+    tab_id: u64,
+    revision: u64,
+}
 /// Real freeze fixed here (found live while auditing every format's import/
 /// export path): `save_document_to` used to encode AND write the file
 /// synchronously on the UI thread, with zero progress feedback - the same
@@ -10654,19 +10688,38 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // to do inline right after `std::fs::write` - see
                 // `PENDING_SAVE_DONE`'s own doc comment for why encoding and
                 // writing now happen on a background thread instead.
-                if let Some((doc, path, byte_count)) = PENDING_SAVE_DONE.lock().unwrap().take() {
+                if let Some(SaveDone { doc, path, byte_count, tab_id, revision }) = PENDING_SAVE_DONE.lock().unwrap().take() {
                     println!("[scanmaster-app] File > Save -> wrote {byte_count} bytes to {}", path.display());
-                    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc.clone()));
-                    CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
-                    with_active_tab_mut(|t| {
-                        t.document = Some(doc);
-                        t.file_path = Some(path.clone());
-                        if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-                            t.tab_label = name.to_string();
+                    // The tab the save was of - not whichever tab is active now.
+                    let index = TABS.with(|cell| cell.borrow().iter().position(|t| t.id == tab_id));
+                    if let Some(index) = index {
+                        let is_active = index == ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+                        if is_active {
+                            CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc.clone()));
+                            CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
                         }
-                    });
-                    refresh_active_tab_strip_label();
-                    with_active_editor(|editor| editor.mark_clean());
+                        // Clean only if no edit came after the text that was saved.
+                        let unchanged = TABS.with(|cell| {
+                            let mut tabs = cell.borrow_mut();
+                            let t = &mut tabs[index];
+                            t.document = Some(doc);
+                            t.file_path = Some(path.clone());
+                            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                                t.tab_label = name.to_string();
+                            }
+                            if t.revision == revision {
+                                t.editor().mark_clean();
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        refresh_tab_strip_label(index);
+                        if !unchanged {
+                            println!("[scanmaster-app] File > Save: the text changed while saving, so it stays marked as changed");
+                        }
+                    }
+                    update_window_title();
                     add_recent_file(hwnd, &path);
                     if let Some(notice) = ENCODE_NOTICE.lock().unwrap().take() {
                         let _ = show_message_box(hwnd, &notice, "Save");
@@ -10982,9 +11035,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // RichEditBridge's own EN_CHANGE bookkeeping.
                 if kind == 1 {
                     TABS.with(|cell| {
-                        if let Some(t) = cell.borrow()
-                            .get(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))
+                        if let Some(t) = cell.borrow_mut()
+                            .get_mut(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))
                         {
+                            t.revision += 1;
                             t.editor().mark_dirty();
                         }
                     });

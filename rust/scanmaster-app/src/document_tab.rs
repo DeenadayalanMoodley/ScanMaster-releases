@@ -85,7 +85,15 @@ pub(crate) struct DocumentTab {
     /// `_commentStore` is the correct 1:1 equivalent of this field, not a
     /// design difference).
     pub(crate) comments: Vec<Comment>,
+    /// Never reused while the program runs, unlike this tab's index in the
+    /// strip: a background job (a save) finds its tab again by this id.
+    pub(crate) id: u64,
+    /// Counts the edits made to this tab's text. A save remembers the count
+    /// it saw, and only marks the tab clean if no edit came after.
+    pub(crate) revision: u64,
 }
+
+static NEXT_TAB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl DocumentTab {
     /// Wrap an already-created bridge into a tab. Used both by Stage 1's
@@ -110,6 +118,8 @@ impl DocumentTab {
             original_wndproc: 0,
             tab_label,
             comments: Vec::new(),
+            id: NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            revision: 0,
         }
     }
 

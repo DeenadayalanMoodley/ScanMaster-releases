@@ -118,7 +118,7 @@ impl ClipStore {
         }
         let Ok(json) = serde_json::to_string_pretty(&self.clips) else { return };
         if let Ok(encrypted) = encrypt(&json) {
-            let _ = std::fs::write(&self.file_path, encrypted);
+            let _ = crate::safe_write::write_atomically(&self.file_path, encrypted.as_bytes());
         }
     }
 }
