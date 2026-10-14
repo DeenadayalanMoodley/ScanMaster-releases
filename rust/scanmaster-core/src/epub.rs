@@ -82,7 +82,55 @@ impl From<std::io::Error> for EpubError {
 // Export
 // ---------------------------------------------------------------------------
 
+thread_local! {
+    /// Image key (as in `Document::image_data`) -> its path in the book, for the
+    /// book being written on this thread.
+    static PACKAGED_IMAGES: std::cell::RefCell<std::collections::HashMap<String, String>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The pictures of `doc` that its image blocks use and whose bytes it holds:
+/// (key, path in the book, media type), numbered in order of first use.
+fn package_images(doc: &Document) -> Vec<(String, String, &'static str)> {
+    fn walk(blocks: &[crate::Block], doc: &Document, out: &mut Vec<(String, String, &'static str)>) {
+        for b in blocks {
+            if let Some(rows) = &b.table_rows {
+                for cell in rows.iter().flatten() {
+                    walk(cell, doc, out);
+                }
+            }
+            if b.block_kind != BlockType::Image {
+                continue;
+            }
+            let Some(key) = b.image_path.as_deref() else { continue };
+            if out.iter().any(|(k, _, _)| k == key) {
+                continue;
+            }
+            let Some(bytes) = doc.image_data.get(key) else { continue };
+            // A packaged image is one of these types; anything else (an SVG is fine as
+            // `image/svg+xml`, but unknown bytes are not a picture) is left out.
+            if !crate::safe_markup::looks_like_image(bytes) {
+                continue;
+            }
+            let (ext, mime) = crate::html::image_ext_mime(bytes, key);
+            out.push((key.to_string(), format!("images/image{}.{ext}", out.len() + 1), mime));
+        }
+    }
+    let mut out = Vec::new();
+    for page in &doc.pages {
+        walk(&page.blocks, doc, &mut out);
+    }
+    out
+}
+
 pub fn write_epub(doc: &Document) -> Result<Vec<u8>, EpubError> {
+    let images = package_images(doc);
+    PACKAGED_IMAGES.with(|m| *m.borrow_mut() = images.iter().map(|(k, p, _)| (k.clone(), p.clone())).collect());
+    let result = write_epub_with(doc, &images);
+    PACKAGED_IMAGES.with(|m| m.borrow_mut().clear());
+    result
+}
+
+fn write_epub_with(doc: &Document, images: &[(String, String, &'static str)]) -> Result<Vec<u8>, EpubError> {
     let mut zip_buf = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut zip_buf);
@@ -119,8 +167,15 @@ pub fn write_epub(doc: &Document) -> Result<Vec<u8>, EpubError> {
             chapter_files.push(COMMENTS_FILE.to_string());
         }
 
+        for (key, path, _) in images {
+            if let Some(bytes) = doc.image_data.get(key) {
+                zip.start_file(format!("OEBPS/{path}"), deflated)?;
+                zip.write_all(bytes)?;
+            }
+        }
+
         zip.start_file("OEBPS/content.opf", deflated)?;
-        zip.write_all(build_opf(doc, &chapter_files).as_bytes())?;
+        zip.write_all(build_opf(doc, &chapter_files, images).as_bytes())?;
 
         zip.start_file("OEBPS/nav.xhtml", deflated)?;
         zip.write_all(build_nav(&chapter_files).as_bytes())?;
@@ -227,12 +282,20 @@ fn append_block(out: &mut String, b: &Block) {
             crate::html::append_table_rows(out, b, append_block);
             out.push_str("</table>\n");
         }
-        // Real, pre-existing gap in `EpubExporter.cs` itself, ported as-is:
-        // there is no `BlockType.Image` case at all in the C# switch, so an
-        // image block falls into the `default:` (paragraph) branch, which
-        // renders it as an empty `<p></p>` (an image block's `runs` is
-        // always empty) - the image is silently dropped from export, not
-        // just from this port.
+        // A picture is packaged into the book (see `package_images`) and written as
+        // an <img> with its alternative text; one whose bytes were not found is
+        // written as its description in a paragraph, so what it said is not lost.
+        BlockType::Image => {
+            let packaged = b.image_path.as_deref().and_then(|key| PACKAGED_IMAGES.with(|m| m.borrow().get(key).cloned()));
+            let alt = b.image_alt.as_deref().unwrap_or("");
+            match packaged {
+                Some(path) => out.push_str(&format!("<p{la}><img src=\"{}\" alt=\"{}\"/></p>
+", esc_attr(&path), esc_attr(alt))),
+                None if !alt.trim().is_empty() => out.push_str(&format!("<p{la}>[Image: {}]</p>
+", esc(alt))),
+                None => {}
+            }
+        }
         _ => {
             let align = match b.alignment.as_str() {
                 "center" => " style=\"text-align:center\"",
@@ -291,7 +354,7 @@ fn page_has_math(page: &crate::Page) -> bool {
     page.blocks.iter().any(block_has)
 }
 
-fn build_opf(doc: &Document, chapters: &[String]) -> String {
+fn build_opf(doc: &Document, chapters: &[String], images: &[(String, String, &'static str)]) -> String {
     let mut out = String::new();
     let uid = uuid_v4();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -330,6 +393,9 @@ fn build_opf(doc: &Document, chapters: &[String]) -> String {
         // A chapter with equations must say so (EPUB 3's "mathml" property).
         let props = if doc.pages.get(i).is_some_and(page_has_math) { " properties=\"mathml\"" } else { "" };
         out.push_str(&format!("  <item id=\"c{}\" href=\"{c}\" media-type=\"application/xhtml+xml\"{props}/>\n", i + 1));
+    }
+    for (i, (_, path, mime)) in images.iter().enumerate() {
+        out.push_str(&format!("  <item id=\"img{}\" href=\"{}\" media-type=\"{mime}\"/>\n", i + 1, esc_attr(path)));
     }
     out.push_str("</manifest>\n");
     out.push_str("<spine>\n");
@@ -894,5 +960,49 @@ mod tests {
         let round_tripped = read_epub(&bytes, "fallback").expect("read_epub");
         assert_eq!(round_tripped.pages.len(), 1);
         assert!(round_tripped.pages[0].blocks.is_empty());
+    }
+
+    /// Real bug this guards against: an image block was written as an empty
+    /// paragraph, so every picture was lost from an exported book.
+    #[test]
+    fn export_packages_pictures_with_their_alternative_text_and_they_read_back() {
+        let png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+        let mut doc = Document::default();
+        doc.metadata.title = "Pictures".into();
+        doc.image_data.insert("images/pic.png".into(), png.clone());
+        doc.pages.push(Page {
+            blocks: vec![Block { block_kind: BlockType::Image, image_path: Some("images/pic.png".into()), image_alt: Some("A cat on a mat".into()), ..Default::default() }],
+            ..Default::default()
+        });
+        let bytes = write_epub(&doc).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut packaged = Vec::new();
+        zip.by_name("OEBPS/images/image1.png").expect("the picture is in the book").read_to_end(&mut packaged).unwrap();
+        assert_eq!(packaged, png);
+        let mut chapter = String::new();
+        zip.by_name("OEBPS/chapter1.xhtml").unwrap().read_to_string(&mut chapter).unwrap();
+        assert!(chapter.contains("<img src=\"images/image1.png\" alt=\"A cat on a mat\"/>"), "{chapter}");
+        let mut opf = String::new();
+        zip.by_name("OEBPS/content.opf").unwrap().read_to_string(&mut opf).unwrap();
+        assert!(opf.contains("href=\"images/image1.png\" media-type=\"image/png\""), "{opf}");
+        // And it reads back as a picture with its text.
+        let back = read_epub(&bytes, "Pictures").unwrap();
+        let block = back.pages.iter().flat_map(|p| &p.blocks).find(|b| b.block_kind == BlockType::Image).expect("an image block");
+        assert_eq!(block.image_alt.as_deref(), Some("A cat on a mat"));
+        assert_eq!(back.image_data.values().next(), Some(&png));
+    }
+
+    #[test]
+    fn a_picture_without_bytes_is_written_as_its_description() {
+        let mut doc = Document::default();
+        doc.pages.push(Page {
+            blocks: vec![Block { block_kind: BlockType::Image, image_path: Some("images/missing.png".into()), image_alt: Some("A chart of sales".into()), ..Default::default() }],
+            ..Default::default()
+        });
+        let bytes = write_epub(&doc).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut chapter = String::new();
+        zip.by_name("OEBPS/chapter1.xhtml").unwrap().read_to_string(&mut chapter).unwrap();
+        assert!(chapter.contains("[Image: A chart of sales]") && !chapter.contains("<img"), "{chapter}");
     }
 }
