@@ -10,7 +10,7 @@
 //! (`scanmaster_core::download_verify`) and the declarative addon
 //! descriptions (`scanmaster_core::addon_models`) stay in `scanmaster-core`.
 
-use scanmaster_core::addon_models::{AddonDescriptor, AddonStatus};
+use scanmaster_core::addon_models::{AddonCategory, AddonDescriptor, AddonStatus};
 use scanmaster_core::download_verify::{self, VerifyOutcome};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -51,14 +51,26 @@ pub fn get_status(app_base_dir: &Path, addon: &AddonDescriptor) -> AddonStatus {
     AddonStatus::Installed
 }
 
-/// Deletes the addon's entire root directory - direct port of
-/// `AddonManager.Remove`.
+/// Removes an addon. A voice shares its folder with every other voice, so only
+/// its own files go (and the folder when nothing else is left in it); any other
+/// addon owns its folder and the whole folder is removed.
 pub fn remove(app_base_dir: &Path, addon: &AddonDescriptor) -> Result<(), String> {
     let root = root_dir(app_base_dir, addon);
-    if root.exists() {
-        std::fs::remove_dir_all(&root).map_err(|e| format!("failed to remove {}: {e}", root.display()))?;
+    if !root.exists() {
+        return Ok(());
     }
-    Ok(())
+    if addon.category == AddonCategory::SpeechVoice {
+        for f in &addon.files {
+            let path = root.join(&f.relative_path);
+            if path.is_file() {
+                std::fs::remove_file(&path).map_err(|e| format!("failed to remove {}: {e}", path.display()))?;
+            }
+        }
+        // `remove_dir` only succeeds on an empty folder, which is what is wanted.
+        let _ = std::fs::remove_dir(&root);
+        return Ok(());
+    }
+    std::fs::remove_dir_all(&root).map_err(|e| format!("failed to remove {}: {e}", root.display()))
 }
 
 /// Downloads every missing file for the addon, verifying each against its
@@ -246,7 +258,7 @@ fn extract_zip(zip_path: &Path, extract_dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scanmaster_core::addon_models::{AddonCategory, AddonFile};
+    use scanmaster_core::addon_models::AddonFile;
 
     fn unique_temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("scanmaster_addon_manager_test_{name}_{}", std::process::id()));
@@ -327,6 +339,43 @@ mod tests {
         extract_zip(&zip_path, &extract_dir).unwrap();
         let extracted = std::fs::read_to_string(extract_dir.join("nested").join("hello.txt")).unwrap();
         assert_eq!(extracted, "hello from inside the zip");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Real bug this guards against: every Piper voice shares one folder, and
+    /// removing one voice deleted the folder - every other voice with it.
+    #[test]
+    fn removing_one_voice_keeps_the_other_voices_and_unrelated_files() {
+        let base = unique_temp_dir("remove_voice");
+        let voices = base.join("speech/piper/voices");
+        std::fs::create_dir_all(&voices).unwrap();
+        for name in ["a.onnx", "a.onnx.json", "b.onnx", "b.onnx.json", "notes.txt"] {
+            std::fs::write(voices.join(name), b"x").unwrap();
+        }
+        let voice = |id: &str| {
+            let mut d = sample_addon("speech/piper/voices", vec![AddonFile::new(format!("{id}.onnx"), String::new(), ""), AddonFile::new(format!("{id}.onnx.json"), String::new(), "")]);
+            d.category = AddonCategory::SpeechVoice;
+            d
+        };
+        remove(&base, &voice("a")).unwrap();
+        assert!(!voices.join("a.onnx").exists() && !voices.join("a.onnx.json").exists());
+        assert!(voices.join("b.onnx").exists() && voices.join("b.onnx.json").exists(), "the other voice was removed");
+        assert!(voices.join("notes.txt").exists(), "an unrelated file was removed");
+        remove(&base, &voice("b")).unwrap();
+        assert!(voices.join("notes.txt").exists());
+        std::fs::remove_file(voices.join("notes.txt")).unwrap();
+        remove(&base, &voice("a")).unwrap(); // nothing left to remove: not an error
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn removing_an_engine_removes_its_whole_folder() {
+        let base = unique_temp_dir("remove_engine");
+        let root = base.join("speech/kokoro");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/model.bin"), b"x").unwrap();
+        remove(&base, &sample_addon("speech/kokoro", vec![AddonFile::new("sub/model.bin".to_string(), String::new(), "")])).unwrap();
+        assert!(!root.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }
