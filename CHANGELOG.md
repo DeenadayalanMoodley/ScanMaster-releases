@@ -5,6 +5,21 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.6] - 2026-10-14
+
+From an audit of the Rust code (`rust/SCANMASTER_RUST_AUDIT.md`); each fix below was confirmed in the code first.
+
+### Fixed
+
+- **Saving could damage the document it was saving over.** A file is now written to a temporary file next to it, flushed to disk, and then moved over the old one, so a full disk or a crash leaves the previous version intact. If "Back up on save" is on and the backup can't be made, the save stops with a message instead of carrying on without it. Clips are written the same way.
+- **A slow save could change the wrong tab.** Saving runs in the background; if you switched to another tab before it finished, the other tab took on the saved document's file name and was marked saved. A save now belongs to the tab it was made in, and that tab is only marked saved if you didn't type after the text that was saved.
+- **"Save" in the "save before closing?" question called the close off.** The save runs in the background, so the document still looked unsaved and the window stayed open. It now waits for the save to finish.
+- **Removing one Piper voice removed all of them.** Only the chosen voice's files are removed now.
+- **Moving a page lost anything that wasn't text.** Pages > Move Page Up/Down and Reorder Pages rewrote the page's text, losing pictures, tables and formatting. The two pages are now exchanged whole.
+- **A failed update step could delete the launcher's file.** The launcher now moves the old file aside first and puts it back if the new one can't be moved into place.
+- **Preferences > AI Tasks "Refresh models" did nothing.** Its finished message shared a number with the account check's, so it was never handled.
+- **The build without the Qt editor failed to compile.**
+
 ## [2.22.5] - 2026-10-14
 
 ### Fixed
