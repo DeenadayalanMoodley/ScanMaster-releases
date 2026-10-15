@@ -5,6 +5,12 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.13] - 2026-10-15
+
+### Fixed
+
+- **Menu bar words running into each other in dark mode** (File Edit ViewInsertFormat PagesSpeech...). The dark menu bar is painted by Scan Master itself, and it drew the words in the plain system font, which is bigger than the font Windows had measured the menu items for, so each word spilled into its neighbours. It now draws with the menu font from your Windows settings, scaled for the screen's DPI, so the words fit their spaces.
+
 ## [2.22.12] - 2026-10-15
 
 Maintenance release from the code audit (`rust/SCANMASTER_RUST_AUDIT.md`).

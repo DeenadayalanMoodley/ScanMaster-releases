@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetWindowDC, ReleaseDC, SetBkMode, SetTextColor, DT_CENTER,
+    CreateFontIndirectW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetWindowDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, DT_CENTER,
     DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -113,6 +113,26 @@ fn menu_bar_rect(hwnd: HWND) -> Option<RECT> {
     }
 }
 
+/// A font like the one Windows measures the menu bar with: the menu font of the user's
+/// settings, scaled for the window's DPI. The caller deletes it.
+fn menu_font(hwnd: HWND) -> Option<windows::Win32::Graphics::Gdi::HFONT> {
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::{NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    unsafe {
+        let mut metrics = NONCLIENTMETRICSW { cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
+        SystemParametersInfoForDpi(
+            SPI_GETNONCLIENTMETRICS.0,
+            metrics.cbSize,
+            Some(&mut metrics as *mut _ as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0).0,
+            GetDpiForWindow(hwnd).max(96),
+        )
+        .ok()?;
+        let font = CreateFontIndirectW(&metrics.lfMenuFont);
+        (!font.is_invalid()).then_some(font)
+    }
+}
+
 /// Handles the main window's paint-related messages while dark; `None`
 /// means "not handled, carry on as usual".
 pub(crate) fn handle_frame_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
@@ -145,11 +165,20 @@ pub(crate) fn handle_frame_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let mut rc = item.dis.rcItem;
                 SetBkMode(item.um.hdc, TRANSPARENT);
                 SetTextColor(item.um.hdc, COLORREF(fg));
+                // The menu's own font at this window's DPI. The device context arrives with the
+                // plain system font, which is larger than the one the bar was measured with, so
+                // the words ran into each other.
+                let font = menu_font(hwnd);
+                let old_font = font.map(|f| SelectObject(item.um.hdc, f.into()));
                 let mut flags = DT_CENTER | DT_SINGLELINE | DT_VCENTER;
                 if state & ODS_NOACCEL != 0 {
                     flags |= DT_HIDEPREFIX;
                 }
                 DrawTextW(item.um.hdc, &mut buf[..len], &mut rc, flags);
+                if let (Some(old), Some(f)) = (old_font, font) {
+                    SelectObject(item.um.hdc, old);
+                    let _ = DeleteObject(f.into());
+                }
                 Some(LRESULT(1))
             }
             WM_NCPAINT | WM_NCACTIVATE => {
