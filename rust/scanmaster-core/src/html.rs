@@ -217,6 +217,9 @@ fn render_html_pages(doc: &Document, pages: &[Page]) -> String {
 /// (the column headers screen readers say), the rest in `<tbody>`.
 pub(crate) fn append_table_rows(out: &mut String, b: &Block, append_block: fn(&mut String, &Block)) {
     let Some(rows) = b.table_rows.as_ref() else { return };
+    if rows.is_empty() {
+        return; // no rows, so no <tbody> either (an empty one used to close a section never opened)
+    }
     let headers = (b.table_header_rows.max(0) as usize).min(rows.len());
     for (i, row) in rows.iter().enumerate() {
         if i == 0 && headers > 0 {
@@ -267,21 +270,56 @@ pub(crate) fn append_blocks(out: &mut String, blocks: &[Block], append_block: fn
     }
 }
 
+/// What an exported picture says when it has no description. A picture the author marked as
+/// decorative has `alt=""` and is not given this.
+pub const UNDESCRIBED_ALT: &str = "Image without a description";
+
+/// The `alt` text to write for an image block: its description, an empty one for a picture
+/// marked decorative (`Some("")`), or `UNDESCRIBED_ALT` when nobody has described it - so that
+/// an informative picture is never passed off as decorative.
+pub(crate) fn image_alt_for_export(b: &Block) -> &str {
+    match b.image_alt.as_deref() {
+        Some(alt) => alt,
+        None => UNDESCRIBED_ALT,
+    }
+}
+
+/// How many image blocks of `doc` have no description at all (decorative ones, `alt=""`, are not
+/// counted), tables included.
+pub fn count_undescribed_images(doc: &Document) -> usize {
+    fn walk(blocks: &[Block]) -> usize {
+        blocks
+            .iter()
+            .map(|b| {
+                let own = usize::from(b.block_kind == BlockType::Image && b.image_alt.is_none());
+                let in_table = b.table_rows.as_ref().map_or(0, |rows| rows.iter().flatten().map(|cell| walk(cell)).sum());
+                own + in_table
+            })
+            .sum()
+    }
+    doc.pages.iter().map(|p| walk(&p.blocks)).sum()
+}
+
+/// A heading level HTML has: 1 to 6.
+pub(crate) fn heading_level(level: i32) -> i32 {
+    level.clamp(1, 6)
+}
+
 fn append_block(out: &mut String, b: &Block) {
     match b.block_kind {
         BlockType::Heading => {
-            let htag = format!("h{}", b.level);
+            let htag = format!("h{}", heading_level(b.level));
             out.push_str(&format!("<{htag}{}>", style_attr(b)));
             append_runs(out, &b.runs);
             out.push_str(&format!("</{htag}>\n"));
         }
         BlockType::Quote => {
-            out.push_str("<blockquote>");
+            out.push_str(&format!("<blockquote{}>", style_attr(b)));
             append_runs(out, &b.runs);
             out.push_str("</blockquote>\n");
         }
         BlockType::Code => {
-            out.push_str("<pre><code>");
+            out.push_str(&format!("<pre{}><code>", style_attr(b)));
             append_runs(out, &b.runs);
             out.push_str("</code></pre>\n");
         }
@@ -296,7 +334,7 @@ fn append_block(out: &mut String, b: &Block) {
         }
         // `image_path` here is already the final src (see `pages_with_image_srcs`).
         BlockType::Image => {
-            let alt = b.image_alt.as_deref().unwrap_or("");
+            let alt = image_alt_for_export(b);
             match b.image_path.as_deref().filter(|s| !s.is_empty()) {
                 Some(src) => out.push_str(&format!("<p><img src=\"{}\" alt=\"{}\" /></p>\n", esc_attr(src), esc_attr(alt))),
                 None if !alt.is_empty() => out.push_str(&format!("<p>[Image: {}]</p>\n", esc(alt))),
@@ -662,7 +700,10 @@ fn make_image_block(el: &HtmlNode) -> Block {
     Block {
         block_kind: BlockType::Image,
         image_path: Some(attr_of(el, "src").unwrap_or("").to_string()),
-        image_alt: Some(attr_of(el, "alt").unwrap_or("").to_string()),
+        // No `alt` at all means undescribed (None); `alt=""` is the author's way of saying the
+        // picture is decorative (Some("")); and the text this program writes for an undescribed
+        // picture is not a description.
+        image_alt: attr_of(el, "alt").filter(|a| *a != UNDESCRIBED_ALT).map(str::to_string),
         ..Default::default()
     }
 }
@@ -1978,5 +2019,65 @@ mod tests {
         let deep = format!("<html><body>{}text{}</body></html>", "<div>".repeat(100_000), "</div>".repeat(100_000));
         let doc = import_html(&deep, "Deep");
         assert!(!doc.pages.is_empty());
+    }
+
+    fn doc_with_blocks(blocks: Vec<Block>) -> Document {
+        // The bytes of every picture the blocks name, so each one is written as an <img>.
+        let mut image_data = std::collections::HashMap::new();
+        for b in &blocks {
+            if let Some(key) = &b.image_path {
+                image_data.insert(key.clone(), vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4]);
+            }
+        }
+        Document { pages: vec![Page { blocks, ..Default::default() }], image_data, ..Default::default() }
+    }
+
+    /// Real gap this guards against: a picture nobody had described was written with `alt=""`,
+    /// the way a decorative one is, so an informative picture was hidden from screen readers.
+    #[test]
+    fn an_undescribed_picture_is_not_passed_off_as_decorative() {
+        let described = Block { block_kind: BlockType::Image, image_path: Some("a.png".into()), image_alt: Some("A cat".into()), ..Default::default() };
+        let decorative = Block { block_kind: BlockType::Image, image_path: Some("b.png".into()), image_alt: Some(String::new()), ..Default::default() };
+        let undescribed = Block { block_kind: BlockType::Image, image_path: Some("c.png".into()), image_alt: None, ..Default::default() };
+        let doc = doc_with_blocks(vec![described, decorative, undescribed]);
+        let html = export_html(&doc);
+        assert!(html.contains("alt=\"A cat\""), "{html}");
+        assert!(html.contains("alt=\"\" />"), "a decorative picture keeps its empty alt: {html}");
+        assert!(html.contains("alt=\"Image without a description\""), "{html}");
+        assert_eq!(count_undescribed_images(&doc), 1, "only the undescribed one is counted");
+    }
+
+    #[test]
+    fn the_three_kinds_of_picture_survive_an_html_round_trip() {
+        let doc = doc_with_blocks(vec![
+            Block { block_kind: BlockType::Image, image_path: Some("a.png".into()), image_alt: Some("A cat".into()), ..Default::default() },
+            Block { block_kind: BlockType::Image, image_path: Some("b.png".into()), image_alt: Some(String::new()), ..Default::default() },
+            Block { block_kind: BlockType::Image, image_path: Some("c.png".into()), image_alt: None, ..Default::default() },
+        ]);
+        let back = import_html(&export_html(&doc), "x");
+        let alts: Vec<Option<String>> = back.pages[0].blocks.iter().filter(|b| b.block_kind == BlockType::Image).map(|b| b.image_alt.clone()).collect();
+        assert_eq!(alts, vec![Some("A cat".to_string()), Some(String::new()), None]);
+    }
+
+    #[test]
+    fn heading_levels_are_kept_within_one_to_six() {
+        let blocks = vec![0, 7, 12, -3].into_iter().map(|level| Block { block_kind: BlockType::Heading, level, runs: vec![Run { text: "H".into(), ..Default::default() }], ..Default::default() }).collect();
+        let html = export_html(&doc_with_blocks(blocks));
+        assert!(!html.contains("<h0") && !html.contains("<h7") && !html.contains("<h12"), "{html}");
+        assert!(html.matches("<h1").count() >= 2 && html.contains("<h6"), "{html}");
+    }
+
+    #[test]
+    fn a_table_with_no_rows_writes_no_stray_section() {
+        let table = Block { block_kind: BlockType::Table, table_rows: Some(Vec::new()), ..Default::default() };
+        let html = export_html(&doc_with_blocks(vec![table]));
+        assert!(!html.contains("</tbody>") && !html.contains("</thead>"), "{html}");
+    }
+
+    #[test]
+    fn a_quote_and_code_in_another_language_carry_it() {
+        let quote = Block { block_kind: BlockType::Quote, lang: Some("fr".into()), runs: vec![Run { text: "Bonjour".into(), ..Default::default() }], ..Default::default() };
+        let html = export_html(&doc_with_blocks(vec![quote]));
+        assert!(html.contains("<blockquote lang=\"fr\""), "{html}");
     }
 }

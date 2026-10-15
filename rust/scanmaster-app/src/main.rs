@@ -7820,6 +7820,11 @@ fn encode_tagged_pdf(doc: &scanmaster_core::Document) -> Result<Vec<u8>, String>
         }
         Err(e) => {
             scanmaster_core::logging::log_error("PdfExport", &format!("tagged PDF failed: {e}"));
+            // With "Never save a PDF without tags" on, a PDF that would not be accessible is
+            // not written at all, rather than written and called accessible.
+            if preferences_db_for_dialogs().is_some_and(|db| db.get_setting_bool("prefs.pdf_strict_accessible", false)) {
+                return Err(format!("the tagged (accessible) PDF could not be made: {e}. Nothing was saved, because Preferences > Advanced is set to never save a PDF without tags"));
+            }
             let bytes = scanmaster_core::pdf::export_pdf(doc).map_err(|e| format!("failed to encode .pdf: {e}"))?;
             *ENCODE_NOTICE.lock().unwrap() = Some(format!("The PDF was saved without tags (not accessible to screen readers), because the tagged PDF could not be made: {e}"));
             Ok(bytes)
@@ -7828,6 +7833,18 @@ fn encode_tagged_pdf(doc: &scanmaster_core::Document) -> Result<Vec<u8>, String>
 }
 
 fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) -> Result<Vec<u8>, String> {
+    // A web page or a book with pictures nobody has described says so, as the PDF export does.
+    if matches!(format, FileFormat::Html | FileFormat::Epub) {
+        let undescribed = scanmaster_core::html::count_undescribed_images(doc);
+        if undescribed > 0 {
+            let mut notice = ENCODE_NOTICE.lock().unwrap();
+            if notice.is_none() {
+                *notice = Some(format!(
+                    "{undescribed} image(s) have no description, so a screen reader is told \"Image without a description\". Format > Describe All Images with AI can describe them; then save again."
+                ));
+            }
+        }
+    }
     Ok(match format {
         FileFormat::PlainText => scanmaster_core::text::export_text(doc).into_bytes(),
         FileFormat::Rtf => scanmaster_core::rtf::export_rtf(doc).into_bytes(),

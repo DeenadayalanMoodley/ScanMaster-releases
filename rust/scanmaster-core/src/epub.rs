@@ -253,7 +253,7 @@ fn append_block(out: &mut String, b: &Block) {
     let la = lang_attrs(b);
     match b.block_kind {
         BlockType::Heading => {
-            let htag = format!("h{}", b.level);
+            let htag = format!("h{}", crate::html::heading_level(b.level));
             out.push_str(&format!("<{htag}{la}>"));
             append_runs(out, &b.runs);
             out.push_str(&format!("</{htag}>\n"));
@@ -287,7 +287,7 @@ fn append_block(out: &mut String, b: &Block) {
         // written as its description in a paragraph, so what it said is not lost.
         BlockType::Image => {
             let packaged = b.image_path.as_deref().and_then(|key| PACKAGED_IMAGES.with(|m| m.borrow().get(key).cloned()));
-            let alt = b.image_alt.as_deref().unwrap_or("");
+            let alt = crate::html::image_alt_for_export(b);
             match packaged {
                 Some(path) => out.push_str(&format!("<p{la}><img src=\"{}\" alt=\"{}\"/></p>
 ", esc_attr(&path), esc_attr(alt))),

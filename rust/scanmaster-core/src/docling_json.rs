@@ -259,7 +259,7 @@ impl<'a> Builder<'a> {
             let key = format!("images/docling_p{:04}_{}.{ext}", self.current_page, self.image_data.len() + 1);
             self.image_data.insert(key.clone(), bytes);
             let alt = caption.clone().unwrap_or_else(|| format!("Image on page {}", self.current_page));
-            self.push(item, Block { block_kind: BlockType::Image, image_path: Some(key), image_alt: Some(alt), ..Default::default() });
+            self.push(item, Block { block_kind: BlockType::Image, image_path: Some(key), image_alt: Some(alt).filter(|a| !a.trim().is_empty()), ..Default::default() });
         }
         if let Some(caption) = caption {
             self.push(item, Block { style: "Caption".into(), runs: vec![Run { text: caption, ..Default::default() }], ..Default::default() });

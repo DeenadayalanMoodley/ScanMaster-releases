@@ -40,6 +40,8 @@ use crate::dom::{Block, BlockType, Document, Run};
 pub struct TaggedPdfReport {
     /// Images with no alt text (given a placeholder, which PDF/UA needs).
     pub images_without_alt: usize,
+    /// Pictures marked decorative (`alt=""`), written as artifacts.
+    pub images_decorative: usize,
     /// Images that couldn't be decoded and were left out.
     pub images_skipped: usize,
     pub pages: usize,
@@ -813,6 +815,14 @@ impl Layout<'_> {
         height *= scale;
         self.ensure(height);
         let Some(rect) = Rect::from_xywh(self.left, self.y, width.max(1.0), height.max(1.0)) else { return };
+        // `alt=""` is how a picture is marked decorative: it goes in as an artifact, which a
+        // screen reader skips, instead of as a figure that says "Image without a description".
+        if alt.is_some_and(|a| a.trim().is_empty()) {
+            self.pages.last_mut().unwrap().push(Marked { kind: MarkKind::Artifact(ArtifactType::Other), ops: vec![Op::Image { image, rect }], id: None });
+            self.y += height + 8.0;
+            self.report.images_decorative += 1;
+            return;
+        }
         let alt = alt.map(str::trim).filter(|a| !a.is_empty()).map(str::to_string).unwrap_or_else(|| {
             self.report.images_without_alt += 1;
             "Image without a description".to_string()
@@ -1385,5 +1395,27 @@ mod tests {
         assert_eq!(report.images_without_alt, 1);
         assert_eq!(report.images_skipped, 0);
         assert!(report.pages > 2, "pages: {}", report.pages);
+    }
+
+    /// A picture marked decorative (`alt=""`) is an artifact the screen reader skips; one with no
+    /// description at all is still reported, and one with a description is neither.
+    #[test]
+    fn decorative_pictures_are_artifacts_and_undescribed_ones_are_still_reported() {
+        let Some(fonts) = fonts() else { return };
+        let mut doc = sample();
+        let png = {
+            let img = image::RgbImage::from_pixel(40, 30, image::Rgb([20, 140, 40]));
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+            out
+        };
+        doc.image_data.insert("images/a.png".into(), png);
+        for alt in [Some(String::new()), None, Some("A green square".to_string())] {
+            doc.pages[0].blocks.push(Block { block_kind: BlockType::Image, image_path: Some("images/a.png".into()), image_alt: alt, ..Default::default() });
+        }
+        let (_, report) = export_tagged_pdf_with(&doc, &fonts).expect("export");
+        assert_eq!(report.images_decorative, 1);
+        assert_eq!(report.images_without_alt, 1);
+        assert_eq!(report.images_skipped, 0);
     }
 }
