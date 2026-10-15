@@ -346,6 +346,86 @@ def patch_main_provider(source: Path) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def patch_uia_trace(source: Path) -> None:
+    """Optional trace of every UI Automation text call and accessibility event (scanmaster_uialog_p.h).
+
+    Silent unless SCANMASTER_UIA_LOG names a file. Used to find out what a screen reader asks."""
+    import re
+    base = source / "src/plugins/platforms/windows/uiautomation"
+    shutil.copyfile(Path(__file__).with_name("scanmaster_uialog_p.h"), base / "scanmaster_uialog_p.h")
+
+    def edit(name: str, fn) -> None:
+        path = base / name
+        text = path.read_text(encoding="utf-8")
+        if "scanmaster_uialog_p.h" in text:
+            return
+        path.write_text(fn(text), encoding="utf-8")
+
+    def once(text: str, old: str, new: str) -> str:
+        if text.count(old) != 1:
+            raise RuntimeError(f"Source mismatch: expected exactly one occurrence of {old[:90]!r}")
+        return text.replace(old, new, 1)
+
+    # --- the text range provider
+    traces = {
+        "ExpandToEnclosingUnit": r'''ScanMasterUiaLog::Scope smqhTrace("ExpandToEnclosingUnit", QStringLiteral("unit=%1").arg(int(unit)), &m_startOffset, &m_endOffset);''',
+        "GetText": r'''ScanMasterUiaLog::Scope smqhTrace("GetText", QStringLiteral("max=%1").arg(maxLength), &m_startOffset, &m_endOffset, pRetVal);''',
+        "Move": r'''ScanMasterUiaLog::Scope smqhTrace("Move", QStringLiteral("unit=%1 count=%2").arg(int(unit)).arg(count), &m_startOffset, &m_endOffset, nullptr, pRetVal);''',
+        "MoveEndpointByUnit": r'''ScanMasterUiaLog::Scope smqhTrace("MoveEndpointByUnit", QStringLiteral("endpoint=%1 unit=%2 count=%3").arg(int(endpoint)).arg(int(unit)).arg(count), &m_startOffset, &m_endOffset, nullptr, pRetVal);''',
+        "MoveEndpointByRange": r'''ScanMasterUiaLog::Scope smqhTrace("MoveEndpointByRange", QStringLiteral("endpoint=%1 targetEndpoint=%2").arg(int(endpoint)).arg(int(targetEndpoint)), &m_startOffset, &m_endOffset);''',
+        "CompareEndpoints": r'''ScanMasterUiaLog::Scope smqhTrace("CompareEndpoints", QStringLiteral("endpoint=%1 targetEndpoint=%2").arg(int(endpoint)).arg(int(targetEndpoint)), &m_startOffset, &m_endOffset, nullptr, pRetVal);''',
+        "Select": r'''ScanMasterUiaLog::Scope smqhTrace("Select", QString(), &m_startOffset, &m_endOffset);''',
+        "ScrollIntoView": r'''ScanMasterUiaLog::Scope smqhTrace("ScrollIntoView", QStringLiteral("alignToTop=%1").arg(int(alignToTop)), &m_startOffset, &m_endOffset);''',
+    }
+
+    def range_provider(text: str) -> str:
+        text = once(text, '#include "scanmaster_formatting_p.h"\n',
+                    '#include "scanmaster_formatting_p.h"\n#include "scanmaster_uialog_p.h"\n')
+        for name, trace in traces.items():
+            pattern = re.compile(r"(HRESULT (?:STDMETHODCALLTYPE )?QWindowsUiaTextRangeProvider::" + name +
+                                 r"\([^)]*\)\s*\{\n)")
+            matches = pattern.findall(text)
+            if len(matches) != 1:
+                raise RuntimeError(f"Source mismatch: {name} found {len(matches)} times")
+            text = pattern.sub(lambda m: m.group(1) + "    " + trace + "\n", text, count=1)
+        return text
+
+    edit("qwindowsuiatextrangeprovider.cpp", range_provider)
+
+    # --- the text provider: selection, caret and document ranges
+    def text_provider(text: str) -> str:
+        text = once(text, '#include "scanmaster_table_p.h"\n', '#include "scanmaster_table_p.h"\n#include "scanmaster_uialog_p.h"\n')
+        text = once(text, "                textInterface->selection((int)i, &startOffset, &endOffset);\n",
+                    "                textInterface->selection((int)i, &startOffset, &endOffset);\n"
+                    "                ScanMasterUiaLog::line(QStringLiteral(\"GetSelection selection %1: [%2,%3)\").arg(i).arg(startOffset).arg(endOffset));\n")
+        marker = "            int cursorPosition = textInterface->cursorPosition();\n"
+        first = text.index(marker)
+        text = (text[:first] + marker +
+                "            ScanMasterUiaLog::line(QStringLiteral(\"GetSelection no selection, caret at %1 of %2\").arg(cursorPosition).arg(textInterface->characterCount()));\n" +
+                text[first + len(marker):])
+        marker2 = "    *isActive = accessible->state().focused;\n\n    int cursorPosition = textInterface->cursorPosition();\n"
+        text = once(text, marker2, marker2 +
+                    "    ScanMasterUiaLog::line(QStringLiteral(\"GetCaretRange caret at %1 of %2 active=%3\").arg(cursorPosition).arg(textInterface->characterCount()).arg(int(*isActive)));\n")
+        for name in ("get_DocumentRange", "GetVisibleRanges"):
+            pattern = re.compile(r"(HRESULT STDMETHODCALLTYPE QWindowsUiaTextProvider::" + name + r"\([^)]*\)\s*\{\n)")
+            if len(pattern.findall(text)) != 1:
+                raise RuntimeError(f"Source mismatch: {name}")
+            text = pattern.sub(lambda m: m.group(1) + "    ScanMasterUiaLog::line(QStringLiteral(\"" + name + "\"));\n", text, count=1)
+        return text
+
+    edit("qwindowsuiatextprovider.cpp", text_provider)
+
+    # --- every accessibility event the editor raises
+    def accessibility(text: str) -> str:
+        text = once(text, '#include "qwindowsuiaaccessibility.h"\n', '#include "qwindowsuiaaccessibility.h"\n#include "scanmaster_uialog_p.h"\n')
+        return once(text, "    if (!event)\n        return;\n\n    // Always handle system sound events\n",
+                    "    if (!event)\n        return;\n\n"
+                    "    ScanMasterUiaLog::line(QStringLiteral(\"event type=0x%1 uiaActive=%2\").arg(int(event->type()), 0, 16).arg(int(m_accessibleActive)));\n\n"
+                    "    // Always handle system sound events\n")
+
+    edit("qwindowsuiaaccessibility.cpp", accessibility)
+
+
 def patch(source: Path) -> None:
     target = source / TARGET_RELATIVE
     text = target.read_text(encoding="utf-8")
@@ -631,6 +711,7 @@ def patch(source: Path) -> None:
     patch_line_units(source)
     patch_scroll_into_view(source)
     patch_recent_edit(source)
+    patch_uia_trace(source)
 
 
 if __name__ == "__main__":
@@ -648,5 +729,6 @@ if __name__ == "__main__":
         patch_line_units(args.source)
         patch_scroll_into_view(args.source)
         patch_recent_edit(args.source)
+        patch_uia_trace(args.source)
     else:
         patch(args.source)
