@@ -447,6 +447,26 @@ def patch(source: Path) -> None:
         "            m_endOffset = m_startOffset + 1;\n"
         "        } else {\n"
         "            QString text = textInterface->text(0, len);\n"
+        "            // ScanMaster patch (smqhBlankUnits): on an empty paragraph the\n"
+        "            // word and paragraph units are that empty paragraph too (just its\n"
+        "            // line break, or nothing at the end of the document). Stock Qt walks\n"
+        "            // back into the PREVIOUS paragraph, so a reader asking for the\n"
+        "            // paragraph or word at the caret (JAWS does, after Enter) was given\n"
+        "            // the line it had just typed instead of \"blank\".\n"
+        "            // SCANMASTER_OLD_BLANK_UNITS restores the stock answer.\n"
+        "            if ((unit == TextUnit_Paragraph || unit == TextUnit_Word)\n"
+        "                && !qEnvironmentVariableIsSet(\"SCANMASTER_OLD_BLANK_UNITS\")) {\n"
+        "                const int cur = qBound(0, m_startOffset, len);\n"
+        "                const bool atEnd = cur >= len;\n"
+        "                auto isSep = [](QChar ch) { return ch == QChar(u'\\n') || ch.unicode() == 0xFDD0 || ch.unicode() == 0xFDD1; };\n"
+        "                const bool onSep = !atEnd && isSep(text[cur]);\n"
+        "                const bool startsPara = cur == 0 || isSep(text[cur - 1]);\n"
+        "                if ((atEnd || onSep) && startsPara) {\n"
+        "                    m_startOffset = cur;\n"
+        "                    m_endOffset = onSep ? cur + 1 : cur;\n"
+        "                    return S_OK;\n"
+        "                }\n"
+        "            }\n"
         "            // ScanMaster patch: caret on an empty paragraph\n"
         "            // (or past end of document) is a blank line -\n"
         "            // don't let the backward-walk merge it into the\n"
@@ -490,6 +510,22 @@ def patch(source: Path) -> None:
         "                    }\n"
         "                }\n"
         "            }\n",
+    )
+
+    # A paragraph ends at its own line break (stock Qt runs on through every following one, so
+    # the paragraph before a blank line came back as "text\r\r"). Only ExpandToEnclosingUnit:
+    # MoveEndpointByUnit keeps stepping over runs of breaks.
+    replace_once(
+        "            for (int t = m_startOffset; t < len; ++t) {\n"
+        "                if ((t == len - 1) || (isTextUnitSeparator(unit, text[t]) && ((unit == TextUnit_Word) || !isTextUnitSeparator(unit, text[t + 1])))) {\n",
+        "            // ScanMaster patch (smqhBlankUnits): a paragraph ends at its own line\n"
+        "            // break; stock Qt ran on through every following one, so the paragraph\n"
+        "            // before a blank line came back as \"text\\r\\r\" and a reader said \"blank\"\n"
+        "            // along with it. (Move still steps over runs of breaks, as before.)\n"
+        "            const bool endsAtFirstBreak = (unit == TextUnit_Word)\n"
+        "                || (unit == TextUnit_Paragraph && !qEnvironmentVariableIsSet(\"SCANMASTER_OLD_BLANK_UNITS\"));\n"
+        "            for (int t = m_startOffset; t < len; ++t) {\n"
+        "                if ((t == len - 1) || (isTextUnitSeparator(unit, text[t]) && (endsAtFirstBreak || !isTextUnitSeparator(unit, text[t + 1])))) {\n",
     )
 
     # Character unit with the caret at/after end of document: stock Qt
