@@ -5,6 +5,19 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.15] - 2026-10-15
+
+From the code audit (`rust/SCANMASTER_RUST_AUDIT.md`).
+
+### Changed
+
+- **Network scanner certificates (F18).** A network scanner using https with a self-signed certificate used to be accepted whatever certificate it showed, so anyone on the network could pose as it. Now the first connection asks whether to trust the scanner and shows its certificate fingerprint; Scan Master remembers it and accepts only that certificate for that scanner. A certificate that changes is refused, with the old and new fingerprints shown. The handshake's signature is checked as well, so a copied certificate does not pass. Plain http scanners are unchanged. Checked with a fake https scanner: first contact refused, trusted scanner connects, changed certificate refused, trust is per address and port. See the new help section "Trusting a network scanner".
+- **Results from background jobs are no longer overwritten (audit section 5.1).** Saves, message boxes from background work, opened documents, imports, language pack installs and grammar checks each handed their result over in a single slot, so a second result that arrived before the window had read the first replaced it and the first was lost. Each result now waits in order. A check for updates started by choosing another update channel replaces the earlier check, and a late answer from the earlier one is ignored.
+
+### Fixed
+
+- After a failed check for updates started from the update window, the window no longer stays on "Looking for ... releases" with OK greyed out.
+
 ## [2.22.14] - 2026-10-15
 
 ### Added

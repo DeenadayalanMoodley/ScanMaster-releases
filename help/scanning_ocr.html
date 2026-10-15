@@ -223,6 +223,9 @@ Each device found is listed with what it can do. Choose one and press <strong>Te
 <strong>Copy URL</strong>. The log below records every step; <strong>Copy Log</strong> or
 <strong>Save Log</strong> to send it to whoever helps you. Long searches can be stopped with
 <strong>Cancel</strong>.</p>
+<h2 id="trusting-a-network-scanner">Trusting a network scanner</h2>
+<p>Many network scanners use a secure (https) connection with a certificate they made themselves, so it cannot be checked against an authority. The first time Scan Master connects to such a scanner it asks whether to trust it, and shows the certificate's <strong>fingerprint</strong>. If you recognise the scanner, choose <strong>Yes</strong>; then try the connection or the scan again. Scan Master remembers the fingerprint for that scanner, and from then on accepts only that certificate.</p>
+<p>If the certificate later changes, Scan Master refuses the connection and says so, showing the old and the new fingerprint. This can happen when a scanner is reset or replaced. It can also mean someone on your network is pretending to be your scanner, so trust the new certificate only if you know why it changed. Scanners that use plain http (no certificate) are not affected, and nothing is asked for a scanner that is not on your own network: those are checked the usual way.</p>
 <!-- help:begin bottom -->
 </main>
 <footer class="site-footer">
