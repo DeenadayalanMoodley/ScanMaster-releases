@@ -40,6 +40,7 @@ pub mod speech;
 pub mod supertonic;
 pub mod text;
 pub mod update_swap;
+pub mod update_trust;
 pub mod wordnet;
 pub mod xmltree;
 
