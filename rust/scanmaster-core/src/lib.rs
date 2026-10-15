@@ -1,7 +1,6 @@
 //! ScanMaster Rust rewrite - business-logic core, no UI/WebView2 dependency.
 //! Phase 2 step 1 of docs/plan-rust-rewrite-feasibility.md: the document
-//! model port. Later phases add `smdx` (.smdx ZIP+XML), `prosemirror`
-//! (the Dom<->ProseMirror-JSON mapper), and further Core subsystems here.
+//! model port, with the `smdx` (.smdx ZIP+XML) archive and the other Core subsystems.
 
 pub mod builtin_styles;
 pub mod dom;

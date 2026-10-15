@@ -18,12 +18,8 @@
 //            app's WPF StatusBarAutomationPeer workaround
 //            (ScanMaster.Accessibility/StatusBarAutomationPeer.cs).
 //
-// Phase 2 step 4 of docs/plan-rust-rewrite-feasibility.md: the WebView2 setup
-// and ExecuteScript round-trip now go through `editor_bridge`'s real async
-// API (tokio `current_thread` runtime + `LocalSet`, since WebView2's COM
-// objects are STA/!Send - see editor_bridge.rs's module doc comment for the
-// full threading-model reasoning) instead of the earlier steps' blocking
-// `wait_for_async_operation`/`mpsc::recv()` calls.
+// The editor is the patched Qt widget (see `qt_editor`); the older WebView2 and
+// RichEdit bridges are gone or kept only as a fallback.
 
 mod addon_manager;
 mod safe_write;

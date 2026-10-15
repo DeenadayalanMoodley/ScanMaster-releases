@@ -262,6 +262,11 @@ the results, then press <strong>OK</strong> to keep them or <strong>Cancel</stro
   <li>A local Ollama model keeps everything on your own PC — no data leaves the machine.</li>
   <li>API keys are encrypted at rest, one per provider, in the preferences database. A portable copy's
       keys go with the copy to other computers, so anyone with a copy of its folder can use them.</li>
+  <li>Do not attach the settings database (<code>scan_master.db</code>) or a portable folder to a bug report or
+      send it to anyone: it holds your keys. Send the log (<code>scanmaster.log</code>) instead, and read it first.</li>
+  <li>Recovery copies of unsaved documents are kept as plain files in the <code>recovery</code> folder of the data
+      folder, and are not encrypted. They are removed when you save or close the document, or turn the setting off in
+      Preferences &gt; Advanced.</li>
 </ul>
 <!-- help:begin bottom -->
 </main>
