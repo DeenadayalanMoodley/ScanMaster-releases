@@ -140,20 +140,25 @@ fn is_local_host(host: &str) -> bool {
     }
 }
 
-/// One agent for every request, whatever the method. A scanner on this network that has a
-/// self-signed certificate is accepted (that is how they come); a host that is not on this
-/// network is always checked. Redirects are not followed: a scanner has no reason to send a
+/// One agent for every request, whatever the method. A scanner on this network is reached over
+/// https only with the certificate the user trusted for it (`escl_trust`; they come self-signed,
+/// so it cannot be checked the usual way); a host that is not on this network is checked
+/// normally. Redirects are not followed: a scanner has no reason to send a
 /// request somewhere else, and following one would let it point the program at another host.
 fn agent_for(host: &str) -> ureq::Agent {
-    let mut builder = ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
         .http_status_as_error(false)
-        .max_redirects(0);
+        .max_redirects(0)
+        .build();
     if is_local_host(host) {
-        let tls = ureq::tls::TlsConfig::builder().disable_verification(true).build();
-        builder = builder.tls_config(tls);
+        // A scanner on this network: https is accepted only for the certificate the user trusted
+        // for that scanner (`escl_trust`), not for any certificate at all.
+        use ureq::unversioned::transport::{Connector, TcpConnector};
+        let connector = ().chain(TcpConnector::default()).chain(crate::escl_trust::PinnedTlsConnector);
+        return ureq::Agent::with_parts(config, connector, ureq::unversioned::resolver::DefaultResolver::default());
     }
-    builder.build().into()
+    config.into()
 }
 
 /// The host of `url`, without the brackets of an IPv6 address (`[fe80::1]` is `fe80::1`); empty
@@ -223,7 +228,13 @@ fn request(method: &str, url: &str, body: Option<(&[u8], &str)>, max_body: u64) 
         ("POST", Some((bytes, content_type))) => agent.post(url).header("Content-Type", content_type).send(bytes),
         _ => return Err(format!("unsupported request {method}")),
     };
-    let mut response = outcome.map_err(|e| format!("HTTP {method} to {url} failed: {e}"))?;
+    let mut response = outcome.map_err(|e| {
+        // A certificate that was refused is not a network fault: say what it is.
+        if let Some(pending) = crate::escl_trust::host_port_of_url(url).and_then(|hp| crate::escl_trust::peek_pending(&hp)) {
+            return crate::escl_trust::describe(&pending);
+        }
+        format!("HTTP {method} to {url} failed: {e}")
+    })?;
     let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
     let reply_location = header("location");
     let reply_type = header("content-type").map(|t| t.split(';').next().unwrap_or("").trim().to_ascii_lowercase());

@@ -21,6 +21,7 @@
 // The editor is the patched Qt widget (see `qt_editor`); the older WebView2 and
 // RichEdit bridges are gone or kept only as a fallback.
 
+mod escl_trust;
 mod addon_manager;
 mod safe_write;
 mod recovery;

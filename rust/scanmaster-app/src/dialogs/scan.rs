@@ -545,6 +545,10 @@ fn on_test_done(hwnd: HWND) {
         set_status(hwnd, &msg);
         // The status line isn't read out; the result must be heard.
         let _ = crate::show_message_box(hwnd, &msg, "Test Connection");
+        // A scanner whose certificate was refused: offer to trust it.
+        if crate::escl_trust::offer_trust(hwnd) {
+            set_status(hwnd, "Scanner trusted. Choose Test Connection again.");
+        }
     }
 }
 
@@ -773,6 +777,10 @@ fn report_one_page(hwnd_raw: usize, mut page: ScannedPage) {
 fn on_status(hwnd: HWND) {
     if let Some(text) = PENDING_STATUS.lock().unwrap().take() {
         set_status(hwnd, &text);
+        // A scan that failed on an untrusted certificate: offer to trust it.
+        if crate::escl_trust::offer_trust(hwnd) {
+            set_status(hwnd, "Scanner trusted. Scan again.");
+        }
     }
 }
 

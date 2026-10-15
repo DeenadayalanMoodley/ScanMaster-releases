@@ -543,6 +543,10 @@ fn on_probe_done(hwnd: HWND, summary: String) {
     append_log_text(hwnd, &summary);
     refresh_device_list(hwnd);
     refresh_camera_list(hwnd);
+    // A network scanner whose certificate was refused: offer to trust it.
+    if crate::escl_trust::offer_trust(hwnd) {
+        append_log_text(hwnd, "Scanner trusted. Test it again.\r\n");
+    }
 }
 
 // ── Device actions ───────────────────────────────────────────────────
