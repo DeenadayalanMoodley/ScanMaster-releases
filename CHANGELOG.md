@@ -5,6 +5,20 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.11] - 2026-10-15
+
+From the code audit (`rust/SCANMASTER_RUST_AUDIT.md`).
+
+### Added
+
+- **Recovery copies are a setting.** Preferences > Advanced has **Keep recovery copies of unsaved work** (on by default); turning it off also removes the copies already kept. **Never save a PDF without tags** is there too.
+- **Scan both sides (feeder)** in Preferences > Scanning.
+
+### Fixed
+
+- **Feeder scanning.** The feeder and two-sided scanning used to be one choice, and a scanner asked for the feeder could still scan the glass. They are now separate: Multi-Page (ADF) mode uses the feeder, and two sides only if you ask. For network (eSCL) scanners the whole stack of sheets is one job, so pages after the first are no longer lost; the job is always removed afterwards. For WIA scanners the feeder or flat glass is now selected on the device, and an empty feeder says so.
+- **Network scanner protocol.** Requests follow the eSCL specification (ScanSettings, the job address from the scanner's reply, `Feeder` as the source), a reply pointing at another host is refused, and a busy or not-ready scanner gets a clear message.
+
 ## [2.22.10] - 2026-10-15
 
 From the code audit (`rust/SCANMASTER_RUST_AUDIT.md`).
