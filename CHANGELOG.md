@@ -5,6 +5,15 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.12] - 2026-10-15
+
+Maintenance release from the code audit (`rust/SCANMASTER_RUST_AUDIT.md`).
+
+### Changed
+
+- **Help:** the privacy notes now say not to send the settings database or a portable folder in a bug report (it holds your API keys), and that recovery copies of unsaved documents are plain, unencrypted files that are removed on save, close, or when the setting is turned off.
+- Removed two source files that were no longer used and fixed comments that still described them. No change to how the program behaves.
+
 ## [2.22.11] - 2026-10-15
 
 From the code audit (`rust/SCANMASTER_RUST_AUDIT.md`).
