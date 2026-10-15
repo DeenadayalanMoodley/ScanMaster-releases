@@ -192,6 +192,7 @@ impl EditorBackend for QtEditorRef {
     fn redo(&self) { self.0.redo() }
     fn cut(&self) { self.0.cut() }
     fn delete_action(&self, action: DeleteAction) { self.0.delete_action(action) }
+    fn capabilities(&self) -> Capabilities { Capabilities::all() }
     fn set_char_style(&self, name: Option<&str>) { self.0.set_char_style(name) }
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { self.0.char_style_ranges() }
     fn char_style_at(&self, position: i32) -> Option<String> { self.0.char_style_at(position) }
@@ -226,6 +227,26 @@ impl EditorBackend for QtEditorRef {
 /// As of v2.22 the default is Qt. `SCANMASTER_EDITOR=richedit` is kept
 /// as a one-release escape hatch for RichEdit-only debug builds; it
 /// will be removed in the next release once the Qt path has soaked.
+/// What an editor can do beyond plain text and basic formatting. The trait's methods for these
+/// have defaults that do nothing, which looks like success; a command asks here first and says so
+/// when the editor in use cannot do what it is asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    pub character_styles: bool,
+    pub comments: bool,
+    pub bookmarks: bool,
+    pub hyperlinks: bool,
+    pub math: bool,
+    pub tables: bool,
+    pub notes: bool,
+}
+
+impl Capabilities {
+    pub const fn all() -> Self {
+        Self { character_styles: true, comments: true, bookmarks: true, hyperlinks: true, math: true, tables: true, notes: true }
+    }
+}
+
 pub fn active_backend_kind() -> BackendKind {
     use std::sync::OnceLock;
     static CACHED: OnceLock<BackendKind> = OnceLock::new();
@@ -1372,6 +1393,10 @@ pub trait EditorBackend {
     /// Character (inline) styles - a speaker in a dialogue, say. Puts the
     /// style on the selection (`None` removes it). Only the Qt editor has
     /// them.
+    /// What this editor supports; nothing beyond the basics unless it says so.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
     fn set_char_style(&self, _name: Option<&str>) {}
     /// Every stretch in a character style: (start, end, name).
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { Vec::new() }
@@ -1674,6 +1699,7 @@ impl EditorBackend for QtEditor {
     fn redo(&self) { self.inner.redo(); }
     fn cut(&self) { self.inner.cut(); }
     fn delete_action(&self, action: DeleteAction) { self.inner.delete_action(action as i32); }
+    fn capabilities(&self) -> Capabilities { Capabilities::all() }
     fn set_char_style(&self, name: Option<&str>) { self.inner.set_char_style(name); }
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { self.inner.char_style_ranges() }
     fn char_style_at(&self, position: i32) -> Option<String> { Some(self.inner.char_style_at(position)).filter(|s| !s.is_empty()) }

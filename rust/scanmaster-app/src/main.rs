@@ -693,6 +693,22 @@ pub(crate) fn active_document_language() -> Option<String> {
     with_active_tab(|t| t.document.as_ref().map(|d| d.metadata.lang.trim().to_string())).flatten().filter(|l| !l.is_empty())
 }
 
+/// What a command needs of the editor: the name of the feature and the test for it. `None` for
+/// every command that works with any editor.
+fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::Capabilities) -> bool)> {
+    Some(match id {
+        ID_INSERT_HYPERLINK | ID_LINK_OPEN | ID_LINK_EDIT | ID_INSERT_HYPERLINKS_LIST | ID_LINK_SELECT | ID_LINK_COPY_ADDRESS
+        | ID_LINK_CUT | ID_LINK_COPY | ID_LINK_DELETE | ID_LINK_REMOVE => ("Hyperlinks", |c| c.hyperlinks),
+        ID_FORMAT_CHAR_STYLES => ("Character styles", |c| c.character_styles),
+        ID_INSERT_EQUATION | ID_INSERT_EXPLORE_EQUATION => ("Equations", |c| c.math),
+        ID_INSERT_BOOKMARK_INSERT | ID_INSERT_BOOKMARK_NEXT | ID_INSERT_BOOKMARK_PREV | ID_INSERT_BOOKMARK_MANAGE => ("Bookmarks", |c| c.bookmarks),
+        ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
+        ID_INSERT_TABLE => ("Tables", |c| c.tables),
+        ID_INSERT_FOOTNOTE | ID_INSERT_ENDNOTE => ("Footnotes and endnotes", |c| c.notes),
+        _ => return None,
+    })
+}
+
 fn with_active_tab<R>(f: impl FnOnce(&document_tab::DocumentTab) -> R) -> Option<R> {
     TABS.with(|tabs| {
         tabs.borrow()
@@ -8775,6 +8791,18 @@ fn run_bridge_harness() {
 /// print an honest "not yet implemented" instead of silently doing nothing.
 pub(crate) fn handle_command(id: usize, hwnd: HWND) {
     use speech_manager::{SpeakUnit, NavDirection};
+
+    // A command for something the editor in use cannot do says so, instead of seeming to work.
+    if let Some((feature, supported)) = required_capability(id) {
+        if with_active_editor(|e| supported(&e.capabilities())) == Some(false) {
+            let _ = show_message_box(
+                hwnd,
+                &format!("{feature} need the Qt editor, which is the default. The Windows RichEdit editor now in use can't do this."),
+                "Not Available",
+            );
+            return;
+        }
+    }
     
     if id >= ID_FILE_RECENT_BASE && id < ID_FILE_RECENT_BASE + ID_FILE_RECENT_MAX {
         let slot = id - ID_FILE_RECENT_BASE;
@@ -11544,5 +11572,32 @@ mod keyboard_coverage_tests {
         for (feature, _) in super::FEATURE_COMMAND_MAP {
             assert!(crate::dialogs::keyboard_manager::FEATURE_REGISTRY.iter().any(|(n, ..)| n == feature), "{feature} has a command but isn't listed");
         }
+    }
+}
+
+#[cfg(test)]
+mod capability_gate_tests {
+    use super::*;
+    use editor_backend::Capabilities;
+
+    #[test]
+    fn commands_for_structure_ask_for_it_and_ordinary_ones_do_not() {
+        let none = Capabilities::default();
+        let (name, test) = required_capability(ID_REVIEW_INSERT_COMMENT).unwrap();
+        assert_eq!(name, "Comments");
+        assert!(!test(&none));
+        assert!(test(&Capabilities::all()));
+        assert!(required_capability(ID_INSERT_TABLE).is_some_and(|(_, t)| !t(&none) && t(&Capabilities::all())));
+        assert!(required_capability(ID_INSERT_HYPERLINK).is_some());
+        assert!(required_capability(ID_INSERT_FOOTNOTE).is_some());
+        assert!(required_capability(ID_FILE_EXIT).is_none());
+        assert!(required_capability(ID_INSERT_EQUATION).is_some());
+    }
+
+    #[test]
+    fn a_default_backend_claims_nothing_and_the_qt_one_everything() {
+        assert_eq!(Capabilities::default(), Capabilities { character_styles: false, comments: false, bookmarks: false, hyperlinks: false, math: false, tables: false, notes: false });
+        let all = Capabilities::all();
+        assert!(all.character_styles && all.comments && all.bookmarks && all.hyperlinks && all.math && all.tables && all.notes);
     }
 }
