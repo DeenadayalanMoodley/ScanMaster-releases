@@ -4532,6 +4532,19 @@ fn recovery_store() -> Option<recovery::RecoveryStore> {
     app_paths_for_dialogs().ok().map(|p| recovery::RecoveryStore::new(p.user_data_directory.join("recovery")))
 }
 
+/// Removes every recovery copy made by this session (they were switched off in Preferences).
+pub(crate) fn clear_recovery_copies() {
+    if let Ok(paths) = app_paths_for_dialogs() {
+        recovery::RecoveryStore::new(paths.user_data_directory.join("recovery")).remove_session(std::process::id());
+    }
+    // Tabs are copied again if the setting is switched back on.
+    TABS.with(|cell| {
+        for t in cell.borrow_mut().iter_mut() {
+            t.recovery_revision = None;
+        }
+    });
+}
+
 fn comments_of_tab(t: &document_tab::DocumentTab) -> Vec<scanmaster_core::dom::DocComment> {
     t.comments.iter().map(|c| scanmaster_core::dom::DocComment {
         id: c.id.clone(),

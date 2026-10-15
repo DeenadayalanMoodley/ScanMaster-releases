@@ -202,6 +202,7 @@ pub(crate) const PREF_ID_MAX_RECENT: i32 = 4531;
 pub(crate) const PREF_ID_BACKUP_ON_SAVE: i32 = 4532;
 pub(crate) const PREF_ID_CONFIRM_OVERWRITE: i32 = 4533;
 pub(crate) const PREF_ID_LOG_LEVEL: i32 = 4534;
+pub(crate) const PREF_ID_RECOVERY_COPIES: i32 = 4535;
 
 // Effect Presets page (4540 block): see `effect_presets_page`.
 const EFFECT_PRESETS_PAGE: usize = 9;
@@ -267,7 +268,7 @@ const PAGE_IDS: &[&[i32]] = &[
     // AI Tasks
     super::ai_tasks_page::PAGE_IDS,
     // Advanced
-    &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, 4754, PREF_ID_LOG_LEVEL, PREF_ID_DEBUG_CONSOLE],
+    &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, PREF_ID_RECOVERY_COPIES, 4754, PREF_ID_LOG_LEVEL, PREF_ID_DEBUG_CONSOLE],
 ];
 
 const CATEGORIES: &[&str] = &[
@@ -707,10 +708,11 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &edit_class, "10", framework::EDIT_STYLE, x+110, y+28, 40, 22, PREF_ID_MAX_RECENT);
     framework::control(hwnd, instance, &button_class, "&Backup on save", framework::CHECKBOX_STYLE, x, y+60, 120, 20, PREF_ID_BACKUP_ON_SAVE);
     framework::control(hwnd, instance, &button_class, "&Confirm overwrite", framework::CHECKBOX_STYLE, x, y+84, 120, 20, PREF_ID_CONFIRM_OVERWRITE);
-    framework::control(hwnd, instance, &static_class, "&Log level:", 0, x, y+120, 60, 18, 4754);
-    let log_lvl = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+118, 150, 200, PREF_ID_LOG_LEVEL);
+    framework::control(hwnd, instance, &button_class, "&Keep recovery copies of unsaved work", framework::CHECKBOX_STYLE, x, y+108, 300, 20, PREF_ID_RECOVERY_COPIES);
+    framework::control(hwnd, instance, &static_class, "&Log level:", 0, x, y+144, 60, 18, 4754);
+    let log_lvl = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+142, 150, 200, PREF_ID_LOG_LEVEL);
     populate_combo(log_lvl, &["None", "Info", "Debug", "Verbose (I/O)"]);
-    framework::control(hwnd, instance, &button_class, "Show the &debug output window", framework::CHECKBOX_STYLE, x, y+152, 240, 20, PREF_ID_DEBUG_CONSOLE);
+    framework::control(hwnd, instance, &button_class, "Show the &debug output window", framework::CHECKBOX_STYLE, x, y+176, 240, 20, PREF_ID_DEBUG_CONSOLE);
 
     // OK + Cancel
     framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 540, 652, 90, 24, PREF_ID_OK_BTN);
@@ -958,6 +960,7 @@ fn load_all_settings(hwnd: HWND) {
     // Advanced
     set_text(hwnd, PREF_ID_MAX_RECENT, &db.get_setting_int("prefs.max_recent_files", 10).to_string());
     set_check(hwnd, PREF_ID_BACKUP_ON_SAVE, db.get_setting_bool("prefs.backup_on_save", false));
+    set_check(hwnd, PREF_ID_RECOVERY_COPIES, db.get_setting_bool("prefs.recovery_copies", true));
     set_check(hwnd, PREF_ID_CONFIRM_OVERWRITE, db.get_setting_bool("prefs.confirm_overwrite", true));
     set_combo_sel(hwnd, PREF_ID_LOG_LEVEL, match db.get_setting("prefs.log_level").as_deref() { Some("debug") => 2, Some("verbose") | Some("io") => 3, Some("info") => 1, _ => 0 });
     set_check(hwnd, PREF_ID_DEBUG_CONSOLE, db.get_setting_bool(crate::debug_console::SETTING, false));
@@ -1102,6 +1105,12 @@ fn save_all_settings(hwnd: HWND) {
     // Advanced
     if let Ok(v) = get_text(hwnd, PREF_ID_MAX_RECENT).parse::<i32>() { let _ = db.set_setting_int("prefs.max_recent_files", v); }
     let _ = db.set_setting_bool("prefs.backup_on_save", get_check(hwnd, PREF_ID_BACKUP_ON_SAVE));
+    let recovery = get_check(hwnd, PREF_ID_RECOVERY_COPIES);
+    let _ = db.set_setting_bool("prefs.recovery_copies", recovery);
+    if !recovery {
+        // Switched off: the copies already made go too.
+        crate::clear_recovery_copies();
+    }
     let _ = db.set_setting_bool("prefs.confirm_overwrite", get_check(hwnd, PREF_ID_CONFIRM_OVERWRITE));
     let lvl = get_combo_sel(hwnd, PREF_ID_LOG_LEVEL);
     let _ = db.set_setting("prefs.log_level", match lvl { 2 => "debug", 3 => "verbose", 1 => "info", _ => "none" });

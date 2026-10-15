@@ -1896,62 +1896,15 @@ fn pcm_to_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
 /// by `speak_multi_engine_with_tracking` for real reading; Test Voice
 /// (which has no cancel flag of its own) passes a permanently-false flag.
 fn play_wav_bytes_cancellable(wav_bytes: &[u8], cancel: &AtomicBool, output: &crate::wasapi_output::WasapiOutput) -> Result<(), String> {
-    // Parse the WAV header to extract PCM samples and sample rate
-    if wav_bytes.len() < 44 {
-        return Err("WAV data too short".into());
+    // The shared, checked WAV reader: it refuses a short or incomplete header, a rate of
+    // zero and sample formats it can't read, and several channels are averaged to the mono
+    // this output plays (they used to be played as if they were one channel).
+    let audio = scanmaster_core::audio_export::read_wav(wav_bytes)?;
+    if audio.samples.is_empty() {
+        return Err("No audio in the WAV".into());
     }
-    if &wav_bytes[0..4] != b"RIFF" || &wav_bytes[8..12] != b"WAVE" {
-        return Err("Not a valid WAV file".into());
-    }
-
-    // Find the fmt chunk
-    let mut pos = 12;
-    let mut sample_rate = 24000u32;
-    let mut channels = 1u16;
-    let mut bits_per_sample = 16u16;
-    let mut data_offset = 0usize;
-    let mut data_len = 0usize;
-
-    while pos + 8 <= wav_bytes.len() {
-        let chunk_id = &wav_bytes[pos..pos+4];
-        let chunk_size = u32::from_le_bytes([wav_bytes[pos+4], wav_bytes[pos+5], wav_bytes[pos+6], wav_bytes[pos+7]]) as usize;
-        if chunk_id == b"fmt " {
-            if pos + 8 + chunk_size <= wav_bytes.len() {
-                let fmt = &wav_bytes[pos+8..];
-                channels = u16::from_le_bytes([fmt[2], fmt[3]]);
-                sample_rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
-                bits_per_sample = u16::from_le_bytes([fmt[14], fmt[15]]);
-            }
-        } else if chunk_id == b"data" {
-            data_offset = pos + 8;
-            data_len = chunk_size;
-            break;
-        }
-        pos += 8 + chunk_size;
-        if chunk_size % 2 != 0 { pos += 1; } // padding
-    }
-
-    if data_offset == 0 || data_len == 0 {
-        return Err("No data chunk in WAV".into());
-    }
-
-    // Convert 16-bit PCM to f32 samples
-    let data = &wav_bytes[data_offset..data_offset + data_len.min(wav_bytes.len() - data_offset)];
-    let samples: Vec<f32> = if bits_per_sample == 16 {
-        data.chunks_exact(2)
-            .map(|c| {
-                let v = i16::from_le_bytes([c[0], c[1]]);
-                v as f32 / 32768.0
-            })
-            .collect()
-    } else {
-        return Err(format!("Unsupported bits per sample: {bits_per_sample}"));
-    };
-
-    // Play through WASAPI
-    output.play_blocking_cancellable(&samples, sample_rate, cancel)
+    output.play_blocking_cancellable(&audio.samples, audio.sample_rate, cancel)
         .map_err(|e| format!("WASAPI playback failed: {e}"))?;
-
     Ok(())
 }
 

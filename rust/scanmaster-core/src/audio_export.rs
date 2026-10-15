@@ -31,44 +31,82 @@ impl RenderedAudio {
     }
 }
 
-/// Parses a RIFF/WAVE byte buffer into mono float samples. Supports
-/// 8/16/24/32-bit PCM and 32-bit IEEE float; stereo is down-mixed - direct
-/// port of `WavCodec.Read`.
-pub fn read_wav(wav: &[u8]) -> Result<RenderedAudio, String> {
+/// The most samples a WAV may hold, or be resampled to (about 1.5 hours of 24 kHz mono).
+const MAX_WAV_SAMPLES: usize = 200_000_000;
+
+/// A parsed WAV: interleaved samples as floats, the channel count and the sample rate.
+pub struct WavInterleaved {
+    pub samples: Vec<f32>,
+    pub channels: usize,
+    pub sample_rate: u32,
+}
+
+/// Parses a RIFF/WAVE byte buffer, checking what it claims: a complete `fmt` chunk, a
+/// sample rate and channel count that are not zero, a supported sample format, and sizes
+/// that fit the file. Supports 8/16/24/32-bit PCM and 32-bit IEEE float.
+pub fn read_wav_interleaved(wav: &[u8]) -> Result<WavInterleaved, String> {
     if wav.len() < 12 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
         return Err("Not a RIFF/WAVE file".to_string());
     }
 
-    let (mut channels, mut sample_rate, mut bits, mut audio_format) = (1u16, 24000u32, 16u16, 1u16);
-    let mut data: &[u8] = &[];
+    let mut format: Option<(u16, u16, u32, u16)> = None; // (audio_format, channels, sample_rate, bits)
+    let mut data: Option<&[u8]> = None;
 
     let mut pos = 12usize;
     while pos + 8 <= wav.len() {
         let id = &wav[pos..pos + 4];
         let size = u32::from_le_bytes(wav[pos + 4..pos + 8].try_into().unwrap()) as usize;
         let chunk_start = pos + 8;
-        let next = chunk_start + size + (size & 1); // chunks are word-aligned
+        let chunk_end = chunk_start.saturating_add(size);
 
-        if id == b"fmt " && chunk_start + 16 <= wav.len() {
-            audio_format = u16::from_le_bytes(wav[chunk_start..chunk_start + 2].try_into().unwrap());
-            channels = u16::from_le_bytes(wav[chunk_start + 2..chunk_start + 4].try_into().unwrap());
-            sample_rate = u32::from_le_bytes(wav[chunk_start + 4..chunk_start + 8].try_into().unwrap());
-            bits = u16::from_le_bytes(wav[chunk_start + 14..chunk_start + 16].try_into().unwrap());
+        if id == b"fmt " {
+            if size < 16 || chunk_end > wav.len() {
+                return Err("The WAV's fmt chunk is incomplete".to_string());
+            }
+            let audio_format = u16::from_le_bytes(wav[chunk_start..chunk_start + 2].try_into().unwrap());
+            let channels = u16::from_le_bytes(wav[chunk_start + 2..chunk_start + 4].try_into().unwrap());
+            let sample_rate = u32::from_le_bytes(wav[chunk_start + 4..chunk_start + 8].try_into().unwrap());
+            let bits = u16::from_le_bytes(wav[chunk_start + 14..chunk_start + 16].try_into().unwrap());
+            // WAVE_FORMAT_EXTENSIBLE (0xFFFE) carries the real format in a sub-format; the
+            // PCM and float cases here differ only in the sample width, so treat it as PCM.
+            format = Some((if audio_format == 0xFFFE { 1 } else { audio_format }, channels, sample_rate, bits));
         } else if id == b"data" {
-            let end = (chunk_start + size).min(wav.len());
-            data = &wav[chunk_start..end];
+            data = Some(&wav[chunk_start..chunk_end.min(wav.len())]);
         }
 
+        let next = chunk_end.saturating_add(size & 1); // chunks are word-aligned
         if next <= pos {
             break;
         }
         pos = next.min(wav.len());
     }
 
-    let channels = channels.max(1) as usize;
-    let interleaved = decode_samples(data, bits, audio_format)?;
-    let mono = downmix(&interleaved, channels);
-    Ok(RenderedAudio { samples: mono, sample_rate })
+    let (audio_format, channels, sample_rate, bits) = format.ok_or("The WAV has no fmt chunk")?;
+    if channels == 0 || channels > 32 {
+        return Err(format!("Unsupported WAV channel count: {channels}"));
+    }
+    if sample_rate == 0 {
+        return Err("The WAV has a sample rate of zero".to_string());
+    }
+    if audio_format != 1 && audio_format != 3 {
+        return Err(format!("Unsupported WAV format: {audio_format}"));
+    }
+    if audio_format == 3 && bits != 32 {
+        return Err(format!("Unsupported WAV float width: {bits}"));
+    }
+    let data = data.ok_or("The WAV has no data chunk")?;
+    if data.len() / (bits.max(8) as usize / 8) > MAX_WAV_SAMPLES {
+        return Err("The WAV is larger than ScanMaster will read".to_string());
+    }
+    let samples = decode_samples(data, bits, audio_format)?;
+    Ok(WavInterleaved { samples, channels: channels as usize, sample_rate })
+}
+
+/// Parses a RIFF/WAVE byte buffer into mono float samples (several channels are
+/// averaged) - direct port of `WavCodec.Read`, with the checks of `read_wav_interleaved`.
+pub fn read_wav(wav: &[u8]) -> Result<RenderedAudio, String> {
+    let parsed = read_wav_interleaved(wav)?;
+    Ok(RenderedAudio { samples: downmix(&parsed.samples, parsed.channels), sample_rate: parsed.sample_rate })
 }
 
 fn decode_samples(data: &[u8], bits: u16, audio_format: u16) -> Result<Vec<f32>, String> {
@@ -110,24 +148,9 @@ fn downmix(interleaved: &[f32], channels: usize) -> Vec<f32> {
     interleaved.chunks_exact(channels).map(|frame| frame.iter().sum::<f32>() / channels as f32).collect()
 }
 
-/// Linear-interpolation resample of mono float samples - direct port of
-/// `WavCodec.Resample`.
+/// Resamples mono float samples (see `audio_resample::try_resample`) - port of `WavCodec.Resample`.
 pub fn resample(src: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
-    if src_rate == dst_rate || src.is_empty() {
-        return src.to_vec();
-    }
-    let out_len = (src.len() as u64 * dst_rate as u64 / src_rate as u64) as usize;
-    let ratio = src_rate as f64 / dst_rate as f64;
-    let mut out = vec![0.0f32; out_len];
-    for (i, dst) in out.iter_mut().enumerate() {
-        let pos = i as f64 * ratio;
-        let i0 = pos as usize;
-        let i1 = (i0 + 1).min(src.len() - 1);
-        let frac = (pos - i0 as f64) as f32;
-        let i0 = i0.min(src.len() - 1);
-        *dst = src[i0] + (src[i1] - src[i0]) * frac;
-    }
-    out
+    crate::audio_resample::resample(src, 1, src_rate, dst_rate)
 }
 
 /// Encodes 16-bit mono PCM WAV (RIFF) bytes - direct port of `WavCodec.Write`.
@@ -615,5 +638,98 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(block_text(&b), "Hello world");
+    }
+
+    fn wav_with(fmt: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut out = b"RIFF".to_vec();
+        let body_len = 4 + 8 + fmt.len() + 8 + data.len();
+        out.extend_from_slice(&(body_len as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+        out.extend_from_slice(fmt);
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    fn fmt16(format: u16, channels: u16, rate: u32, bits: u16) -> Vec<u8> {
+        let mut f = Vec::new();
+        f.extend_from_slice(&format.to_le_bytes());
+        f.extend_from_slice(&channels.to_le_bytes());
+        f.extend_from_slice(&rate.to_le_bytes());
+        f.extend_from_slice(&(rate * channels as u32 * bits as u32 / 8).to_le_bytes());
+        f.extend_from_slice(&(channels * bits / 8).to_le_bytes());
+        f.extend_from_slice(&bits.to_le_bytes());
+        f
+    }
+
+    /// Real bug this guards against: playback read the `fmt` fields without checking the chunk
+    /// was 16 bytes long, so a short one panicked or read someone else's bytes.
+    #[test]
+    fn wav_with_a_short_or_missing_fmt_chunk_is_refused() {
+        assert!(read_wav(&wav_with(&[1, 0, 1, 0], &[0, 0])).is_err());
+        let mut no_fmt = b"RIFF".to_vec();
+        no_fmt.extend_from_slice(&12u32.to_le_bytes());
+        no_fmt.extend_from_slice(b"WAVEdata");
+        no_fmt.extend_from_slice(&0u32.to_le_bytes());
+        assert!(read_wav(&no_fmt).is_err());
+    }
+
+    #[test]
+    fn wav_with_a_zero_rate_zero_channels_or_unknown_format_is_refused() {
+        assert!(read_wav(&wav_with(&fmt16(1, 1, 0, 16), &[0, 0])).is_err());
+        assert!(read_wav(&wav_with(&fmt16(1, 0, 24000, 16), &[0, 0])).is_err());
+        assert!(read_wav(&wav_with(&fmt16(2, 1, 24000, 16), &[0, 0])).is_err(), "ADPCM is not supported");
+        assert!(read_wav(&wav_with(&fmt16(1, 1, 24000, 12), &[0, 0])).is_err());
+    }
+
+    #[test]
+    fn stereo_is_averaged_to_mono_and_other_widths_are_read() {
+        // Left full scale, right silent -> half.
+        let stereo = wav_with(&fmt16(1, 2, 16000, 16), &[0xFF, 0x7F, 0, 0]);
+        let audio = read_wav(&stereo).unwrap();
+        assert_eq!((audio.samples.len(), audio.sample_rate), (1, 16000));
+        assert!((audio.samples[0] - 0.5).abs() < 0.001, "{}", audio.samples[0]);
+        let interleaved = read_wav_interleaved(&stereo).unwrap();
+        assert_eq!((interleaved.channels, interleaved.samples.len()), (2, 2));
+        // 24-bit.
+        let w24 = wav_with(&fmt16(1, 1, 8000, 24), &[0, 0, 0x40]);
+        assert!((read_wav(&w24).unwrap().samples[0] - 0.5).abs() < 0.001);
+        // A data chunk that claims more than the file holds is cut to what is there.
+        let mut truncated = wav_with(&fmt16(1, 1, 8000, 16), &[0, 0, 0, 0]);
+        let len = truncated.len();
+        truncated[len - 8..len - 4].copy_from_slice(&0x7FFF_FFF0u32.to_le_bytes());
+        assert_eq!(read_wav(&truncated).unwrap().samples.len(), 2);
+    }
+
+    #[test]
+    fn resampling_with_a_zero_rate_does_not_panic() {
+        assert_eq!(resample(&[0.1, 0.2], 0, 8000), vec![0.1, 0.2]);
+        assert_eq!(resample(&[0.1, 0.2], 8000, 0), vec![0.1, 0.2]);
+        assert!(crate::audio_resample::try_resample(&[0.1], 1, 0, 8000).is_err());
+        assert!(crate::audio_resample::try_resample(&[0.1], 0, 8000, 16000).is_err());
+    }
+
+    #[test]
+    fn a_huge_resampled_output_is_refused() {
+        // 1 sample/s to 4 billion Hz would be an absurd output.
+        assert!(crate::audio_resample::try_resample(&vec![0.0; 1000], 1, 1, u32::MAX).is_err());
+    }
+
+    /// Real gap this guards against: no filter before downsampling, so a tone above the new top
+    /// frequency came back as a loud tone in the audible range.
+    #[test]
+    fn downsampling_attenuates_a_tone_above_the_new_top_frequency() {
+        let rate = 48_000u32;
+        let tone: Vec<f32> = (0..9600).map(|i| (2.0 * std::f32::consts::PI * 20_000.0 * i as f32 / rate as f32).sin()).collect();
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+        let down = crate::audio_resample::try_resample(&tone, 1, rate, 16_000).unwrap();
+        assert!(rms(&down) < 0.35 * rms(&tone), "the 20 kHz tone folded back at {} of its level", rms(&down) / rms(&tone));
+        // A tone that fits is kept.
+        let low: Vec<f32> = (0..9600).map(|i| (2.0 * std::f32::consts::PI * 500.0 * i as f32 / rate as f32).sin()).collect();
+        let kept = crate::audio_resample::try_resample(&low, 1, rate, 16_000).unwrap();
+        assert!(rms(&kept) > 0.9 * rms(&low));
     }
 }

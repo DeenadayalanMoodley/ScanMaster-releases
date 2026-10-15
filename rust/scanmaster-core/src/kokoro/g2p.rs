@@ -368,12 +368,34 @@ impl KokoroG2P {
                 if t.prespace && !sb.is_empty() && !sb.chars().last().unwrap().is_whitespace() && !t.phonemes.as_deref().unwrap_or("").is_empty() {
                     sb.push(' ');
                 }
-                sb.push_str(t.phonemes.as_deref().unwrap_or(&self.unk));
+                match t.phonemes.as_deref() {
+                    Some(ph) => sb.push_str(ph),
+                    // A word the dictionary lacks (a name, a coined word) was dropped from the
+                    // speech; it is spelled out letter by letter instead.
+                    None => match spell_out(&t.text) {
+                        Some(spelled) => sb.push_str(&spelled),
+                        None => sb.push_str(&self.unk),
+                    },
+                }
                 sb.push_str(&t.whitespace);
             }
         }
         sb
     }
+}
+
+/// The phonemes (Misaki's, as the model reads them) for saying each letter of `word` by its
+/// name, or `None` unless `word` is made only of ASCII letters.
+fn spell_out(word: &str) -> Option<String> {
+    const LETTERS: [&str; 26] = [
+        "ˈA", "bˈi", "sˈi", "dˈi", "ˈi", "ˈɛf", "ʤˈi", "ˈAʧ", "ˈI", "ʤˈA", "kˈA", "ˈɛl", "ˈɛm",
+        "ˈɛn", "ˈO", "pˈi", "kjˈu", "ˈɑɹ", "ˈɛs", "tˈi", "jˈu", "vˈi", "dˈʌbᵊlju", "ˈɛks", "wˈI", "zˈi",
+    ];
+    if word.is_empty() || !word.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let names: Vec<&str> = word.chars().map(|c| LETTERS[(c.to_ascii_lowercase() as u8 - b'a') as usize]).collect();
+    Some(names.join(" "))
 }
 
 fn split_word_and_punct(chunk: &str) -> Vec<String> {
@@ -429,9 +451,17 @@ mod tests {
     }
 
     #[test]
-    fn phonemize_marks_unknown_words_with_placeholder() {
+    fn phonemize_spells_out_a_word_the_dictionary_lacks() {
         let g2p = make_g2p();
-        let out = g2p.phonemize("xyzzyplugh");
-        assert!(out.contains('❓'), "got {out:?}");
+        let out = g2p.phonemize("xyzzy");
+        assert!(!out.contains('❓'), "got {out:?}");
+        assert_eq!(out, "ˈɛks wˈI zˈi zˈi wˈI", "got {out:?}");
+    }
+
+    #[test]
+    fn phonemize_marks_what_cannot_be_spelled_with_the_placeholder() {
+        let g2p = make_g2p();
+        let out = g2p.phonemize("\u{2603}\u{2603}");
+        assert!(out.contains('❓') || out.trim().is_empty(), "got {out:?}");
     }
 }
