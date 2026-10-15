@@ -91,6 +91,8 @@ pub(crate) struct DocumentTab {
     /// Counts the edits made to this tab's text. A save remembers the count
     /// it saw, and only marks the tab clean if no edit came after.
     pub(crate) revision: u64,
+    /// The `revision` last copied for recovery (see `recovery`); `None` before the first copy.
+    pub(crate) recovery_revision: Option<u64>,
 }
 
 static NEXT_TAB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -120,6 +122,7 @@ impl DocumentTab {
             comments: Vec::new(),
             id: NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             revision: 0,
+            recovery_revision: None,
         }
     }
 

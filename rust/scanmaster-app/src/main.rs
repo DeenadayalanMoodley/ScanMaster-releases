@@ -27,6 +27,7 @@
 
 mod addon_manager;
 mod safe_write;
+mod recovery;
 mod dark_mode;
 mod ai_upload;
 mod ai_describe;
@@ -2985,6 +2986,9 @@ fn run_app(
     // so its very first events are drained. No-op on RichEdit.
     install_qt_pump_timer_if_needed(hwnd);
     install_autosave_timer(hwnd);
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(hwnd), WM_APP_OFFER_RECOVERY, WPARAM(0), LPARAM(0));
+    }
 
     // Build the editor for this initial tab. Phase F: routes through
     // the BackendKind branch inside create_tab_editor_handle so a Qt
@@ -4378,12 +4382,16 @@ fn do_close_tab(hwnd: HWND) {
     if let Some(closing_hwnd) = closing_hwnd {
         RICHEDIT_BY_HWND.with(|cell| { cell.borrow_mut().remove(&closing_hwnd); });
     }
+    let closing_id = TABS.with(|cell| cell.borrow().get(index).map(|t| t.id));
     TABS.with(|cell| {
         let mut tabs = cell.borrow_mut();
         if index < tabs.len() {
             tabs.remove(index); // drops the tab here - real DestroyWindow
         }
     });
+    if let (Some(id), Some(store)) = (closing_id, recovery_store()) {
+        store.remove(std::process::id(), id);
+    }
 
     let remaining = TABS.with(|cell| cell.borrow().len());
     if remaining == 0 {
@@ -4497,6 +4505,143 @@ fn install_autosave_timer(hwnd: HWND) {
         if id == 0 {
             eprintln!("[scanmaster-app] install_autosave_timer: SetTimer failed");
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recovery copies (see `recovery`): what is kept of unsaved work in case the
+// program or the computer stops without warning.
+// ---------------------------------------------------------------------------
+
+/// A tab opened from a recovered copy starts with this in its name, and starts as changed.
+const RECOVERED_LABEL_PREFIX: &str = "Recovered - ";
+/// Posted once the window is up: offer to open what a session that did not end properly left.
+const WM_APP_OFFER_RECOVERY: u32 = 0x80B1;
+
+thread_local! {
+    /// When the next round of copies may be made.
+    static RECOVERY_NEXT_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// Copies this session opened for the user; they are removed when it ends properly.
+    static RECOVERED_ENTRIES: std::cell::RefCell<Vec<recovery::Entry>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn recovery_store() -> Option<recovery::RecoveryStore> {
+    if !preferences_db_for_dialogs().is_none_or(|db| db.get_setting_bool("prefs.recovery_copies", true)) {
+        return None;
+    }
+    app_paths_for_dialogs().ok().map(|p| recovery::RecoveryStore::new(p.user_data_directory.join("recovery")))
+}
+
+fn comments_of_tab(t: &document_tab::DocumentTab) -> Vec<scanmaster_core::dom::DocComment> {
+    t.comments.iter().map(|c| scanmaster_core::dom::DocComment {
+        id: c.id.clone(),
+        author: c.author.clone(),
+        date: c.date.clone(),
+        text: c.text.clone(),
+        resolved: c.resolved,
+    }).collect()
+}
+
+/// Makes a copy of every tab that has changed since it was last copied (including the ones
+/// in the background and the ones never saved). The text is taken here, on the UI thread, and
+/// encoded and written on another; a very large document backs the next round off.
+fn recovery_tick() {
+    if async_qt_load_active() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    if RECOVERY_NEXT_AT.with(std::cell::Cell::get).is_some_and(|at| now < at) {
+        return;
+    }
+    let Some(store) = recovery_store() else { return };
+    let session = std::process::id();
+    let started = std::time::Instant::now();
+    let count = TABS.with(|cell| cell.borrow().len());
+    for index in 0..count {
+        let job = TABS.with(|cell| {
+            let tabs = cell.borrow();
+            let t = tabs.get(index)?;
+            if !t.editor().is_dirty() || t.recovery_revision == Some(t.revision) {
+                return None;
+            }
+            let (mut doc, images) = t.editor().extract_document();
+            doc.image_data = images;
+            if let Some(source) = &t.document {
+                merge_document_metadata(&mut doc, source);
+            }
+            doc.comments = comments_of_tab(t);
+            Some((t.id, t.revision, t.tab_label.clone(), t.file_path.clone(), doc))
+        });
+        let Some((tab_id, revision, label, path, doc)) = job else { continue };
+        TABS.with(|cell| {
+            if let Some(t) = cell.borrow_mut().get_mut(index) {
+                t.recovery_revision = Some(revision);
+            }
+        });
+        let store = store.clone();
+        std::thread::spawn(move || {
+            let written = encode_document_bytes(&doc, FileFormat::Smdx).and_then(|bytes| store.write(session, tab_id, &label, path.as_deref(), &bytes));
+            if let Err(e) = written {
+                scanmaster_core::logging::log_warn("Recovery", &format!("could not keep a copy of {label}: {e}"));
+            }
+        });
+    }
+    RECOVERY_NEXT_AT.with(|c| c.set(Some(std::time::Instant::now() + recovery::next_delay(started.elapsed()))));
+}
+
+/// Offers to open what a session that did not end properly left behind.
+fn offer_recovery(hwnd: HWND) {
+    let Some(store) = recovery_store() else { return };
+    let entries = store.left_behind(&recovery::process_is_running);
+    if entries.is_empty() {
+        return;
+    }
+    // A copy that cannot be read is no use to anyone; drop it.
+    let mut documents = Vec::new();
+    for entry in entries {
+        match std::fs::read(&entry.document_file).map_err(|e| e.to_string()).and_then(|b| scanmaster_core::smdx::read_smdx(&b).map_err(|e| e.to_string())) {
+            Ok(doc) => documents.push((entry, doc)),
+            Err(e) => {
+                scanmaster_core::logging::log_warn("Recovery", &format!("dropping an unreadable copy ({}): {e}", entry.document_file.display()));
+                store.discard(&entry);
+            }
+        }
+    }
+    if documents.is_empty() {
+        return;
+    }
+    let names: Vec<String> = documents.iter().map(|(e, _)| format!("- {}{}", e.label, e.original_path.as_deref().map(|p| format!(" (from {p})")).unwrap_or_default())).collect();
+    let text = format!(
+        "ScanMaster did not close properly last time. {} unsaved document{} kept:\n\n{}\n\nYes opens {}. No throws {} away. Cancel keeps {} and asks again next time.",
+        documents.len(),
+        if documents.len() == 1 { " was" } else { "s were" },
+        names.join("\n"),
+        if documents.len() == 1 { "it" } else { "them" },
+        if documents.len() == 1 { "it" } else { "them" },
+        if documents.len() == 1 { "it" } else { "them" },
+    );
+    let title = to_wide("Recover Unsaved Documents");
+    let body = to_wide(&text);
+    let answer = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            Some(hwnd),
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            windows::Win32::UI::WindowsAndMessaging::MB_YESNOCANCEL | windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION,
+        )
+    };
+    if answer == windows::Win32::UI::WindowsAndMessaging::IDNO {
+        for (entry, _) in &documents {
+            store.discard(entry);
+        }
+    } else if answer == windows::Win32::UI::WindowsAndMessaging::IDYES {
+        for (entry, doc) in documents {
+            QUEUED_NEW_DOCUMENTS.with(|q| q.borrow_mut().push_back((doc, format!("{RECOVERED_LABEL_PREFIX}{}", entry.label))));
+            // Kept until this session ends properly: the tabs are changed, so closing
+            // them asks about saving, and a crash before then finds the copies again.
+            RECOVERED_ENTRIES.with(|r| r.borrow_mut().push(entry));
+        }
+        open_queued_new_documents(hwnd);
     }
 }
 
@@ -10724,6 +10869,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             }
                         });
                         refresh_tab_strip_label(index);
+                        if unchanged {
+                            if let Some(store) = recovery_store() {
+                                store.remove(std::process::id(), tab_id);
+                            }
+                        }
                         if !unchanged {
                             println!("[scanmaster-app] File > Save: the text changed while saving, so it stays marked as changed");
                         }
@@ -10961,6 +11111,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
                     Some(hwnd), AUTOSAVE_TIMER_ID,
                 );
+                // The session is ending properly: its recovery copies are not needed.
+                if let Some(store) = recovery_store() {
+                    store.remove_session(std::process::id());
+                    for entry in RECOVERED_ENTRIES.with(|r| std::mem::take(&mut *r.borrow_mut())) {
+                        store.discard(&entry);
+                    }
+                }
                 dialogs::grammar::shutdown_language_tool_server();
                 request_quit();
                 LRESULT(0)
@@ -10981,6 +11138,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if wparam.0 == AUTOSAVE_TIMER_ID =>
             {
                 autosave_tick(hwnd);
+                recovery_tick();
                 LRESULT(0)
             }
             windows::Win32::UI::WindowsAndMessaging::WM_TIMER
@@ -11009,8 +11167,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // RichEdit path. wparam carries the smqh EventKind
             // discriminant (1=TextChanged, 2=SelectionChanged,
             // 3=FocusIn, 4=FocusOut).
+            WM_APP_OFFER_RECOVERY => {
+                offer_recovery(hwnd);
+                LRESULT(0)
+            }
             WM_APP_QT_LOAD_DONE => {
                 with_active_editor(|editor| editor.mark_clean());
+                // A tab opened from a recovered copy is unsaved work, however it was loaded.
+                if with_active_tab(|t| t.tab_label.starts_with(RECOVERED_LABEL_PREFIX)).unwrap_or(false) {
+                    with_active_editor(|editor| editor.mark_dirty());
+                }
                 comment_feedback::invalidate();
                 if wparam.0 == 1 {
                     // Background load finished: refresh what depends on the text,

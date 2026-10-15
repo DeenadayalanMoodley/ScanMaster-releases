@@ -34,6 +34,7 @@
 <li><a href="#learn-the-screen">Learn the screen</a></li>
 <li><a href="#type-your-first-words">Type your first words</a></li>
 <li><a href="#save-your-document">Save your document</a></li>
+<li><a href="#recover-unsaved-work">Recover unsaved work</a></li>
 <li><a href="#open-create-and-switch-documents">Open, create, and switch documents</a></li>
 <li><a href="#print-a-document">Print a document</a></li>
 <li><a href="#get-help-any-time">Get help any time</a></li>
@@ -104,6 +105,19 @@ the document.</p>
 </ol>
 <div class="tip">A star (<strong>*</strong>) in the tab title means you have unsaved changes. Press
 <kbd>Ctrl+S</kbd> to save them.</div>
+
+<h2 id="recover-unsaved-work">Recover unsaved work</h2>
+<p>While you work, Scan Master keeps a copy of every document with unsaved changes (including new
+ones you have not named, and ones in other tabs) in its data folder, about once a minute and only
+for documents that changed. The copy is removed when you save the document, close it, or close
+Scan Master normally.</p>
+<p>If Scan Master stops without warning (a crash, a power cut), the next time you start it a question
+appears: <strong>Yes</strong> opens each kept document in a new tab named <strong>Recovered &ndash;</strong>
+followed by its old name; <strong>No</strong> throws them away; <strong>Cancel</strong> keeps them and asks
+again next time. A recovered tab is marked as unsaved: use <strong>File &rsaquo; Save As…</strong> to
+keep it. It is not saved over the original file.</p>
+<p>The copies are not encrypted, so anyone who can read your data folder can read them. To switch the
+copies off, set <code>prefs.recovery_copies</code> to <code>false</code> in the settings database.</p>
 
 <h2 id="open-create-and-switch-documents">Open, create, and switch documents</h2>
 <ul>
@@ -192,6 +206,10 @@ Master without installing the update (a fault fixed in beta.19). Update those co
 new <code>ScanMasterSetup</code> for an installed copy, or, for a portable copy, unzip the new portable
 ZIP over the old folder (your settings are kept). From beta.19 on, Check for updates installs updates
 by itself again.</div>
+<p>Every update is signed by the person who makes the releases, and Scan Master checks the signature
+before it runs a downloaded update: a file that has been tampered with, or an update with no signature, is
+refused with a message. For a portable copy the update is checked, unpacked completely, and only then
+swapped in; if anything fails, or the new version does not start, every file is put back.</p>
 <p>If an update ever fails, the updater says so and leaves your copy as it was. Its log,
 <code>scanmaster-update-</code>&hellip;<code>.log</code>, is in your temporary folder
 (<code>%TEMP%</code>).</p>

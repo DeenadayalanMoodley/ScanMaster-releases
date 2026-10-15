@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.10] - 2026-10-15
+
+From the code audit (`rust/SCANMASTER_RUST_AUDIT.md`).
+
+### Added
+
+- **Recovery copies of unsaved work.** Autosave only ever saved the open tab, and only if it already had a file name, so a crash lost unnamed documents and everything in other tabs. Scan Master now keeps a copy of every document with unsaved changes (named or not, in any tab) in `recovery` in its data folder, about once a minute and only when the text changed (a very large document backs the next copy off). The copy goes when the document is saved or closed, or Scan Master closes normally. After a crash or power cut, the next start asks whether to open what was kept (**Yes**), throw it away (**No**) or ask again next time (**Cancel**); documents open as **Recovered - name** tabs marked as unsaved, not saved over the original file. Checked by typing into a new document, ending the program without warning, and starting it again: the question appears and the text comes back. The copies are not encrypted; the setting `prefs.recovery_copies` (default on) turns them off. This is separate from, and does not need, the Autosave setting.
+
 ## [2.22.9] - 2026-10-15
 
 From the code audit (`rust/SCANMASTER_RUST_AUDIT.md`): updates are now proved to come from the release maker, and a failed update puts the whole install back.
