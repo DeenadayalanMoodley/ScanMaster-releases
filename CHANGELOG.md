@@ -5,6 +5,12 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.16] - 2026-10-15
+
+### Fixed
+
+- **JAWS read the line you had just typed when you pressed Enter, and mishandled blank lines.** JAWS asks the editor for the paragraph (or word) at the caret. On an empty line the editor answered with the previous line's text and its line break, so after Enter you heard the line you had just left instead of "blank", and arrowing onto a blank line did the same. Only the line unit was right. Now an empty line is empty for the word and paragraph units too (just its line break, or nothing at the end of the document), and a paragraph ends at its own line break instead of running on through the blank lines after it ("text, blank"). Checked by asking the editor's UI Automation text for the caret's character, word, line and paragraph after typing and pressing Enter, before and after; `scripts\uia-text-probe.ps1` repeats that check. Not yet heard with JAWS itself. Setting the environment variable `SCANMASTER_OLD_BLANK_UNITS` restores the previous answers.
+
 ## [2.22.15] - 2026-10-15
 
 From the code audit (`rust/SCANMASTER_RUST_AUDIT.md`).
