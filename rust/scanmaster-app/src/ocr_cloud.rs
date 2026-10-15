@@ -95,16 +95,19 @@ fn report_status(text: &str) {
 /// per-minute limit chosen in Preferences (see `provider_rate`), then
 /// counts `units` (pages or requests) as sent.
 pub(crate) fn pace(id: &str, units: u32) -> Result<(), String> {
-    let wait = crate::provider_rate::wait_needed(id, units);
-    if !wait.is_zero() {
-        report_status(&format!(
-            "Keeping to the speed set in Preferences: waiting {} seconds before sending more…",
-            wait.as_secs().max(1)
-        ));
-        wait_or_cancel(wait)?;
+    // Asked again after every wait: another task may have used the room in the meantime.
+    loop {
+        match crate::provider_rate::reserve(id, units) {
+            Ok(()) => return Ok(()),
+            Err(wait) => {
+                report_status(&format!(
+                    "Keeping to the speed set in Preferences: waiting {} seconds before sending more…",
+                    wait.as_secs().max(1)
+                ));
+                wait_or_cancel(wait)?;
+            }
+        }
     }
-    crate::provider_rate::record(id, units);
-    Ok(())
 }
 
 /// Sleeps for `wait`, waking early (with an error) if the import is cancelled.

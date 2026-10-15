@@ -295,6 +295,7 @@ fn do_check(hwnd: HWND) {
         .map(|db| db.get_setting_int("prefs.lt_port", 8081))
         .unwrap_or(8081) as u16;
     let home_dir = crate::app_paths_for_dialogs().ok().map(|p| p.home_directory);
+    let language = languagetool_language(&crate::active_document_language().unwrap_or_default());
     let hwnd_raw = hwnd.0 as usize;
 
     std::thread::spawn(move || {
@@ -313,8 +314,14 @@ fn do_check(hwnd: HWND) {
         };
         let effective_url = bundled_url.clone().unwrap_or(manual_url);
 
-        let (issues, note) = match check_with_language_tool(&effective_url, &text) {
-            Ok(issues) => (issues, None),
+        let (issues, note) = match check_with_language_tool(&effective_url, &text, &language) {
+            Ok(issues) => {
+                // Where the text went, when it left this computer.
+                let note = destination_note(&effective_url).map(|d| {
+                    if issues.is_empty() { format!("No grammar issues found. {d}") } else { format!("Found {} issue(s). {d}", issues.len()) }
+                });
+                (issues, note)
+            }
             Err(e) => (run_builtin_checks(&text), Some(format!("LanguageTool unavailable ({e}). Using built-in checks."))),
         };
 
@@ -361,16 +368,49 @@ fn on_check_done(hwnd: HWND) {
     }
 }
 
+/// The LanguageTool language code for a document's language tag: the document's own
+/// language, not always US English. LanguageTool wants a region for English, German,
+/// Portuguese and Catalan (`en-US`, not `en`) and can detect the language when there is no
+/// tag (`auto`).
+fn languagetool_language(tag: &str) -> String {
+    let tag = tag.trim().replace('_', "-");
+    if tag.is_empty() {
+        return "auto".to_string();
+    }
+    let mut parts = tag.split('-');
+    let primary = parts.next().unwrap_or("").to_ascii_lowercase();
+    let region = parts.find(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_alphabetic())).map(str::to_ascii_uppercase);
+    match (primary.as_str(), region) {
+        ("", _) => "auto".to_string(),
+        (p, Some(r)) => format!("{p}-{r}"),
+        ("en", None) => "en-US".to_string(),
+        ("de", None) => "de-DE".to_string(),
+        ("pt", None) => "pt-PT".to_string(),
+        ("ca", None) => "ca-ES".to_string(),
+        (p, None) => p.to_string(),
+    }
+}
+
+/// A sentence saying that the text was sent to another computer, or nothing when the
+/// checker runs on this one.
+fn destination_note(url: &str) -> Option<String> {
+    let host = url.split("://").nth(1)?.split(['/', ':']).next()?.to_ascii_lowercase();
+    if host == "127.0.0.1" || host == "localhost" || host == "[::1]" {
+        return None;
+    }
+    Some(format!("The text was sent to {host} to be checked."))
+}
+
 /// POST the text to the LanguageTool `/v2/check` endpoint and parse
 /// the JSON response. Direct port of `CheckWithLanguageToolAsync`.
-fn check_with_language_tool(server_url: &str, text: &str) -> Result<Vec<GrammarIssue>, String> {
+fn check_with_language_tool(server_url: &str, text: &str, language: &str) -> Result<Vec<GrammarIssue>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .http_status_as_error(false)
         .build()
         .into();
 
-    let body = format!("text={}&language=en-US", url_encode(text));
+    let body = format!("text={}&language={}", url_encode(text), url_encode(language));
     let mut response = agent.post(server_url)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .send(&body)
@@ -777,5 +817,31 @@ mod ai_grammar_tests {
         assert!(chunks.len() > 10);
         assert_eq!(chunks.iter().map(|(_, c)| *c).collect::<String>(), text);
         assert!(chunks[..chunks.len() - 1].iter().all(|(_, c)| c.ends_with('\n')));
+    }
+}
+
+#[cfg(test)]
+mod language_and_destination_tests {
+    use super::*;
+
+    #[test]
+    fn the_checker_gets_the_documents_own_language() {
+        assert_eq!(languagetool_language("en-US"), "en-US");
+        assert_eq!(languagetool_language("en-GB"), "en-GB");
+        assert_eq!(languagetool_language("en"), "en-US");
+        assert_eq!(languagetool_language("de"), "de-DE");
+        assert_eq!(languagetool_language("fr"), "fr");
+        assert_eq!(languagetool_language("pt_BR"), "pt-BR");
+        assert_eq!(languagetool_language("zh-Hans-CN"), "zh-CN");
+        assert_eq!(languagetool_language(""), "auto");
+        assert_eq!(languagetool_language("  "), "auto");
+    }
+
+    #[test]
+    fn text_sent_off_this_computer_is_said_to_be() {
+        assert_eq!(destination_note("http://127.0.0.1:8081/v2/check"), None);
+        assert_eq!(destination_note("http://localhost:8081/v2/check"), None);
+        assert!(destination_note("https://api.languagetool.org/v2/check").unwrap().contains("api.languagetool.org"));
+        assert!(destination_note("http://192.168.1.20:8081/v2/check").unwrap().contains("192.168.1.20"));
     }
 }

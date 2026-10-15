@@ -111,6 +111,11 @@ fn run(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().map_err(|e| format!("could not start Docling: {e}"))?;
+    // Everything Docling starts ends with it when this is dropped (cancel, a stall, an error).
+    let job = crate::proc_runner::KillOnCloseJob::new();
+    if let Some(job) = &job {
+        let _ = job.add(&child);
+    }
 
     // stderr: "start: <file> (N pages)", then one '.' per 10 finished pages.
     let stderr = child.stderr.take();
@@ -127,8 +132,11 @@ fn run(
 
     let mut log = String::new();
     let mut progress = StderrProgress::default();
+    let started = std::time::Instant::now();
+    let mut last_output = std::time::Instant::now();
     let status = loop {
         while let Ok(chunk) = rx.try_recv() {
+            last_output = std::time::Instant::now();
             let text = String::from_utf8_lossy(&chunk);
             if let Some((done, total)) = progress.feed(&text) {
                 on_progress(done, total);
@@ -138,8 +146,18 @@ fn run(
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             let _ = child.kill();
             let _ = child.wait();
+            drop(job);
             let _ = reader.join();
             return Err("Import cancelled.".to_string());
+        }
+        // A hard deadline, and a stall deadline: it reports pages as it goes, so no report for
+        // this long means it is stuck (it used to wait for it for ever).
+        if started.elapsed() > DOCLING_MAX_TIME || last_output.elapsed() > DOCLING_STALL_TIME {
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(job);
+            let _ = reader.join();
+            return Err("Docling stopped responding and was ended. Try the file again, or import it another way.".to_string());
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -166,6 +184,10 @@ fn run(
     let is_word: Option<scanmaster_core::docling_json::IsWord> = if checker.available() { Some(&is_word) } else { None };
     scanmaster_core::docling_json::import_docling_json(&json, title, is_word)
 }
+
+/// The longest a conversion may take, and the longest it may go without reporting anything.
+const DOCLING_MAX_TIME: Duration = Duration::from_secs(6 * 60 * 60);
+const DOCLING_STALL_TIME: Duration = Duration::from_secs(30 * 60);
 
 fn unique_suffix() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)

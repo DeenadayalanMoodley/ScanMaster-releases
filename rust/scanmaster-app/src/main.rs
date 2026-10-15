@@ -28,6 +28,7 @@
 mod addon_manager;
 mod safe_write;
 mod recovery;
+mod proc_runner;
 mod dark_mode;
 mod ai_upload;
 mod ai_describe;
@@ -687,6 +688,11 @@ pub(crate) fn active_bridge() -> Option<Arc<richedit_bridge::RichEditBridge>> {
 /// (which only ever reflect "the last tab touched", not necessarily "the
 /// currently active one" once several tabs exist). Returns `None` if there
 /// is somehow no active tab (shouldn't happen post-startup).
+/// The active document's language tag (`en-US`, `fr`, ...), if it has one.
+pub(crate) fn active_document_language() -> Option<String> {
+    with_active_tab(|t| t.document.as_ref().map(|d| d.metadata.lang.trim().to_string())).flatten().filter(|l| !l.is_empty())
+}
+
 fn with_active_tab<R>(f: impl FnOnce(&document_tab::DocumentTab) -> R) -> Option<R> {
     TABS.with(|tabs| {
         tabs.borrow()

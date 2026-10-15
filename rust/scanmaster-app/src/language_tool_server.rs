@@ -70,13 +70,7 @@ impl LanguageToolServer {
 
         let mut cmd = Command::new(self.java_exe());
         crate::ffmpeg::NoWindow::no_window(&mut cmd);
-        cmd.arg("-cp")
-            .arg(&server_jar)
-            .arg("org.languagetool.server.HTTPServer")
-            .arg("--port")
-            .arg(port.to_string())
-            .arg("--allow-origin")
-            .arg("*")
+        cmd.args(server_arguments(&server_jar, port))
             .current_dir(working_dir)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -116,6 +110,20 @@ impl Drop for LanguageToolServer {
     }
 }
 
+/// The arguments for the server: it listens on this computer only (LanguageTool's default
+/// without `--public`) and sends no cross-origin permission, so a web page in a browser
+/// cannot send text to it. (It used to be started with `--allow-origin *`, which let any
+/// page do that; this program talks to it directly and needs neither.)
+fn server_arguments(server_jar: &Path, port: u16) -> Vec<std::ffi::OsString> {
+    vec![
+        "-cp".into(),
+        server_jar.as_os_str().to_os_string(),
+        "org.languagetool.server.HTTPServer".into(),
+        "--port".into(),
+        port.to_string().into(),
+    ]
+}
+
 fn is_ready(port: u16) -> bool {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(3))).build().into();
     agent.get(format!("http://127.0.0.1:{port}/v2/languages")).call().is_ok()
@@ -124,6 +132,13 @@ fn is_ready(port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_server_is_not_started_open_to_other_origins_or_other_computers() {
+        let args: Vec<String> = server_arguments(Path::new(r"C:\x\languagetool-server.jar"), 8081).iter().map(|a| a.to_string_lossy().to_string()).collect();
+        assert!(!args.iter().any(|a| a == "--allow-origin" || a == "*" || a == "--public"), "{args:?}");
+        assert!(args.windows(2).any(|w| w[0] == "--port" && w[1] == "8081"));
+    }
 
     #[test]
     fn is_installed_is_false_when_the_bundle_is_missing() {

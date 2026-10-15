@@ -29,8 +29,8 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use scanmaster_core::{Block, BlockType, Document, DocumentMetadata, Page, TocEntry};
 
@@ -99,43 +99,24 @@ fn run_hh_decompile(chm_path: &Path, output_dir: &Path) -> Result<(), String> {
     // defensive `TrimEnd`.
     let output_dir_arg = output_dir.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
 
-    let mut child = Command::new(HH_EXE_PATH)
-        .arg("-decompile")
-        .arg(&output_dir_arg)
-        .arg(chm_path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not start hh.exe: {e}"))?;
-
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if start.elapsed() > DECOMPILE_TIMEOUT {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("CHM decompile timed out after 30 seconds.".to_string());
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => return Err(format!("failed to wait on hh.exe: {e}")),
-        }
+    let mut command = Command::new(HH_EXE_PATH);
+    command.arg("-decompile").arg(&output_dir_arg).arg(chm_path);
+    // hh.exe sometimes returns a non-zero exit code even on full success, so its status is not
+    // used: only a missing result is a failure. Its output is read while it runs, it has a
+    // deadline, and anything it starts ends with it.
+    let finished = match crate::proc_runner::run(command, DECOMPILE_TIMEOUT, None) {
+        Ok(done) => done,
+        Err(crate::proc_runner::RunError::Start(e)) => return Err(format!("could not start hh.exe: {e}")),
+        Err(crate::proc_runner::RunError::TimedOut { .. }) => return Err(format!("CHM decompile timed out after {} seconds.", DECOMPILE_TIMEOUT.as_secs())),
+        Err(crate::proc_runner::RunError::Cancelled) => return Err("CHM decompile was cancelled.".to_string()),
     };
-    let _ = status;
 
-    // hh.exe sometimes returns a non-zero exit code even on full success, so
-    // only fail if no files actually appeared in the output directory.
     let has_output = std::fs::read_dir(output_dir).map(|mut d| d.next().is_some()).unwrap_or(false);
     if !has_output {
-        let mut stderr_text = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            use std::io::Read;
-            let _ = stderr.read_to_string(&mut stderr_text);
-        }
         return Err(format!(
-            "CHM decompile produced no output files. Try right-clicking the file -> Properties -> Unblock if it was downloaded from the internet.\nhh.exe stderr: {stderr_text}"
+            "CHM decompile produced no output files. Try right-clicking the file -> Properties -> Unblock if it was downloaded from the internet.
+hh.exe stderr: {}",
+            finished.stderr
         ));
     }
     Ok(())

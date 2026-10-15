@@ -35,8 +35,8 @@
 //! concept yet.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use scanmaster_core::Document;
 
@@ -107,64 +107,33 @@ fn random_hex() -> String {
 fn run_pandoc(pandoc: &Path, args: &[&std::ffi::OsStr]) -> Result<(), String> {
     let output_path = args.last().map(|s| Path::new(s).to_path_buf());
 
-    let mut child = crate::ffmpeg::NoWindow::no_window(&mut Command::new(pandoc))
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to start Pandoc: {e}"))?;
-
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut stderr_text = String::new();
-                if let Some(mut stderr) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = stderr.read_to_string(&mut stderr_text);
-                }
-                if !status.success() {
-                    return Err(format!("Pandoc exited with code {}: {stderr_text}", status.code().unwrap_or(-1)));
-                }
-                if let Some(out) = &output_path {
-                    if !out.exists() {
-                        return Err("Pandoc did not produce output file.".to_string());
-                    }
-                }
-                return Ok(());
+    let mut command = Command::new(pandoc);
+    crate::ffmpeg::NoWindow::no_window(&mut command).args(args);
+    // Output is read while Pandoc runs, there is a deadline, and anything it starts ends with it.
+    match crate::proc_runner::run(command, PANDOC_TIMEOUT, None) {
+        Ok(done) => {
+            if !done.success {
+                return Err(format!("Pandoc exited with code {}: {}", done.code.unwrap_or(-1), done.stderr));
             }
-            Ok(None) => {
-                if start.elapsed() > PANDOC_TIMEOUT {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("Pandoc did not complete within 60 seconds.".to_string());
+            if let Some(out) = &output_path {
+                if !out.exists() {
+                    return Err("Pandoc did not produce output file.".to_string());
                 }
-                std::thread::sleep(Duration::from_millis(50));
             }
-            Err(e) => return Err(format!("failed to wait on Pandoc: {e}")),
+            Ok(())
         }
+        Err(crate::proc_runner::RunError::Start(e)) => Err(format!("failed to start Pandoc: {e}")),
+        Err(crate::proc_runner::RunError::TimedOut { stderr, .. }) => {
+            Err(format!("Pandoc did not complete within {} seconds.{}", PANDOC_TIMEOUT.as_secs(), if stderr.trim().is_empty() { String::new() } else { format!(" It said: {stderr}") }))
+        }
+        Err(crate::proc_runner::RunError::Cancelled) => Err("Pandoc was cancelled.".to_string()),
     }
 }
 
 fn is_pandoc_available(pandoc: &Path) -> bool {
-    let Ok(mut child) = crate::ffmpeg::NoWindow::no_window(&mut Command::new(pandoc)).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
-        return false;
-    };
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) => {
-                if start.elapsed() > VERSION_CHECK_TIMEOUT {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return false;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(_) => return false,
-        }
-    }
+    let mut command = Command::new(pandoc);
+    crate::ffmpeg::NoWindow::no_window(&mut command).arg("--version");
+    crate::proc_runner::run(command, VERSION_CHECK_TIMEOUT, None).is_ok_and(|done| done.success)
 }
 
 /// Real bug fixed here: looked for `tools/pandoc*` next to `current_exe()`

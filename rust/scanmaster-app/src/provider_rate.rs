@@ -5,8 +5,8 @@
 //! The limit is learned from the provider's own replies when it reports one
 //! (Mistral's `x-ratelimit-limit-ocr-pages-minute`, OpenAI's
 //! `x-ratelimit-limit-requests`, ...) or typed in Preferences. Before each
-//! request, [`wait_needed`] says how long to wait so that, over any minute,
-//! no more than that share is sent. No limit known means no pacing.
+//! request, [`reserve`] either takes its share of the allowance or says how long to wait,
+//! so that, over any minute, no more than that share is sent. No limit known means no pacing.
 //!
 //! Settings: `prefs.rate_limit.<id>` (the per-minute limit) and
 //! `prefs.rate_percent.<id>` (the share, default 100).
@@ -130,16 +130,26 @@ pub fn learn_from_headers(id: &str, headers: &ureq::http::HeaderMap) {
     }
 }
 
-/// How long to wait before sending `units` more (zero = send now). Call
-/// [`record`] once it's sent.
-pub fn wait_needed(id: &str, units: u32) -> Duration {
-    let Some(allowance) = get(id).allowance() else { return Duration::ZERO };
-    with_state(|s| wait_in_window(s.sent.entry(id.to_string()).or_default(), allowance, units, Instant::now()))
-}
-
-/// Notes that `units` were just sent.
-pub fn record(id: &str, units: u32) {
-    with_state(|s| s.sent.entry(id.to_string()).or_default().push_back((Instant::now(), units)));
+/// Takes `units` of this provider's allowance if they fit now (`Ok`: send), counting them
+/// as sent in the same step; otherwise says how long to wait and counts nothing (`Err`):
+/// wait that long and ask again, since another caller may have used the room meanwhile.
+/// Checking and counting are one step, so two tasks cannot both be told there is room.
+pub fn reserve(id: &str, units: u32) -> Result<(), Duration> {
+    let allowance = get(id).allowance();
+    with_state(|s| {
+        let sent = s.sent.entry(id.to_string()).or_default();
+        let now = Instant::now();
+        let wait = match allowance {
+            Some(allowance) => wait_in_window(sent, allowance, units, now),
+            None => Duration::ZERO,
+        };
+        if wait.is_zero() {
+            sent.push_back((now, units));
+            Ok(())
+        } else {
+            Err(wait)
+        }
+    })
 }
 
 const WINDOW: Duration = Duration::from_secs(60);
@@ -151,12 +161,15 @@ fn wait_in_window(sent: &mut VecDeque<(Instant, u32)>, allowance: u32, units: u3
     while sent.front().is_some_and(|(t, _)| now.duration_since(*t) >= WINDOW) {
         sent.pop_front();
     }
-    let mut used: u32 = sent.iter().map(|(_, n)| n).sum();
+    // Sums in 64 bits: a huge page count must not wrap around to "fits".
+    let allowance = u64::from(allowance);
+    let units = u64::from(units);
+    let mut used: u64 = sent.iter().map(|(_, n)| u64::from(*n)).sum();
     if used + units <= allowance || sent.is_empty() {
         return Duration::ZERO;
     }
     for (t, n) in sent.iter() {
-        used -= n;
+        used -= u64::from(*n);
         if used + units <= allowance || used == 0 {
             return (*t + WINDOW).saturating_duration_since(now) + Duration::from_millis(100);
         }
@@ -202,5 +215,42 @@ mod tests {
         sent.push_back((start, 100));
         let wait = wait_in_window(&mut sent, 50, 100, start + Duration::from_secs(10));
         assert!(wait >= Duration::from_secs(50), "{wait:?}");
+    }
+
+    /// Real bug this guards against: checking the room and counting the work were two separate
+    /// steps, so several tasks could all be told there was room and send more than the allowance.
+    #[test]
+    fn many_tasks_asking_at_once_are_given_no_more_than_the_allowance() {
+        let id = "test-concurrent-provider";
+        learn(id, 10);
+        let granted = std::sync::atomic::AtomicU32::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..40 {
+                scope.spawn(|| {
+                    if reserve(id, 1).is_ok() {
+                        granted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(granted.load(std::sync::atomic::Ordering::SeqCst), 10);
+        // The refusal says to wait, and counts nothing.
+        assert!(reserve(id, 1).is_err());
+    }
+
+    #[test]
+    fn a_huge_request_does_not_wrap_around_to_fit() {
+        let start = Instant::now();
+        let mut sent = VecDeque::new();
+        sent.push_back((start, 5));
+        let wait = wait_in_window(&mut sent, 10, u32::MAX, start + Duration::from_secs(1));
+        assert!(!wait.is_zero(), "5 + u32::MAX units cannot fit in 10");
+    }
+
+    #[test]
+    fn with_no_limit_known_everything_is_granted() {
+        for _ in 0..100 {
+            assert!(reserve("test-unlimited-provider", 50).is_ok());
+        }
     }
 }

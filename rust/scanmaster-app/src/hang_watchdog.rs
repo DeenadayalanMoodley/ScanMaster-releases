@@ -67,8 +67,10 @@ fn write_dump(reason: &str) {
         ) else {
             return;
         };
-        // ThreadInfo | UnloadedModules | IndirectlyReferencedMemory
-        let kind = MINIDUMP_TYPE(0x1000 | 0x20 | 0x40);
+        // ThreadInfo | UnloadedModules. Not the memory the stacks point to: that is where a
+        // document's text and an API key would be, and what shows where the program is stuck
+        // is the stacks.
+        let kind = MINIDUMP_TYPE(0x1000 | 0x20);
         let ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, kind, None, None, None).is_ok();
         let _ = CloseHandle(file);
         scanmaster_core::logging::log_error(
