@@ -87,14 +87,44 @@ fn model_set_for(language: &str) -> Result<ModelSet, String> {
     Ok(ModelSet { det_file: DET_FILE, rec_file, dict_file })
 }
 
-/// Whether PaddleOCR can plausibly run at all - `oar-ocr`/`ort` are linked
-/// in-process (not a dynamically-loaded DLL the way DTWAIN is), so unlike
-/// `TwainScanner`/DTWAIN there's no separate "is the runtime present"
-/// check to make; this always returns `true`. A real, deliberate
-/// simplification vs the C# original's `PaddleDevice.Mkldnn()` probe,
-/// flagged rather than silently assumed equivalent.
+/// SHA-256 and size of every model file this engine downloads (release v0.3.0 of oar-ocr),
+/// pinned so a damaged or replaced file is never used.
+const PINNED_FILES: &[(&str, &str, u64)] = &[
+    ("pp-ocrv5_mobile_det.onnx", "1eb7b4f7ab657ebd1c66d5f79bca7497f29768a2e3c15e52daecbba1a8e4a039", 4826518),
+    ("en_pp-ocrv5_mobile_rec.onnx", "8307465d3c9ef2ba4055c3bd0be55aafe11f518630212b7598b70ccb376028ac", 7876014),
+    ("ppocrv5_en_dict.txt", "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6", 1416),
+    ("arabic_pp-ocrv5_mobile_rec.onnx", "2768206d9a0ce48eba45b59619184e18161dde8f44115f029920ca17a9dc0384", 8026538),
+    ("ppocrv5_arabic_dict.txt", "7f92f7dbb9b75a4787a83bfb4f6d14a8ab515525130c9d40a9036f61cf6999e9", 2369),
+    ("cyrillic_pp-ocrv5_mobile_rec.onnx", "a18d96d7c8d73d90f2ed056549caa1de3a8e6cb744cccba16cd593ea8cd2d569", 8076390),
+    ("ppocrv5_cyrillic_dict.txt", "db40aa52ceb112055be80c694afdf655d5d2c4f7873704524cc16a447ca913ba", 2781),
+    ("devanagari_pp-ocrv5_mobile_rec.onnx", "b3d50774dfbec6ae02249ff79a925431a4381c8c6f86d342ff6e7b63e5fefa77", 7939902),
+    ("ppocrv5_devanagari_dict.txt", "09c7440bfc5477e5c41052304b6b185aff8c4a5e8b2b4c23c1c706f6fe1ee9fc", 1943),
+    ("el_pp-ocrv5_mobile_rec.onnx", "5a4a020e48e8783e035e1af135423c2161a363acab9ef16e48238c3d181f0f71", 7836326),
+    ("ppocrv5_el_dict.txt", "31defc62c0c3ad3674a82da6192226a2ba98ef4ff014a7045cb88d59f9c3de31", 1103),
+    ("eslav_pp-ocrv5_mobile_rec.onnx", "36a66a68097e88b103e0f60f489e88c7239d3ea79d96fbac2d80ac9d134944cd", 7915218),
+    ("ppocrv5_eslav_dict.txt", "3e95f1581557162870cacdba5af91a4c6be2890710d395b0c3c7578e7ee5e6eb", 1663),
+    ("korean_pp-ocrv5_mobile_rec.onnx", "2d7ed96308065a86103325d22af07a88c4d06afc009f21602a4882342c0cc054", 13446374),
+    ("ppocrv5_korean_dict.txt", "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7", 47451),
+    ("latin_pp-ocrv5_mobile_rec.onnx", "e3a6bfeea1c8a01d6fccfd480a0bd363fd907f8c65931e228bb2736f5c3e142f", 8069614),
+    ("ppocrv5_latin_dict.txt", "ccbcc45730b3fbbd9050c5bc74db6a99067141ef1035e3d14889a84a6b9b1aff", 2616),
+    ("ta_pp-ocrv5_mobile_rec.onnx", "508d07ac0e1806a8b8857ebf20bd8837d68d962c3fdba030cf0022238ba819b8", 7913282),
+    ("ppocrv5_ta_dict.txt", "85b541352ae18dc6ba6d47152d8bf8adff6b0266e605d2eef2990c1bf466117b", 1723),
+    ("te_pp-ocrv5_mobile_rec.onnx", "0957fc03425324d30afcd4342a5708687fd0c885a5c0987cae418e96dd761a60", 7926350),
+    ("ppocrv5_te_dict.txt", "42f83f5d3fdb50778e4fa5b66c58d99a59ab7792151c5e74f34b8ffd7b61c9d6", 1831),
+    ("th_pp-ocrv5_mobile_rec.onnx", "5f6ee21242691681261fee01bc39867da9cc8ff9b889f2f048b3cb7f74380217", 7918606),
+    ("ppocrv5_th_dict.txt", "57f5406f94bb6688fb7077f7be65f08bbd71cecf48c01ea26c522cb5c4836b7a", 1767),
+];
+
+/// Whether PaddleOCR can run here: the engine is linked into the program, so what it needs
+/// is a place to keep its models. (This used to say yes without looking.)
 pub fn is_available() -> bool {
-    true
+    let dir = cache_dir();
+    std::fs::create_dir_all(&dir).is_ok() && {
+        let probe = dir.join(".write-test");
+        let ok = std::fs::write(&probe, b"x").is_ok();
+        let _ = std::fs::remove_file(&probe);
+        ok
+    }
 }
 
 fn cache_dir() -> PathBuf {
@@ -109,10 +139,35 @@ fn cache_dir() -> PathBuf {
     base.join("ScanMaster").join("models").join("paddle")
 }
 
+fn pinned(filename: &str) -> Option<(&'static str, u64)> {
+    PINNED_FILES.iter().find(|(name, _, _)| *name == filename).map(|(_, hash, size)| (*hash, *size))
+}
+
+/// Whether `path` is the file that was pinned: its size at once, its SHA-256 the first time it
+/// is looked at in this run (a model is read often and hashing it each time would be waste).
+fn is_intact(path: &Path, filename: &str, check_hash: bool) -> bool {
+    let Some((hash, size)) = pinned(filename) else { return path.is_file() };
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() && m.len() == size => {}
+        _ => return false,
+    }
+    !check_hash || scanmaster_core::download_verify::sha256_hex_file(path).is_ok_and(|actual| actual.eq_ignore_ascii_case(hash))
+}
+
 fn ensure_cached(dir: &Path, filename: &str) -> Result<PathBuf, String> {
+    static VERIFIED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
     let dest = dir.join(filename);
+    let already_verified = VERIFIED.lock().map(|v| v.contains(&dest)).unwrap_or(false);
     if dest.exists() {
-        return Ok(dest);
+        if is_intact(&dest, filename, !already_verified) {
+            if let Ok(mut v) = VERIFIED.lock() {
+                v.push(dest.clone());
+            }
+            return Ok(dest);
+        }
+        // Damaged, cut short or not what was pinned: fetched again.
+        scanmaster_core::logging::log_warn("Paddle", &format!("{filename} in the model cache is damaged; downloading it again"));
+        let _ = std::fs::remove_file(&dest);
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("failed to create model cache dir: {e}"))?;
 
@@ -120,16 +175,26 @@ fn ensure_cached(dir: &Path, filename: &str) -> Result<PathBuf, String> {
     let response = ureq::get(&url)
         .call()
         .map_err(|e| format!("failed to download {filename}: {e}"))?;
-    let mut bytes = Vec::new();
-    response
-        .into_body()
-        .into_reader()
-        .read_to_end(&mut bytes)
+    let max = pinned(filename).map(|(_, size)| size).unwrap_or(256 * 1024 * 1024);
+    let bytes = scanmaster_core::limits::read_limited(response.into_body().into_reader(), max)
         .map_err(|e| format!("failed to read {filename} response body: {e}"))?;
+    // The bytes are checked before they are written under the name the engine will use.
+    if let Some((hash, size)) = pinned(filename) {
+        let actual = scanmaster_core::download_verify::sha256_hex_bytes(&bytes);
+        if bytes.len() as u64 != size || !actual.eq_ignore_ascii_case(hash) {
+            return Err(format!("{filename} was not downloaded correctly (it does not match the file this version expects); try again later"));
+        }
+    }
 
     let tmp_dest = dir.join(format!("{filename}.download"));
     std::fs::write(&tmp_dest, &bytes).map_err(|e| format!("failed to write {filename}: {e}"))?;
+    if dest.exists() {
+        let _ = std::fs::remove_file(&dest);
+    }
     std::fs::rename(&tmp_dest, &dest).map_err(|e| format!("failed to finalize {filename}: {e}"))?;
+    if let Ok(mut v) = VERIFIED.lock() {
+        v.push(dest.clone());
+    }
     Ok(dest)
 }
 
@@ -170,9 +235,10 @@ pub(crate) fn known_languages() -> &'static [(&'static str, &'static str)] {
 pub(crate) fn is_installed(language: &str) -> bool {
     let Ok(set) = model_set_for(language) else { return false };
     let dir = cache_dir();
+    // A file counts only if it is the size that was pinned, so a half-downloaded one does not.
     [set.det_file, set.rec_file, set.dict_file]
         .iter()
-        .all(|f| dir.join(f).exists())
+        .all(|f| is_intact(&dir.join(f), f, false))
 }
 
 /// Downloads every model file `language` needs (skipping any already
@@ -284,5 +350,35 @@ mod tests {
         let result = recognize(&bytes, "arabic").expect("PaddleOCR recognize() failed");
         println!("[test] recognized text: {:?}", result.text);
         assert_eq!(result.text, "مرحبا بالعالم");
+    }
+
+    #[test]
+    fn every_model_file_that_is_used_has_a_pin() {
+        for language in known_languages() {
+            let set = model_set_for(language.0).unwrap();
+            for file in [set.det_file, set.rec_file, set.dict_file] {
+                let (hash, size) = pinned(file).unwrap_or_else(|| panic!("{file} has no pinned hash"));
+                assert_eq!(hash.len(), 64, "{file}");
+                assert!(size > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cached_file_is_intact_only_if_it_is_the_pinned_size_and_hash() {
+        let dir = std::env::temp_dir().join(format!("scanmaster_paddle_cache_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = "ppocrv5_en_dict.txt"; // 1416 bytes pinned
+        let path = dir.join(file);
+        assert!(!is_intact(&path, file, false), "missing");
+        std::fs::write(&path, b"short").unwrap();
+        assert!(!is_intact(&path, file, false), "the wrong size");
+        std::fs::write(&path, vec![b'x'; 1416]).unwrap();
+        assert!(is_intact(&path, file, false), "the right size passes the quick check");
+        assert!(!is_intact(&path, file, true), "the right size but not the pinned content fails the full check");
+        std::fs::create_dir_all(dir.join("folder.txt")).unwrap();
+        assert!(!is_intact(&dir.join("folder.txt"), file, false), "a folder is not a model file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

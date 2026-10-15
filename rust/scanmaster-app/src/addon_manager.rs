@@ -44,7 +44,10 @@ pub fn get_status(app_base_dir: &Path, addon: &AddonDescriptor) -> AddonStatus {
     }
     let root = root_dir(app_base_dir, addon);
     for f in &addon.files {
-        if !root.join(&f.relative_path).exists() {
+        // A file that is there and not empty: a folder of that name, or a file left empty or
+        // cut short, does not make it installed.
+        let present = root.join(&f.relative_path).metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
+        if !present {
             return AddonStatus::Available;
         }
     }
@@ -107,7 +110,7 @@ pub fn install(
         }
         let local_path = root.join(file.relative_path.replace('/', std::path::MAIN_SEPARATOR_STR));
 
-        if local_path.exists() {
+        if local_path.exists() && existing_file_is_good(&local_path, file) {
             progress(AddonDownloadProgress {
                 file_name: file.relative_path.clone(),
                 file_index: i + 1,
@@ -116,6 +119,11 @@ pub fn install(
                 overall_pct: (i + 1) as f64 / total as f64 * 100.0,
             });
             continue;
+        }
+
+        // What is there is not what was pinned (or is not a file): replaced by a fresh download.
+        if local_path.exists() {
+            let _ = remove_any(&local_path);
         }
 
         progress(AddonDownloadProgress {
@@ -149,6 +157,26 @@ pub fn install(
     Ok(())
 }
 
+/// Whether a file that is already in place can be kept: it is a real, non-empty file and, where
+/// the download has a pinned SHA-256, it is that file. (A bundle's marker file, which stands for a
+/// whole unpacked folder, is checked only for being there.)
+fn existing_file_is_good(path: &Path, file: &scanmaster_core::addon_models::AddonFile) -> bool {
+    if !path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return false;
+    }
+    if file.extract_zip_to.is_some() {
+        return true;
+    }
+    match file.sha256_hex.as_deref().filter(|h| !h.trim().is_empty()) {
+        Some(pinned) => download_verify::sha256_hex_file(path).is_ok_and(|actual| actual.eq_ignore_ascii_case(pinned.trim())),
+        None => true,
+    }
+}
+
+fn remove_any(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
+}
+
 /// Streams `url` to `dest_path` via a `.tmp` file, verifies it against
 /// `pinned_sha256` (falling back to the server-advertised ETag/
 /// X-Linked-ETag hash when unpinned), then atomically renames into place -
@@ -156,6 +184,11 @@ pub fn install(
 /// mismatch, the `.tmp` file is deleted (best-effort) and an `Err` is
 /// returned rather than leaving a corrupt partial file at `dest_path`.
 fn download_file(url: &str, dest_path: &Path, pinned_sha256: Option<&str>, user_agent: &str) -> Result<(), String> {
+    // Everything installed here is a program, a model or a voice, so it needs a pinned SHA-256:
+    // what a server says about its own file is not enough to trust it.
+    if pinned_sha256.is_none_or(|h| h.trim().is_empty()) {
+        return Err(format!("no checksum is pinned for {url}, so it was not downloaded"));
+    }
     if let Some(parent) = dest_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
     }
@@ -231,27 +264,70 @@ fn download_file(url: &str, dest_path: &Path, pinned_sha256: Option<&str>, user_
     Ok(())
 }
 
+/// Unpacks a zip into `extract_dir` without ever leaving it half done: everything is unpacked into a
+/// staging folder first (every entry must have a safe name, within the size limits) and only then
+/// moved into place, a whole top-level folder at a time. An entry point that exists therefore
+/// belongs to a complete unpacking.
 fn extract_zip(zip_path: &Path, extract_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(extract_dir).map_err(|e| format!("failed to create {}: {e}", extract_dir.display()))?;
+    let stage = extract_dir.join(format!(".unpack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage);
+    let result = unpack_into(zip_path, &stage).and_then(|()| move_into_place(&stage, extract_dir));
+    let _ = std::fs::remove_dir_all(&stage);
+    result
+}
+
+fn unpack_into(zip_path: &Path, stage: &Path) -> Result<(), String> {
+    use std::io::Read as _;
     let file = std::fs::File::open(zip_path).map_err(|e| format!("failed to open {}: {e}", zip_path.display()))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("failed to open zip {}: {e}", zip_path.display()))?;
-
+    scanmaster_core::limits::check_entry_count(archive.len()).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(stage).map_err(|e| e.to_string())?;
+    let mut total: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Some(enclosed) = entry.enclosed_name() else { continue };
-        let out_path = extract_dir.join(enclosed);
-
+        let Some(enclosed) = entry.enclosed_name() else {
+            return Err(format!("the download holds an entry with an unsafe path ({})", entry.name()));
+        };
+        let out_path = stage.join(enclosed);
         if entry.is_dir() {
             std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
             continue;
+        }
+        if entry.size() > ADDON_MAX_ENTRY_BYTES {
+            return Err(format!("the download holds a file over the size limit ({})", entry.name()));
         }
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let mut out_file = std::fs::File::create(&out_path).map_err(|e| format!("failed to create {}: {e}", out_path.display()))?;
-        std::io::copy(&mut entry, &mut out_file).map_err(|e| format!("failed to extract {}: {e}", out_path.display()))?;
+        let expected = entry.size();
+        let copied = std::io::copy(&mut (&mut entry).take(expected.saturating_add(1)), &mut out_file).map_err(|e| format!("failed to extract {}: {e}", out_path.display()))?;
+        if copied != expected {
+            return Err(format!("{} unpacked to {copied} bytes, not the {expected} it should have", out_path.display()));
+        }
+        total += copied;
+        if total > ADDON_MAX_UNPACKED_BYTES {
+            return Err("the download unpacks to more than ScanMaster will accept".to_string());
+        }
     }
+    Ok(())
+}
 
+/// The largest single file, and the most in all, that an add-on archive may unpack to.
+const ADDON_MAX_ENTRY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const ADDON_MAX_UNPACKED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+fn move_into_place(stage: &Path, extract_dir: &Path) -> Result<(), String> {
+    for child in std::fs::read_dir(stage).map_err(|e| e.to_string())? {
+        let child = child.map_err(|e| e.to_string())?.path();
+        let Some(name) = child.file_name() else { continue };
+        let dest = extract_dir.join(name);
+        if dest.exists() {
+            remove_any(&dest).map_err(|e| format!("failed to replace {}: {e}", dest.display()))?;
+        }
+        std::fs::rename(&child, &dest).map_err(|e| format!("failed to move {} into place: {e}", dest.display()))?;
+    }
     Ok(())
 }
 
@@ -377,5 +453,90 @@ mod tests {
         remove(&base, &sample_addon("speech/kokoro", vec![AddonFile::new("sub/model.bin".to_string(), String::new(), "")])).unwrap();
         assert!(!root.exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write as _;
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        for (name, content) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(content).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn extract_zip_unpacks_everything_and_leaves_no_staging_folder() {
+        let dir = unique_temp_dir("extract_ok");
+        let zip = dir.join("bundle.zip");
+        zip_of(&zip, &[("data/en_dict", b"words"), ("data/sub/other.txt", b"x"), ("top.txt", b"top")]);
+        let target = dir.join("addon");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"already here").unwrap();
+        extract_zip(&zip, &target).unwrap();
+        assert_eq!(std::fs::read(target.join("data/en_dict")).unwrap(), b"words");
+        assert_eq!(std::fs::read(target.join("data/sub/other.txt")).unwrap(), b"x");
+        assert_eq!(std::fs::read(target.join("top.txt")).unwrap(), b"top");
+        assert_eq!(std::fs::read(target.join("keep.txt")).unwrap(), b"already here", "other files of the add-on stay");
+        assert!(std::fs::read_dir(&target).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".unpack")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real bug this guards against: an unpacking that failed part way left its first files in
+    /// the final folder, so the add-on looked installed.
+    #[test]
+    fn a_failed_extraction_puts_nothing_in_the_final_folder() {
+        let dir = unique_temp_dir("extract_fail");
+        let zip = dir.join("bundle.zip");
+        zip_of(&zip, &[("data/en_dict", b"words"), ("../evil.txt", b"outside")]);
+        let target = dir.join("addon");
+        let error = extract_zip(&zip, &target).unwrap_err();
+        assert!(error.contains("unsafe path"), "{error}");
+        assert!(!target.join("data").exists(), "part of a failed unpacking was left behind");
+        assert!(!dir.join("evil.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_needs_real_non_empty_files_not_folders_or_empty_ones() {
+        let base = unique_temp_dir("status_real");
+        let addon = sample_addon("speech/x", vec![AddonFile::new("model.bin", String::new(), "")]);
+        assert_eq!(get_status(&base, &addon), AddonStatus::Available);
+        let root = base.join("speech/x");
+        std::fs::create_dir_all(root.join("model.bin")).unwrap(); // a FOLDER of that name
+        assert_eq!(get_status(&base, &addon), AddonStatus::Available);
+        std::fs::remove_dir_all(root.join("model.bin")).unwrap();
+        std::fs::write(root.join("model.bin"), b"").unwrap(); // empty
+        assert_eq!(get_status(&base, &addon), AddonStatus::Available);
+        std::fs::write(root.join("model.bin"), b"data").unwrap();
+        assert_eq!(get_status(&base, &addon), AddonStatus::Installed);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_existing_file_is_kept_only_if_it_matches_its_pin() {
+        let dir = unique_temp_dir("existing_pin");
+        let path = dir.join("model.bin");
+        std::fs::write(&path, b"abc").unwrap();
+        let abc = download_verify::sha256_hex_bytes(b"abc");
+        assert!(existing_file_is_good(&path, &AddonFile::new("model.bin", String::new(), abc.clone())));
+        assert!(!existing_file_is_good(&path, &AddonFile::new("model.bin", String::new(), "0".repeat(64))));
+        assert!(existing_file_is_good(&path, &AddonFile { relative_path: "m".into(), url: String::new(), sha256_hex: None, extract_zip_to: None }), "no pin: only presence is checked");
+        std::fs::write(&path, b"").unwrap();
+        assert!(!existing_file_is_good(&path, &AddonFile::new("model.bin", String::new(), abc)), "an empty file is never good");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_without_a_pinned_checksum_is_refused_before_any_request() {
+        let dir = unique_temp_dir("no_pin");
+        let dest = dir.join("file.bin");
+        let error = download_file("https://example.invalid/file.bin", &dest, None, "test").unwrap_err();
+        assert!(error.contains("no checksum is pinned"), "{error}");
+        assert!(download_file("https://example.invalid/file.bin", &dest, Some("  "), "test").is_err());
+        assert!(!dest.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
