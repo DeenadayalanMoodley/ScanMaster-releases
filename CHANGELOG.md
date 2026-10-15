@@ -5,6 +5,12 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.14] - 2026-10-15
+
+### Added
+
+- **Update channels.** The Check for updates window has radio buttons for **Stable releases**, **Release candidates** and **Beta releases**, so one updater serves every kind of build. Each channel includes the more stable ones before it (a release candidate outranks a beta of the same version, and the final release outranks both). Choosing a channel looks again at once and is remembered; a beta build starts on Beta, everything else on Stable. The window now opens when you are up to date too (it used to be a message box), so the channel can be changed from it. The channel of a release comes from its tag (`-rc.N`, `-beta.N`), not from GitHub's prerelease flag.
+
 ## [2.22.13] - 2026-10-15
 
 ### Fixed

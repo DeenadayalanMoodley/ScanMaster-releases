@@ -87,6 +87,73 @@ impl SimpleVersion {
     }
 }
 
+/// Which releases the updater offers: only final releases (`Stable`), those and release
+/// candidates (`v2.23.0-rc.1`, `Candidate`), or those and betas (`v2.23.0-beta.4`, `Beta`).
+/// Each channel includes the ones before it, so a beta user also gets stable releases that are
+/// newer than the newest beta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    Stable,
+    Candidate,
+    Beta,
+}
+
+impl Channel {
+    pub fn from_setting(value: &str) -> Option<Channel> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "stable" => Some(Channel::Stable),
+            "candidate" | "rc" => Some(Channel::Candidate),
+            "beta" => Some(Channel::Beta),
+            _ => None,
+        }
+    }
+
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Candidate => "candidate",
+            Channel::Beta => "beta",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Candidate => "release candidate",
+            Channel::Beta => "beta",
+        }
+    }
+
+    /// The channel a release tag belongs to, from the tag itself (a `-beta.N` or `-rc.N` suffix),
+    /// not from GitHub's prerelease flag: the flag is set by hand at publishing time, and a final
+    /// release published with it set hid itself from every stable user once already.
+    pub fn of_tag(tag: &str) -> Channel {
+        let lower = tag.to_ascii_lowercase();
+        match lower.split_once('-') {
+            None => Channel::Stable,
+            Some((_, suffix)) if suffix.starts_with("rc") || suffix.starts_with("candidate") => Channel::Candidate,
+            Some(_) => Channel::Beta,
+        }
+    }
+
+    /// Whether this channel offers a release of the given channel.
+    pub fn admits(self, release: Channel) -> bool {
+        release.rank() >= self.rank_floor()
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Channel::Beta => 0,
+            Channel::Candidate => 1,
+            Channel::Stable => 2,
+        }
+    }
+
+    fn rank_floor(self) -> u8 {
+        self.rank()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
     pub version: SimpleVersion,
@@ -117,7 +184,7 @@ pub struct CheckResult {
 /// separation of concerns already established for other engines this
 /// session - the pure "ask GitHub what's out there" step is what's ported
 /// here).
-pub fn check_result(current_version: &SimpleVersion, user_agent: &str, allow_prerelease: bool) -> CheckResult {
+pub fn check_result(current_version: &SimpleVersion, user_agent: &str, channel: Channel) -> CheckResult {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build().into();
 
     let response = agent
@@ -136,10 +203,10 @@ pub fn check_result(current_version: &SimpleVersion, user_agent: &str, allow_pre
         return CheckResult { status: CheckStatus::CheckFailed, info: None, error: Some(e.to_string()) };
     }
 
-    parse_check_result(&body, current_version, allow_prerelease)
+    parse_check_result(&body, current_version, channel)
 }
 
-fn parse_check_result(json_body: &str, current_version: &SimpleVersion, allow_prerelease: bool) -> CheckResult {
+fn parse_check_result(json_body: &str, current_version: &SimpleVersion, channel: Channel) -> CheckResult {
     let releases: serde_json::Value = match serde_json::from_str(json_body) {
         Ok(v) => v,
         Err(e) => {
@@ -158,7 +225,7 @@ fn parse_check_result(json_body: &str, current_version: &SimpleVersion, allow_pr
         };
     };
 
-    let Some((entry, release_ver)) = pick_release_record(releases_array, allow_prerelease) else {
+    let Some((entry, release_ver)) = pick_release_record(releases_array, channel) else {
         return CheckResult { status: CheckStatus::UpToDate, info: None, error: None };
     };
 
@@ -230,17 +297,24 @@ fn parse_check_result(json_body: &str, current_version: &SimpleVersion, allow_pr
 /// skips non-version tags this repo carries for unrelated purposes
 /// (`piper-assets-v1`, `supertonic-assets-v1`) instead of the old code's
 /// risk of a hard `CheckFailed` if one of those ever ended up "first".
-fn pick_release_record(releases_array: &[serde_json::Value], allow_prerelease: bool) -> Option<(&serde_json::Value, SimpleVersion)> {
+fn pick_release_record(releases_array: &[serde_json::Value], channel: Channel) -> Option<(&serde_json::Value, SimpleVersion)> {
     releases_array
         .iter()
         .filter(|entry| !entry.get("draft").and_then(|v| v.as_bool()).unwrap_or(false))
-        .filter(|entry| allow_prerelease || !entry.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false))
         .filter_map(|entry| {
             let tag = entry.get("tag_name").and_then(|v| v.as_str())?;
+            if !channel.admits(Channel::of_tag(tag)) {
+                return None;
+            }
             let ver = SimpleVersion::parse(tag.trim_start_matches(['v', 'V']))?;
-            Some((entry, ver))
+            Some((entry, ver, Channel::of_tag(tag).rank()))
         })
-        .max_by(|(_, a), (_, b)| a.cmp(b))
+        // The highest version; of the same x.y.z, the final release over a candidate over a beta
+        // (the revision number alone cannot tell `-rc.1` from `-beta.3`), then the revision.
+        .max_by(|(_, a, ar), (_, b, br)| {
+            (a.major, a.minor, a.build, a.final_release, *ar, a.revision).cmp(&(b.major, b.minor, b.build, b.final_release, *br, b.revision))
+        })
+        .map(|(entry, ver, _)| (entry, ver))
 }
 
 #[cfg(test)]
@@ -305,7 +379,7 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let (picked, _) = pick_release_record(releases.as_array().unwrap(), false).unwrap();
+        let (picked, _) = pick_release_record(releases.as_array().unwrap(), Channel::Stable).unwrap();
         assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.15.8");
     }
 
@@ -324,11 +398,11 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let (picked, _) = pick_release_record(releases.as_array().unwrap(), true).unwrap();
+        let (picked, _) = pick_release_record(releases.as_array().unwrap(), Channel::Beta).unwrap();
         assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.22.0-beta.4");
         // Without the flag, both are still correctly excluded - a stable
         // build must never be silently offered an experimental beta.
-        assert!(pick_release_record(releases.as_array().unwrap(), false).is_none());
+        assert!(pick_release_record(releases.as_array().unwrap(), Channel::Stable).is_none());
     }
 
     #[test]
@@ -338,7 +412,7 @@ mod tests {
         // draft could be offered as a real update. Nothing eligible now
         // genuinely means nothing eligible.
         let releases: serde_json::Value = serde_json::from_str(r#"[{"tag_name": "v2.16.0", "draft": true}]"#).unwrap();
-        assert!(pick_release_record(releases.as_array().unwrap(), false).is_none());
+        assert!(pick_release_record(releases.as_array().unwrap(), Channel::Stable).is_none());
     }
 
     #[test]
@@ -361,7 +435,7 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let (picked, ver) = pick_release_record(releases.as_array().unwrap(), false).unwrap();
+        let (picked, ver) = pick_release_record(releases.as_array().unwrap(), Channel::Stable).unwrap();
         assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.15.11");
         assert_eq!(ver, SimpleVersion { major: 2, minor: 15, build: 11, final_release: true, revision: 0 });
     }
@@ -385,7 +459,7 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let (picked, _) = pick_release_record(releases.as_array().unwrap(), false).unwrap();
+        let (picked, _) = pick_release_record(releases.as_array().unwrap(), Channel::Stable).unwrap();
         assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.21.6");
     }
 
@@ -393,7 +467,7 @@ mod tests {
     fn parse_check_result_reports_up_to_date_when_current() {
         let body = r#"[{"tag_name": "v1.0.0", "draft": false, "prerelease": false, "body": "notes"}]"#;
         let current = SimpleVersion::parse("1.0.0").unwrap();
-        let result = parse_check_result(body, &current, false);
+        let result = parse_check_result(body, &current, Channel::Stable);
         assert_eq!(result.status, CheckStatus::UpToDate);
     }
 
@@ -407,7 +481,7 @@ mod tests {
             ]
         }]"#;
         let current = SimpleVersion::parse("1.0.0").unwrap();
-        let result = parse_check_result(body, &current, false);
+        let result = parse_check_result(body, &current, Channel::Stable);
         assert_eq!(result.status, CheckStatus::UpdateAvailable);
         let info = result.info.unwrap();
         assert_eq!(info.tag_name, "v2.0.0");
@@ -424,13 +498,47 @@ mod tests {
         // finding a real, valid, newer release elsewhere in the list.
         let body = r#"[{"tag_name": "not-a-version", "draft": false, "prerelease": false}]"#;
         let current = SimpleVersion::parse("1.0.0").unwrap();
-        let result = parse_check_result(body, &current, false);
+        let result = parse_check_result(body, &current, Channel::Stable);
         assert_eq!(result.status, CheckStatus::UpToDate);
     }
 
     #[test]
     fn parse_check_result_fails_cleanly_on_non_array_json() {
-        let result = parse_check_result(r#"{"message": "rate limited"}"#, &SimpleVersion::parse("1.0.0").unwrap(), false);
+        let result = parse_check_result(r#"{"message": "rate limited"}"#, &SimpleVersion::parse("1.0.0").unwrap(), Channel::Stable);
         assert_eq!(result.status, CheckStatus::CheckFailed);
+    }
+
+    fn tags(list: &[&str]) -> serde_json::Value {
+        serde_json::Value::Array(list.iter().map(|t| serde_json::json!({"tag_name": t, "draft": false, "prerelease": false})).collect())
+    }
+
+    fn picked(list: &[&str], channel: Channel) -> Option<String> {
+        let value = tags(list);
+        pick_release_record(value.as_array().unwrap(), channel).map(|(e, _)| e["tag_name"].as_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn each_channel_offers_its_own_releases_and_the_more_stable_ones() {
+        let all = ["v2.22.13", "v2.23.0-beta.4", "v2.23.0-rc.1", "v2.22.14"];
+        assert_eq!(picked(&all, Channel::Stable).as_deref(), Some("v2.22.14"));
+        assert_eq!(picked(&all, Channel::Candidate).as_deref(), Some("v2.23.0-rc.1"));
+        assert_eq!(picked(&all, Channel::Beta).as_deref(), Some("v2.23.0-rc.1"), "a candidate outranks a beta of the same version");
+        assert_eq!(picked(&["v2.23.0-beta.4", "v2.22.13"], Channel::Beta).as_deref(), Some("v2.23.0-beta.4"));
+        assert_eq!(picked(&["v2.23.0-beta.4", "v2.22.13"], Channel::Candidate).as_deref(), Some("v2.22.13"));
+        assert_eq!(picked(&["v2.23.0-beta.4"], Channel::Stable), None);
+        assert_eq!(picked(&["v2.23.0", "v2.23.0-rc.2", "v2.23.0-beta.9"], Channel::Beta).as_deref(), Some("v2.23.0"), "the final release outranks its candidates and betas");
+    }
+
+    #[test]
+    fn the_tag_decides_the_channel_not_githubs_prerelease_flag() {
+        // A final release published with the prerelease flag set must still reach stable users.
+        let body = r#"[{"tag_name": "v9.0.0", "draft": false, "prerelease": true}]"#;
+        let current = SimpleVersion::parse("1.0.0").unwrap();
+        assert_eq!(parse_check_result(body, &current, Channel::Stable).status, CheckStatus::UpdateAvailable);
+        assert_eq!(Channel::of_tag("v2.23.0-rc.1"), Channel::Candidate);
+        assert_eq!(Channel::of_tag("v2.23.0-beta.1"), Channel::Beta);
+        assert_eq!(Channel::of_tag("v2.23.0"), Channel::Stable);
+        assert_eq!(Channel::from_setting("Candidate"), Some(Channel::Candidate));
+        assert_eq!(Channel::from_setting("nonsense"), None);
     }
 }

@@ -40,11 +40,15 @@ pub(crate) const UPD_ID_REMIND_LATER: i32 = 6304;
 pub(crate) const UPD_ID_IGNORE: i32 = 6305;
 pub(crate) const UPD_ID_PROGRESS_BAR: i32 = 6306;
 pub(crate) const UPD_ID_STATUS: i32 = 6307;
+pub(crate) const UPD_ID_CHAN_STABLE: i32 = 6308;
+pub(crate) const UPD_ID_CHAN_CANDIDATE: i32 = 6309;
+pub(crate) const UPD_ID_CHAN_BETA: i32 = 6310;
 pub(crate) const UPD_ID_OK_BTN: i32 = 1;
 pub(crate) const UPD_ID_CLOSE_BTN: i32 = 2;
 
 pub(crate) const LAST_CHECK_KEY: &str = "update.last_check_utc";
 pub(crate) const IGNORED_KEY: &str = "update.ignored_version";
+pub(crate) const CHANNEL_KEY: &str = "update.channel";
 
 const UPD_WM_PROGRESS: u32 = 0x8016;
 const UPD_WM_FINISHED: u32 = 0x8017;
@@ -74,6 +78,30 @@ pub(crate) fn mark_checked() {
     }
 }
 
+/// The update channel the user chose; before they choose, a beta build stays on betas and any
+/// other build on stable releases.
+pub(crate) fn update_channel() -> crate::update_checker::Channel {
+    use crate::update_checker::Channel;
+    crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting(CHANNEL_KEY))
+        .and_then(|v| Channel::from_setting(&v))
+        .unwrap_or(if env!("CARGO_PKG_VERSION").contains('-') { Channel::Beta } else { Channel::Stable })
+}
+
+fn set_update_channel(channel: crate::update_checker::Channel) {
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let _ = db.set_setting(CHANNEL_KEY, channel.as_setting());
+    }
+}
+
+fn show_channel(hwnd: HWND) {
+    use crate::update_checker::Channel;
+    let chosen = update_channel();
+    set_checked(hwnd, UPD_ID_CHAN_STABLE, chosen == Channel::Stable);
+    set_checked(hwnd, UPD_ID_CHAN_CANDIDATE, chosen == Channel::Candidate);
+    set_checked(hwnd, UPD_ID_CHAN_BETA, chosen == Channel::Beta);
+}
+
 /// Persists the ignored version tag, matching C#'s `IgnoreVersion`.
 fn ignore_version(tag: &str) {
     if let Some(db) = crate::preferences_db_for_dialogs() {
@@ -90,29 +118,51 @@ pub(crate) fn ignored_version() -> Option<String> {
     crate::preferences_db_for_dialogs().and_then(|db| db.get_setting(IGNORED_KEY))
 }
 
-pub(crate) fn show_update_dialog(hwnd_owner: HWND, current: &crate::update_checker::SimpleVersion, info: UpdateInfo) {
+pub(crate) fn show_update_dialog(hwnd_owner: HWND, current: &crate::update_checker::SimpleVersion, info: Option<UpdateInfo>) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
 
     // Full version names, betas included: "v2.22.0" for both used to make
     // every beta update look like the version already installed.
     let _ = current;
-    let new_version = if info.tag_name.trim().is_empty() { format!("v{}", info.version.to_string_full()) } else { info.tag_name.clone() };
-    let versions = format!("Current version: v{}\r\nNew version: {new_version}", env!("CARGO_PKG_VERSION"));
-    set_text(hwnd, UPD_ID_VERSIONS, &versions);
-    set_text(hwnd, UPD_ID_NOTES, &render_notes(&info.notes));
+    let channel = update_channel();
+    let current_line = format!("Current version: v{}", env!("CARGO_PKG_VERSION"));
+    let have_update = info.is_some();
+    match &info {
+        Some(info) => {
+            let new_version = if info.tag_name.trim().is_empty() { format!("v{}", info.version.to_string_full()) } else { info.tag_name.clone() };
+            set_text(hwnd, UPD_ID_VERSIONS, &format!("{current_line}\r\nNew version: {new_version}"));
+            set_text(hwnd, UPD_ID_NOTES, &render_notes(&info.notes));
+        }
+        None => {
+            set_text(hwnd, UPD_ID_VERSIONS, &format!("{current_line}\r\nYou have the latest {} version.", channel.label()));
+            set_text(hwnd, UPD_ID_NOTES, "There is no newer version on this update channel. To look for beta or release candidate builds, choose that channel below.");
+        }
+    }
+    set_window_title(hwnd, if have_update { "Update Available" } else { "Check for Updates" });
     set_text(hwnd, UPD_ID_STATUS, "");
+    show_channel(hwnd);
     set_checked(hwnd, UPD_ID_UPDATE_NOW, true);
     set_checked(hwnd, UPD_ID_REMIND_LATER, false);
     set_checked(hwnd, UPD_ID_IGNORE, false);
+    for id in [UPD_ID_UPDATE_NOW, UPD_ID_REMIND_LATER, UPD_ID_IGNORE] {
+        set_enabled(hwnd, id, have_update);
+    }
     set_progress_pos(hwnd, 0);
-    set_enabled(hwnd, UPD_ID_OK_BTN, true);
-    CURRENT_INFO.with(|c| *c.borrow_mut() = Some(info));
+    set_enabled(hwnd, UPD_ID_OK_BTN, have_update);
+    CURRENT_INFO.with(|c| *c.borrow_mut() = info);
     INSTALL_RUNNING.with(|c| c.set(false));
 
     framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
+}
+
+fn set_window_title(hwnd: HWND, title: &str) {
+    unsafe {
+        let wide = framework::to_wide(title);
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+    }
 }
 
 pub(crate) fn route_update_is_dialog_message(msg: &MSG) -> bool {
@@ -160,7 +210,7 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 520, 440,
+                CW_USEDEFAULT, CW_USEDEFAULT, 520, 490,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(update) failed")
@@ -220,18 +270,24 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
         12, 70, 480, 140, UPD_ID_NOTES);
 
     let radio_style = framework::RADIO_STYLE;
-    framework::control(hwnd, instance, &button_class, "Choice", framework::GROUPBOX_STYLE, 12, 216, 480, 90, 0);
-    framework::control(hwnd, instance, &button_class, "&Update now", radio_style, 24, 234, 200, 20, UPD_ID_UPDATE_NOW);
-    framework::control(hwnd, instance, &button_class, "&Remind me later", radio_style, 24, 256, 200, 20, UPD_ID_REMIND_LATER);
-    framework::control(hwnd, instance, &button_class, "&Ignore this version", radio_style, 24, 278, 200, 20, UPD_ID_IGNORE);
+    // Which releases to look for. Choosing one looks again at once.
+    framework::control(hwnd, instance, &button_class, "Update channel", framework::GROUPBOX_STYLE, 12, 216, 480, 44, 0);
+    framework::control(hwnd, instance, &button_class, "&Stable releases", radio_style, 24, 234, 140, 20, UPD_ID_CHAN_STABLE);
+    framework::control(hwnd, instance, &button_class, "Release &candidates", radio_style, 168, 234, 150, 20, UPD_ID_CHAN_CANDIDATE);
+    framework::control(hwnd, instance, &button_class, "&Beta releases", radio_style, 324, 234, 160, 20, UPD_ID_CHAN_BETA);
+
+    framework::control(hwnd, instance, &button_class, "Choice", framework::GROUPBOX_STYLE, 12, 264, 480, 90, 0);
+    framework::control(hwnd, instance, &button_class, "&Update now", radio_style, 24, 282, 200, 20, UPD_ID_UPDATE_NOW);
+    framework::control(hwnd, instance, &button_class, "&Remind me later", radio_style, 24, 304, 200, 20, UPD_ID_REMIND_LATER);
+    framework::control(hwnd, instance, &button_class, "&Ignore this version", radio_style, 24, 326, 200, 20, UPD_ID_IGNORE);
 
     // Not a Tab stop: it's empty until an update downloads, and stood
     // between the choices and OK.
-    framework::control(hwnd, instance, &progress_class_w, "", 0, 12, 314, 480, 20, UPD_ID_PROGRESS_BAR);
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 338, 480, 18, UPD_ID_STATUS);
+    framework::control(hwnd, instance, &progress_class_w, "", 0, 12, 362, 480, 20, UPD_ID_PROGRESS_BAR);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 386, 480, 18, UPD_ID_STATUS);
 
-    framework::control(hwnd, instance, &button_class, "OK", framework::DEFAULT_PUSHBUTTON_STYLE, 312, 362, 85, 26, UPD_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 404, 362, 85, 26, UPD_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &button_class, "OK", framework::DEFAULT_PUSHBUTTON_STYLE, 312, 410, 85, 26, UPD_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 404, 410, 85, 26, UPD_ID_CLOSE_BTN);
 }
 
 unsafe extern "system" fn wndproc(
@@ -269,6 +325,24 @@ unsafe extern "system" fn wndproc(
             match id {
                 UPD_ID_CLOSE_BTN if !INSTALL_RUNNING.with(Cell::get) => framework::hide_dialog(hwnd),
                 UPD_ID_OK_BTN => do_ok(hwnd),
+                UPD_ID_CHAN_STABLE | UPD_ID_CHAN_CANDIDATE | UPD_ID_CHAN_BETA if !INSTALL_RUNNING.with(Cell::get) => {
+                    // Only a click or arrow that moves the choice, not the notification for
+                    // the radio that was already on.
+                    use crate::update_checker::Channel;
+                    let chosen = match id {
+                        UPD_ID_CHAN_CANDIDATE => Channel::Candidate,
+                        UPD_ID_CHAN_BETA => Channel::Beta,
+                        _ => Channel::Stable,
+                    };
+                    if chosen != update_channel() {
+                        set_update_channel(chosen);
+                        set_text(hwnd, UPD_ID_STATUS, &format!("Looking for {} releases...", chosen.label()));
+                        set_enabled(hwnd, UPD_ID_OK_BTN, false);
+                        if let Some(owner) = OWNER_HWND.with(|c| *c.borrow()) {
+                            crate::do_check_updates(owner);
+                        }
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)
