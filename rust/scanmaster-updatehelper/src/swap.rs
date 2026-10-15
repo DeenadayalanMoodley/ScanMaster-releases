@@ -13,6 +13,11 @@ use scanmaster_core::update_swap::{self, Manifest};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+/// Limits for the update zip. A whole install (the portable zip unpacks to about
+/// 1.9 GB today) is far larger than a document, so these are not the document limits.
+const MAX_UPDATE_ENTRY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_UPDATE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
 /// The files an update must carry, or it is not a working install.
 pub const REQUIRED_ENTRIES: &[&str] = &["ScanMaster.exe", "ScanMaster.UpdateHelper.exe", "app/ScanMaster.exe"];
 
@@ -113,11 +118,11 @@ pub fn preflight(zip_path: &Path, required: &[&str]) -> Result<Vec<(String, usiz
         if entry.is_dir() {
             continue;
         }
-        if entry.size() > scanmaster_core::limits::MAX_ENTRY_BYTES {
+        if entry.size() > MAX_UPDATE_ENTRY_BYTES {
             return Err(format!("the update holds a file over the size limit ({})", entry.name()));
         }
         total += entry.size();
-        if total > scanmaster_core::limits::MAX_ARCHIVE_BYTES {
+        if total > MAX_UPDATE_BYTES {
             return Err("the update is larger than ScanMaster will unpack".to_string());
         }
         entries.push((enclosed.to_string_lossy().replace('\\', "/"), i));
