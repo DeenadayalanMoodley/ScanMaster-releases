@@ -5,6 +5,20 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.9] - 2026-10-15
+
+From the code audit (`rust/SCANMASTER_RUST_AUDIT.md`): updates are now proved to come from the release maker, and a failed update puts the whole install back.
+
+### Changed
+
+- **Updates are signed.** Each release's setup program and portable zip carry a signature (a `.sig` file beside them on the release page), made with a key that only the release maker holds; ScanMaster carries the matching public key. Before it runs a downloaded update it checks that signature, so a replaced file on the release page, or a changed release, is refused with a message rather than run. The update helper checks the file's SHA-256 again just before it uses it. This applies from this version on: **this version's own update is not checked** (the program that downloads it is the older one), and every later release must be signed or it will be refused.
+
+### Fixed
+
+- **A failed portable update could leave a mix of old and new files.** Only the `app` folder was put back. The update is now checked first (a valid zip, only safe file names, a launcher, an app and a helper in it), unpacked completely into a staging folder, and only then swapped in, file by file, with each replaced file kept in a backup folder. Any failure puts every file back, including those outside `app`. The previous version is kept until the new one has been seen to start: if it ends with an error within 15 seconds, the previous version is put back and started.
+- **An update could report success and leave nothing to start.** A zip that lacked the program used to unpack, delete the old copy, and fail on the restart.
+- **The update instructions were trusted completely.** The program to restart must now be inside the install folder, a process id that does not fit is refused instead of being cut down, and the file named in the instructions must still be the one that was checked.
+
 ## [2.22.8] - 2026-10-14
 
 From the code audit (`rust/SCANMASTER_RUST_AUDIT.md`): a damaged or hostile file can no longer use up all the memory or overflow the stack.
