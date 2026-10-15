@@ -9,6 +9,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ### Fixed
 
+- **The updater refused every signed update.** It handed the release's tag (`v2.22.12`) to the signature check, but releases are signed under the bare version (`2.22.12`), so a real update always failed with "the update's signature does not match the file" (2.22.9 itself was not checked). The check now drops the `v`. Installs of 2.22.9 to 2.22.12 cannot update themselves once: install this version by hand (the setup program, or unzip the portable zip over the folder); updates after that work. The update download also no longer gives up after 10 minutes (it can take longer on a slow connection).
 - **Menu bar words running into each other in dark mode** (File Edit ViewInsertFormat PagesSpeech...). The dark menu bar is painted by Scan Master itself, and it drew the words in the plain system font, which is bigger than the font Windows had measured the menu items for, so each word spilled into its neighbours. It now draws with the menu font from your Windows settings, scaled for the screen's DPI, so the words fit their spaces.
 
 ## [2.22.12] - 2026-10-15

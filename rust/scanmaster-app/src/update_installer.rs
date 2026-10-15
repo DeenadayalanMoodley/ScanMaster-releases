@@ -215,7 +215,7 @@ fn download_with_progress(url: &str, dest: &Path, user_agent: &str, progress: &m
         // reflects the actual body size"). Real progress reporting for a
         // real multi-hundred-MB update download needs a real byte total,
         // so compression is traded away here in favor of that.
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(600))).http_status_as_error(false).accept_encoding(ureq::config::AutoHeaderValue::None).build().into();
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(3 * 60 * 60))).http_status_as_error(false).accept_encoding(ureq::config::AutoHeaderValue::None).build().into();
         let mut response = agent.get(url).header("User-Agent", user_agent).call().map_err(|e| format!("download request failed: {e}"))?;
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {

@@ -49,6 +49,9 @@ pub fn verify_statement(public_key: &[u8; 32], statement: &[u8], signature_b64: 
 /// Checks a downloaded file against its signature and returns its SHA-256 (which
 /// the update helper checks again just before it uses the file).
 pub fn verify_file(public_key: &[u8; 32], path: &Path, version: &str, signature_b64: &str) -> Result<String, String> {
+    // A release's tag is `v2.22.12` but it is signed as `2.22.12`: the updater hands over the tag,
+    // and every signed update was refused as "does not match" until the `v` was dropped here.
+    let version = version.trim().trim_start_matches(['v', 'V']);
     let name = path.file_name().and_then(|n| n.to_str()).ok_or("the downloaded file has no name")?;
     let sha = sha256_of_file(path)?;
     if verify_statement(public_key, &signed_statement(version, &release_name(name, version), &sha), signature_b64) {
@@ -145,6 +148,20 @@ mod tests {
         assert!(verify_file(&public, &zip, "9.9.9", &for_installer).is_err(), "an installer's signature must not pass for the zip");
         let _ = std::fs::remove_dir_all(installer.parent().unwrap());
         let _ = std::fs::remove_dir_all(zip.parent().unwrap());
+    }
+
+    /// Real bug (2.22.12): the updater passes the release TAG (`v9.9.9`) while releases are signed
+    /// as `9.9.9`, so every real update was refused as "does not match".
+    #[test]
+    fn the_release_tag_with_a_v_checks_like_the_bare_version() {
+        let (seed, public) = generate_key().unwrap();
+        let file = temp_file("ScanMasterSetup-9.9.9.exe", b"setup");
+        let sha = sha256_of_file(&file).unwrap();
+        let signature = sign_statement(&seed, &signed_statement("9.9.9", "ScanMasterSetup-9.9.9.exe", &sha)).unwrap();
+        assert!(verify_file(&public, &file, "v9.9.9", &signature).is_ok());
+        assert!(verify_file(&public, &file, "9.9.9", &signature).is_ok());
+        assert!(verify_file(&public, &file, "v9.9.8", &signature).is_err());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]
