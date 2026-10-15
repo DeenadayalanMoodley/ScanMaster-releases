@@ -59,7 +59,7 @@ const GRAM_WM_CHECK_DONE: u32 = 0x8080;
 // `PostMessage` hand-off pattern used everywhere else in this app.
 static LT_SERVER: Mutex<Option<LanguageToolServer>> = Mutex::new(None);
 static CHECK_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static PENDING_CHECK_RESULT: Mutex<Option<(Vec<GrammarIssue>, String, Option<String>)>> = Mutex::new(None);
+static PENDING_CHECK_RESULT: crate::job_mailbox::Mailbox<(Vec<GrammarIssue>, String, Option<String>)> = crate::job_mailbox::Mailbox::new();
 
 /// Kills the bundled LanguageTool JVM subprocess, if one was ever started.
 /// Called from the main frame's `WM_DESTROY` - a normal process exit on
@@ -265,7 +265,7 @@ fn do_check(hwnd: HWND) {
                         Ok(issues) => (issues, String::new()),
                         Err(e) => (Vec::new(), format!("The AI grammar check failed: {e}")),
                     };
-                    *PENDING_CHECK_RESULT.lock().unwrap() = Some((issues, note, None));
+                    PENDING_CHECK_RESULT.post((issues, note, None));
                     unsafe {
                         let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), GRAM_WM_CHECK_DONE, WPARAM(0), LPARAM(0));
                     }
@@ -325,7 +325,7 @@ fn do_check(hwnd: HWND) {
             Err(e) => (run_builtin_checks(&text), Some(format!("LanguageTool unavailable ({e}). Using built-in checks."))),
         };
 
-        *PENDING_CHECK_RESULT.lock().unwrap() = Some((issues, note.unwrap_or_default(), bundled_url));
+        PENDING_CHECK_RESULT.post((issues, note.unwrap_or_default(), bundled_url));
         unsafe {
             let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), GRAM_WM_CHECK_DONE, WPARAM(0), LPARAM(0));
         }
@@ -334,7 +334,7 @@ fn do_check(hwnd: HWND) {
 
 fn on_check_done(hwnd: HWND) {
     CHECK_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
-    let Some((issues, note, bundled_url)) = PENDING_CHECK_RESULT.lock().unwrap().take() else { return };
+    let Some((issues, note, bundled_url)) = PENDING_CHECK_RESULT.take() else { return };
 
     if let Some(url) = bundled_url {
         set_text(hwnd, GRAM_ID_SERVER_BOX, &url);

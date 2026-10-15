@@ -93,7 +93,7 @@ thread_local! {
 
 static PENDING_CATALOG: std::sync::Mutex<Option<Result<Vec<String>, String>>> = std::sync::Mutex::new(None);
 static PENDING_PROGRESS: std::sync::Mutex<Option<(String, f64)>> = std::sync::Mutex::new(None);
-static PENDING_ITEM_DONE: std::sync::Mutex<Option<ItemOutcome>> = std::sync::Mutex::new(None);
+static PENDING_ITEM_DONE: crate::job_mailbox::Mailbox<ItemOutcome> = crate::job_mailbox::Mailbox::new();
 static PENDING_QUEUE_DONE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub(crate) fn show_language_packs_dialog(hwnd_owner: HWND) {
@@ -392,7 +392,7 @@ fn start_download_queue(hwnd: HWND, engine: Engine, items: Vec<LanguagePack>) {
                 Err(e) if e == "cancelled" => break,
                 Err(e) => ItemOutcome::Failed(item.display_name.clone(), e),
             };
-            *PENDING_ITEM_DONE.lock().unwrap() = Some(outcome);
+            PENDING_ITEM_DONE.post(outcome);
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), LP_WM_ITEM_DONE, WPARAM(0), LPARAM(0));
             }
@@ -451,7 +451,7 @@ unsafe extern "system" fn wndproc(
             LRESULT(0)
         }
         LP_WM_ITEM_DONE => {
-            if let Some(outcome) = PENDING_ITEM_DONE.lock().unwrap().take() {
+            if let Some(outcome) = PENDING_ITEM_DONE.take() {
                 match outcome {
                     ItemOutcome::Success(name) => set_status(hwnd, &format!("Downloaded: {name}")),
                     ItemOutcome::Failed(name, e) => set_status(hwnd, &format!("Download failed for {name}: {e}")),

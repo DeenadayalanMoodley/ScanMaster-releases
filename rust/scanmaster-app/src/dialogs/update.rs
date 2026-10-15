@@ -158,6 +158,18 @@ pub(crate) fn show_update_dialog(hwnd_owner: HWND, current: &crate::update_check
     framework::focus_first_control(hwnd);
 }
 
+/// The check started by choosing a channel failed: say so in the window, and give back the
+/// buttons that were held while it ran.
+pub(crate) fn note_check_failed() {
+    let Some(hwnd) = DIALOG.with(|d| *d.borrow()) else { return };
+    if !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() } {
+        return;
+    }
+    set_text(hwnd, UPD_ID_STATUS, "The check failed. Choose a channel to try again.");
+    let have_update = CURRENT_INFO.with(|c| c.borrow().is_some());
+    set_enabled(hwnd, UPD_ID_OK_BTN, have_update);
+}
+
 fn set_window_title(hwnd: HWND, title: &str) {
     unsafe {
         let wide = framework::to_wide(title);

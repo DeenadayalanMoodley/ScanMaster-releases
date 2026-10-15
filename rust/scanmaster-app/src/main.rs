@@ -22,6 +22,7 @@
 // RichEdit bridges are gone or kept only as a fallback.
 
 mod escl_trust;
+mod job_mailbox;
 mod addon_manager;
 mod safe_write;
 mod recovery;
@@ -728,7 +729,7 @@ fn with_active_tab_mut<R>(f: impl FnOnce(&mut document_tab::DocumentTab) -> R) -
 fn wait_for_background_save() {
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
     let started = std::time::Instant::now();
-    let busy = || dialogs::pdf_progress::is_import_running() || PENDING_SAVE_DONE.lock().unwrap().is_some();
+    let busy = || dialogs::pdf_progress::is_import_running() || !PENDING_SAVE_DONE.is_empty();
     while busy() && started.elapsed() < std::time::Duration::from_secs(600) {
         unsafe {
             let mut msg = MSG::default();
@@ -5381,7 +5382,7 @@ fn do_insert_file(hwnd: HWND) {
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
         let result = import_document_from_path(&path);
-        *PENDING_INSERT_FILE.lock().unwrap() = Some((result, name));
+        PENDING_INSERT_FILE.post((result, name));
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_INSERT_FILE_DONE, WPARAM(0), LPARAM(0));
         }
@@ -5390,12 +5391,12 @@ fn do_insert_file(hwnd: HWND) {
 
 /// Insert > File's document, read on its worker thread: (document or error, file name).
 #[allow(clippy::type_complexity)]
-static PENDING_INSERT_FILE: std::sync::Mutex<Option<(Result<scanmaster_core::Document, String>, String)>> = std::sync::Mutex::new(None);
+static PENDING_INSERT_FILE: job_mailbox::Mailbox<(Result<scanmaster_core::Document, String>, String)> = job_mailbox::Mailbox::new();
 const WM_APP_INSERT_FILE_DONE: u32 = 0x80A0;
 
 /// Puts the document Insert > File read into the editor at the caret.
 fn finish_insert_file(hwnd: HWND) {
-    let Some((result, name)) = PENDING_INSERT_FILE.lock().unwrap().take() else { return };
+    let Some((result, name)) = PENDING_INSERT_FILE.take() else { return };
     let mut doc = match result {
         Ok(doc) => doc,
         Err(e) => {
@@ -5480,7 +5481,7 @@ fn do_file_export_as(hwnd: HWND) {
     std::thread::spawn(move || {
         let result = encode_document_bytes(&doc, format)
             .and_then(|bytes| safe_write::write_atomically(&path, &bytes));
-        *PENDING_EXPORT_DONE.lock().unwrap() = Some(result.map(|()| name));
+        PENDING_EXPORT_DONE.post(result.map(|()| name));
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_EXPORT_DONE, WPARAM(0), LPARAM(0));
         }
@@ -5488,7 +5489,7 @@ fn do_file_export_as(hwnd: HWND) {
 }
 
 /// Export As finished on its worker thread: `Ok(file name)` or the error.
-static PENDING_EXPORT_DONE: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
+static PENDING_EXPORT_DONE: job_mailbox::Mailbox<Result<String, String>> = job_mailbox::Mailbox::new();
 const WM_APP_EXPORT_DONE: u32 = 0x800E;
 
 /// View > Read Status Bar: speaks the status line with ScanMaster's voice
@@ -5640,7 +5641,7 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
         });
         match result {
             Ok(byte_count) => {
-                *PENDING_SAVE_DONE.lock().unwrap() = Some(SaveDone { doc, path: path_for_thread, byte_count, tab_id: save_tab_id, revision: save_revision });
+                PENDING_SAVE_DONE.post(SaveDone { doc, path: path_for_thread, byte_count, tab_id: save_tab_id, revision: save_revision });
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                         Some(HWND(hwnd_raw as *mut _)), WM_APP_SAVE_DONE, WPARAM(0), LPARAM(0),
@@ -5935,7 +5936,7 @@ thread_local! {
 /// dropped every OCR result that went through this path. A plain
 /// `Mutex`-backed `static` is the actual fix - shared storage, not
 /// per-thread storage.
-static PENDING_INSERT_TEXT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static PENDING_INSERT_TEXT: job_mailbox::Mailbox<String> = job_mailbox::Mailbox::new();
 
 /// Text/title queued by a background thread to be shown as a real
 /// `MessageBoxW` on the UI thread once `WM_APP_MESSAGE_BOX` arrives. Same
@@ -5946,7 +5947,7 @@ static PENDING_INSERT_TEXT: std::sync::Mutex<Option<String>> = std::sync::Mutex:
 /// never reached the user at all (this app has no console UI), only the
 /// dev console. Real users got silence after starting an export, success or
 /// failure.
-static PENDING_MESSAGE_BOX: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+static PENDING_MESSAGE_BOX: job_mailbox::Mailbox<(String, String)> = job_mailbox::Mailbox::new();
 
 /// Custom window message for inserting text from a background thread.
 const WM_APP_INSERT_TEXT: u32 = 0x8001;
@@ -6120,8 +6121,7 @@ thread_local! {
 /// `static` cross-thread pattern as `PENDING_INSERT_TEXT`/
 /// `PENDING_MESSAGE_BOX` above, for the same reason (`thread_local!` would
 /// silently write to the background thread's own separate copy).
-static PENDING_PDF_IMPORT: std::sync::Mutex<Option<(scanmaster_core::Document, std::path::PathBuf, String, Option<String>)>> =
-    std::sync::Mutex::new(None);
+static PENDING_PDF_IMPORT: job_mailbox::Mailbox<(scanmaster_core::Document, std::path::PathBuf, String, Option<String>)> = job_mailbox::Mailbox::new();
 /// Custom window message posted once the PDF Import dialog's background
 /// thread finishes a real import (text extraction or render+OCR) and the
 /// result needs to become a real tab - `open_new_tab` touches several
@@ -6134,7 +6134,7 @@ const WM_APP_PDF_IMPORT_DONE: u32 = 0x8005;
 /// it. Queued in `PENDING_NEW_DOCUMENTS`.
 const WM_APP_NEW_DOCUMENTS: u32 = 0x800F;
 #[allow(clippy::type_complexity)]
-static PENDING_NEW_DOCUMENTS: std::sync::Mutex<Option<(Vec<(scanmaster_core::Document, String)>, Option<String>)>> = std::sync::Mutex::new(None);
+static PENDING_NEW_DOCUMENTS: job_mailbox::Mailbox<(Vec<(scanmaster_core::Document, String)>, Option<String>)> = job_mailbox::Mailbox::new();
 
 /// Opens `documents` (document, tab name) as new untitled tabs, from any thread.
 thread_local! {
@@ -6158,7 +6158,7 @@ fn open_queued_new_documents(hwnd: HWND) {
 }
 
 pub(crate) fn post_new_documents(hwnd_raw: usize, documents: Vec<(scanmaster_core::Document, String)>, warning: Option<String>) {
-    *PENDING_NEW_DOCUMENTS.lock().unwrap() = Some((documents, warning));
+    PENDING_NEW_DOCUMENTS.post((documents, warning));
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
         let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_NEW_DOCUMENTS, WPARAM(0), LPARAM(0));
@@ -6169,7 +6169,10 @@ pub(crate) fn post_new_documents(hwnd_raw: usize, documents: Vec<(scanmaster_cor
 /// simple `MessageBoxW` for the up-to-date/failed cases) must be created
 /// on the UI thread, same reasoning as every other `WM_APP_*` message here.
 const WM_APP_UPDATE_CHECK_DONE: u32 = 0x8006;
-static PENDING_UPDATE_CHECK: std::sync::Mutex<Option<update_checker::CheckResult>> = std::sync::Mutex::new(None);
+static PENDING_UPDATE_CHECK: job_mailbox::Mailbox<(u64, update_checker::CheckResult)> = job_mailbox::Mailbox::new();
+/// Numbers the update checks: only the newest one's result is shown (choosing another update
+/// channel starts a new check, and the older one may finish last).
+static UPDATE_CHECK_GATE: job_mailbox::JobGate = job_mailbox::JobGate::new();
 
 /// Real bug fixed here (user-reported, "if you start reading using F2 the
 /// application is supposed to track the insertion pointer which it is
@@ -6225,7 +6228,7 @@ const WM_APP_QT_LOAD_DONE: u32 = 0x800B;
 /// files) on the UI thread once `WM_APP_SAVE_DONE` arrives - same
 /// `Mutex`-backed-`static` cross-thread hand-off pattern as
 /// `PENDING_PDF_IMPORT` above, for the identical reason.
-static PENDING_SAVE_DONE: std::sync::Mutex<Option<SaveDone>> = std::sync::Mutex::new(None);
+static PENDING_SAVE_DONE: job_mailbox::Mailbox<SaveDone> = job_mailbox::Mailbox::new();
 
 /// What a finished background save hands back: the document and file, how many
 /// bytes, and which tab (and which state of its text) the save was of.
@@ -6260,7 +6263,7 @@ const WM_APP_SAVE_DONE: u32 = 0x800C;
 const WM_APP_PAGE_OCR_DONE: u32 = 0x800D;
 
 /// (tab index, [(page index, text)], failures) from the page-OCR worker.
-static PENDING_PAGE_OCR: std::sync::Mutex<Option<(usize, Vec<(usize, String)>, Vec<String>)>> = std::sync::Mutex::new(None);
+static PENDING_PAGE_OCR: job_mailbox::Mailbox<(usize, Vec<(usize, String)>, Vec<String>)> = job_mailbox::Mailbox::new();
 static PAGE_OCR_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Recognises the scanned image of the current page (or of every page)
@@ -6306,7 +6309,7 @@ pub(crate) fn ocr_page_images(hwnd: HWND, all: bool) -> bool {
                 Err(e) => failures.push(format!("page {}: {e}", index + 1)),
             }
         }
-        *PENDING_PAGE_OCR.lock().unwrap() = Some((tab, done, failures));
+        PENDING_PAGE_OCR.post((tab, done, failures));
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
             let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_PAGE_OCR_DONE, WPARAM(0), LPARAM(0));
@@ -6319,7 +6322,7 @@ pub(crate) fn ocr_page_images(hwnd: HWND, all: bool) -> bool {
 /// page offsets stay valid).
 fn apply_page_ocr_results(hwnd: HWND) {
     PAGE_OCR_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
-    let Some((tab, mut done, failures)) = PENDING_PAGE_OCR.lock().unwrap().take() else { return };
+    let Some((tab, mut done, failures)) = PENDING_PAGE_OCR.take() else { return };
     if tab != ACTIVE_TAB_INDEX.with(std::cell::Cell::get) {
         announce_for_screen_reader("OCR finished, but its document is no longer the active tab; nothing was changed.".to_string());
         return;
@@ -6647,7 +6650,7 @@ pub(crate) fn post_pdf_import_done_with_warning(
     label: String,
     warning: Option<String>,
 ) {
-    *PENDING_PDF_IMPORT.lock().unwrap() = Some((doc, path, label, warning));
+    PENDING_PDF_IMPORT.post((doc, path, label, warning));
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
         let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_PDF_IMPORT_DONE, WPARAM(0), LPARAM(0));
@@ -7663,7 +7666,7 @@ pub(crate) fn synthesize_sapi5_to_wav_with_voice(text: &str, rate: i32, volume: 
 /// user - this app has no console, so those messages were invisible.
 fn post_message_box(hwnd_raw: usize, text: &str, title: &str) {
     println!("[scanmaster-app] {title}: {text}");
-    *PENDING_MESSAGE_BOX.lock().unwrap() = Some((text.to_string(), title.to_string()));
+    PENDING_MESSAGE_BOX.post((text.to_string(), title.to_string()));
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
         let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_MESSAGE_BOX, WPARAM(0), LPARAM(0));
@@ -7778,7 +7781,7 @@ fn do_ocr_only(hwnd: HWND) {
                     // PostMessageW - PENDING_INSERT_TEXT is a Mutex-backed
                     // static specifically so this cross-thread write is
                     // actually visible to the UI thread's handler.
-                    *PENDING_INSERT_TEXT.lock().unwrap() = Some(text);
+                    PENDING_INSERT_TEXT.post(text);
                     unsafe {
                         use windows::Win32::UI::WindowsAndMessaging::{PostMessageW};
                         let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_INSERT_TEXT, WPARAM(0), LPARAM(0));
@@ -8691,9 +8694,10 @@ pub(crate) fn do_check_updates(hwnd: HWND) {
     // they choose, a beta build stays on betas and anything else on stable releases.
     let channel = dialogs::update::update_channel();
     let hwnd_raw = hwnd.0 as usize;
+    let job = UPDATE_CHECK_GATE.begin();
     std::thread::spawn(move || {
         let result = update_checker::check_result(&current, concat!("ScanMaster-Rust/", env!("CARGO_PKG_VERSION")), channel);
-        *PENDING_UPDATE_CHECK.lock().unwrap() = Some(result);
+        PENDING_UPDATE_CHECK.post((job, result));
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                 Some(HWND(hwnd_raw as *mut _)), WM_APP_UPDATE_CHECK_DONE, WPARAM(0), LPARAM(0),
@@ -10799,7 +10803,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_APP_EXPORT_DONE => {
-                match PENDING_EXPORT_DONE.lock().unwrap().take() {
+                match PENDING_EXPORT_DONE.take() {
                     Some(Ok(name)) => match ENCODE_NOTICE.lock().unwrap().take() {
                         Some(notice) => { let _ = show_message_box(hwnd, &format!("Exported {name}.
 
@@ -10817,13 +10821,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_APP_INSERT_TEXT => {
                 // Insert text from a background thread (OCR result)
-                if let Some(text) = PENDING_INSERT_TEXT.lock().unwrap().take() {
+                if let Some(text) = PENDING_INSERT_TEXT.take() {
                     with_active_editor(|editor| editor.insert_at_caret(&text));
                 }
                 LRESULT(0)
             }
             WM_APP_UPDATE_CHECK_DONE => {
-                if let Some(result) = PENDING_UPDATE_CHECK.lock().unwrap().take() {
+                if let Some((_job, result)) = PENDING_UPDATE_CHECK.take().filter(|(job, _)| UPDATE_CHECK_GATE.is_current(*job)) {
                     let current = current_app_version();
                     match result.info {
                         Some(info) => {
@@ -10836,6 +10840,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         }
                         None => {
                             let _ = show_message_box(hwnd, &format!("Update check failed: {}", result.error.unwrap_or_default()), "Check for Updates");
+                            // A check started from the update window (choosing a channel) must not leave it waiting.
+                            dialogs::update::note_check_failed();
                         }
                     }
                 }
@@ -10886,7 +10892,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_APP_MESSAGE_BOX => {
                 // Show a real MessageBoxW for a background thread's result
                 // (e.g. "Audio export complete." / "Audio export failed: ...").
-                if let Some((text, title)) = PENDING_MESSAGE_BOX.lock().unwrap().take() {
+                if let Some((text, title)) = PENDING_MESSAGE_BOX.take() {
                     let _ = show_message_box(hwnd, &text, &title);
                 }
                 LRESULT(0)
@@ -10896,7 +10902,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // to do inline right after `std::fs::write` - see
                 // `PENDING_SAVE_DONE`'s own doc comment for why encoding and
                 // writing now happen on a background thread instead.
-                if let Some(SaveDone { doc, path, byte_count, tab_id, revision }) = PENDING_SAVE_DONE.lock().unwrap().take() {
+                if let Some(SaveDone { doc, path, byte_count, tab_id, revision }) = PENDING_SAVE_DONE.take() {
                     println!("[scanmaster-app] File > Save -> wrote {byte_count} bytes to {}", path.display());
                     // The tab the save was of - not whichever tab is active now.
                     let index = TABS.with(|cell| cell.borrow().iter().position(|t| t.id == tab_id));
@@ -10941,7 +10947,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_APP_NEW_DOCUMENTS => {
-                if let Some((documents, warning)) = PENDING_NEW_DOCUMENTS.lock().unwrap().take() {
+                if let Some((documents, warning)) = PENDING_NEW_DOCUMENTS.take() {
                     // The first (the converted document) ends up active.
                     QUEUED_NEW_DOCUMENTS.with(|q| q.borrow_mut().extend(documents.into_iter().rev()));
                     if let Some(warning) = warning {
@@ -10957,7 +10963,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // doc comment for why this can't happen on the import thread
                 // itself. Same "already open, switch instead of duplicating"
                 // check `open_document_at_path` does.
-                if let Some((doc, path, label, warning)) = PENDING_PDF_IMPORT.lock().unwrap().take() {
+                if let Some((doc, path, label, warning)) = PENDING_PDF_IMPORT.take() {
                     if let Some(existing_index) = find_tab_by_path(&path) {
                         switch_to_tab(hwnd, existing_index);
                     } else {
