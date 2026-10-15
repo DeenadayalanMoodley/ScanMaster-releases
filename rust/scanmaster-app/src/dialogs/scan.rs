@@ -660,7 +660,16 @@ fn run_scan_job(hwnd_raw: usize, job: ScanJob, cancel: &AtomicBool) {
         return;
     };
 
-    let options = scanner::ScanOptions { dpi: job.dpi, color_mode: job.color_mode, ..Default::default() };
+    // ADF mode scans from the feeder (two sides if Preferences says so); every other mode from the glass.
+    let duplex = crate::preferences_db_for_dialogs().is_some_and(|db| db.get_setting_bool("prefs.scan_duplex", false));
+    let feeder = matches!(job.mode, ScanMode::Adf);
+    let options = scanner::ScanOptions {
+        dpi: job.dpi,
+        color_mode: job.color_mode,
+        source: if feeder { scanner::ScanSource::Feeder } else { scanner::ScanSource::Platen },
+        duplex: feeder && duplex,
+        ..Default::default()
+    };
 
     match job.mode {
         ScanMode::Single | ScanMode::Manual => {
@@ -668,25 +677,17 @@ fn run_scan_job(hwnd_raw: usize, job: ScanJob, cancel: &AtomicBool) {
             scan_one_page(hwnd_raw, device.as_ref(), &options);
         }
         ScanMode::Adf => {
-            let mut count = 0;
-            while count < job.max_adf_pages && !cancel.load(Ordering::SeqCst) {
-                report_status(hwnd_raw, &format!("Scanning page {} (ADF)...", count + 1));
-                match device.scan_page(&options) {
-                    Ok(page) => {
-                        report_page(hwnd_raw, page);
-                        count += 1;
-                    }
-                    Err(e) => {
-                        if count == 0 {
-                            report_status(hwnd_raw, &format!("Scan failed: {e}"));
-                        } else {
-                            report_status(hwnd_raw, &format!("ADF scan complete: {count} page(s) (feeder empty or: {e})"));
-                        }
-                        return;
-                    }
-                }
+            report_status(hwnd_raw, "Scanning from the document feeder...");
+            let mut count = 0usize;
+            let result = device.scan_pages(&options, job.max_adf_pages.max(1) as usize, cancel, &mut |page| {
+                count += 1;
+                report_status(hwnd_raw, &format!("Scanned page {count} (feeder)..."));
+                report_page(hwnd_raw, page);
+            });
+            match result {
+                Ok(n) => report_status(hwnd_raw, &format!("Feeder scan complete: {n} page(s).")),
+                Err(e) => report_status(hwnd_raw, &format!("Scan failed: {e}")),
             }
-            report_status(hwnd_raw, &format!("ADF scan complete: {count} page(s)."));
         }
         ScanMode::Timed => {
             let mut count = 0;

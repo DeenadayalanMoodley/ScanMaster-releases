@@ -44,9 +44,19 @@ impl ScannerProtocol {
     }
 }
 
+/// Where the pages come from: the flat glass, or the automatic document feeder. (Two sides of a
+/// sheet, `ScanOptions::duplex`, is a separate choice that only the feeder can make.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScanSource {
+    #[default]
+    Platen,
+    Feeder,
+}
+
 /// Scan options matching C# `ScanOptions`.
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
+    pub source: ScanSource,
     pub dpi: i32,
     pub color_mode: ColorMode,
     pub page_size: String,
@@ -61,6 +71,7 @@ pub struct ScanOptions {
 impl Default for ScanOptions {
     fn default() -> Self {
         Self {
+            source: ScanSource::Platen,
             dpi: 300,
             color_mode: ColorMode::Grayscale,
             page_size: "a4".to_string(),
@@ -443,6 +454,25 @@ pub trait ScannerDevice: Send + Sync {
     fn get_supported_dpi(&self) -> Result<Vec<i32>, String>;
     /// Scan a single page and return raw image bytes.
     fn scan_page(&self, options: &ScanOptions) -> Result<ScannedPage, String>;
+
+    /// Scans pages from the feeder until it is empty, `max_pages` are done or `cancel` is set,
+    /// handing each page to `on_page`; returns how many were scanned. An error before the first
+    /// page is an error; after it, the feeder running out (which a device reports as an error)
+    /// is the end. Devices that can do this in one job override it.
+    fn scan_pages(&self, options: &ScanOptions, max_pages: usize, cancel: &std::sync::atomic::AtomicBool, on_page: &mut dyn FnMut(ScannedPage)) -> Result<usize, String> {
+        let mut count = 0;
+        while count < max_pages && !cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            match self.scan_page(options) {
+                Ok(page) => {
+                    on_page(page);
+                    count += 1;
+                }
+                Err(e) if count == 0 => return Err(e),
+                Err(_) => break,
+            }
+        }
+        Ok(count)
+    }
 }
 
 // ============================================================================
@@ -514,7 +544,10 @@ impl ScannerDevice for WiaScanner {
             options.wia_data_type(),
             options.brightness,
             options.contrast,
-        )?;
+            options.source == ScanSource::Feeder,
+            options.duplex,
+        )
+        .map_err(|e| if e.contains("80210003") { "The document feeder is empty.".to_string() } else { e })?;
 
         Ok(ScannedPage {
             image_bytes: result.image_bytes,
@@ -581,7 +614,8 @@ impl ScannerDevice for EsclScanner {
         let escl_options = scan_escl::EsclScanOptions {
             dpi: options.dpi,
             color_mode: color_mode.to_string(),
-            source: if options.duplex { "Adf".to_string() } else { "Platen".to_string() },
+            source: if options.source == ScanSource::Feeder { "Feeder".to_string() } else { "Platen".to_string() },
+            duplex: options.duplex && options.source == ScanSource::Feeder,
         };
 
         let result = scan_escl::scan_page(&self.base_url, &escl_options)?;
@@ -589,6 +623,30 @@ impl ScannerDevice for EsclScanner {
         Ok(ScannedPage {
             image_bytes: result.image_bytes,
             ocr_text: String::new(), // OCR done separately if needed
+        })
+    }
+
+    /// From the feeder, one job takes every sheet and hands the pages out one after another until
+    /// the scanner says there are no more; a job per page would lose the sheets after the first.
+    fn scan_pages(&self, options: &ScanOptions, max_pages: usize, cancel: &std::sync::atomic::AtomicBool, on_page: &mut dyn FnMut(ScannedPage)) -> Result<usize, String> {
+        if options.source != ScanSource::Feeder {
+            let page = self.scan_page(options)?;
+            on_page(page);
+            return Ok(1);
+        }
+        let escl_options = scan_escl::EsclScanOptions {
+            dpi: options.dpi,
+            color_mode: match options.color_mode {
+                ColorMode::Bw => "BlackAndWhite1",
+                ColorMode::Grayscale => "Grayscale8",
+                ColorMode::Color => "RGB24",
+            }
+            .to_string(),
+            source: "Feeder".to_string(),
+            duplex: options.duplex,
+        };
+        scan_escl::scan_job_pages(&self.base_url, &escl_options, max_pages, cancel, &mut |bytes| {
+            on_page(ScannedPage { image_bytes: bytes, ocr_text: String::new() })
         })
     }
 }

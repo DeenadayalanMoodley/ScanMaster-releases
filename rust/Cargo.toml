@@ -19,4 +19,6 @@ members = [
 [workspace.package]
 version = "2.22.10"
 edition = "2021"
-rust-version = "1.75"
+# The newest Rust that any dependency in Cargo.lock asks for (kstring and math-core: 1.96), read
+# from `cargo metadata`. Day-to-day builds use the current stable compiler.
+rust-version = "1.96"

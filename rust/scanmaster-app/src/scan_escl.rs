@@ -140,8 +140,15 @@ fn is_local_host(host: &str) -> bool {
     }
 }
 
+/// One agent for every request, whatever the method. A scanner on this network that has a
+/// self-signed certificate is accepted (that is how they come); a host that is not on this
+/// network is always checked. Redirects are not followed: a scanner has no reason to send a
+/// request somewhere else, and following one would let it point the program at another host.
 fn agent_for(host: &str) -> ureq::Agent {
-    let mut builder = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30)));
+    let mut builder = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .max_redirects(0);
     if is_local_host(host) {
         let tls = ureq::tls::TlsConfig::builder().disable_verification(true).build();
         builder = builder.tls_config(tls);
@@ -149,8 +156,26 @@ fn agent_for(host: &str) -> ureq::Agent {
     builder.build().into()
 }
 
+/// The host of `url`, without the brackets of an IPv6 address (`[fe80::1]` is `fe80::1`); empty
+/// when `url` is not an address.
 fn host_of(url: &str) -> String {
-    url.split("://").nth(1).and_then(|rest| rest.split(['/', ':']).next()).unwrap_or("").to_string()
+    url.parse::<ureq::http::Uri>()
+        .ok()
+        .and_then(|u| u.host().map(|h| h.trim_start_matches('[').trim_end_matches(']').to_string()))
+        .unwrap_or_default()
+}
+
+/// Scheme, host and port of `url` (the default port filled in), or `None` if it is not an
+/// http(s) address: what two addresses must share to be on the same scanner.
+fn origin_of(url: &str) -> Option<(String, String, u16)> {
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    let scheme = uri.scheme_str()?.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = uri.host()?.to_ascii_lowercase();
+    let port = uri.port_u16().unwrap_or(if scheme == "https" { 443 } else { 80 });
+    Some((scheme, host, port))
 }
 
 pub fn get_capabilities(base_url: &str) -> Result<EsclCapabilities, String> {
@@ -178,42 +203,42 @@ fn join_url(base: &str, segment: &str) -> String {
     }
 }
 
+/// What a scanner answered: the status, the headers that matter and the body (cut off at a
+/// limit, so a device that never stops cannot fill memory).
+struct HttpReply {
+    status: u16,
+    location: Option<String>,
+    content_type: Option<String>,
+    body: Vec<u8>,
+}
+
+fn request(method: &str, url: &str, body: Option<(&[u8], &str)>, max_body: u64) -> Result<HttpReply, String> {
+    if origin_of(url).is_none() {
+        return Err(format!("{url} is not an http or https address"));
+    }
+    let agent = agent_for(&host_of(url));
+    let outcome = match (method, body) {
+        ("GET", _) => agent.get(url).call(),
+        ("DELETE", _) => agent.delete(url).call(),
+        ("POST", Some((bytes, content_type))) => agent.post(url).header("Content-Type", content_type).send(bytes),
+        _ => return Err(format!("unsupported request {method}")),
+    };
+    let mut response = outcome.map_err(|e| format!("HTTP {method} to {url} failed: {e}"))?;
+    let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let reply_location = header("location");
+    let reply_type = header("content-type").map(|t| t.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+    let status = response.status().as_u16();
+    let body = scanmaster_core::limits::read_limited(response.body_mut().as_reader(), max_body).map_err(|e| format!("failed to read response body: {e}"))?;
+    Ok(HttpReply { status, location: reply_location, content_type: reply_type, body })
+}
+
 fn http_get_text(url: &str) -> Result<String, String> {
-    let agent = agent_for(&host_of(url));
-    let mut response = agent.get(url).call().map_err(|e| format!("HTTP request to {url} failed: {e}"))?;
-    // A scanner's answer is a small XML document: a bigger one is not read.
-    let bytes = scanmaster_core::limits::read_limited(response.body_mut().as_reader(), scanmaster_core::limits::MAX_HTTP_TEXT_BYTES)
-        .map_err(|e| format!("failed to read response body: {e}"))?;
-    String::from_utf8(bytes).map_err(|_| "the response was not text".to_string())
+    let reply = request("GET", url, None, scanmaster_core::limits::MAX_HTTP_TEXT_BYTES)?;
+    if !(200..300).contains(&reply.status) {
+        return Err(format!("the scanner answered HTTP {} to {url}", reply.status));
+    }
+    String::from_utf8(reply.body).map_err(|_| "the scanner's answer was not text".to_string())
 }
-
-/// HTTP POST with string body.
-fn http_post_text(url: &str, body: &str, content_type: &str) -> Result<String, String> {
-    use std::io::Read;
-    let mut response = ureq::post(url)
-        .header("Content-Type", content_type)
-        .send(body.as_bytes())
-        .map_err(|e| format!("HTTP POST to {url} failed: {e}"))?;
-    // A scanner's answer is a small XML document: a bigger one is not read.
-    let bytes = scanmaster_core::limits::read_limited(response.body_mut().as_reader(), scanmaster_core::limits::MAX_HTTP_TEXT_BYTES)
-        .map_err(|e| format!("failed to read response body: {e}"))?;
-    String::from_utf8(bytes).map_err(|_| "the response was not text".to_string())
-}
-
-/// HTTP GET returning raw bytes.
-fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
-    let agent = agent_for(&host_of(url));
-    let mut response = agent.get(url).call().map_err(|e| format!("HTTP GET from {url} failed: {e}"))?;
-    scanmaster_core::limits::read_limited(response.body_mut().as_reader(), scanmaster_core::limits::MAX_HTTP_IMAGE_BYTES)
-        .map_err(|e| format!("failed to read response body: {e}"))
-}
-
-// ---------------------------------------------------------------------------
-// XML parsing - namespace-prefix-tolerant, matching `XDocument`'s own
-// `ns + "ElementName"` local-name matching (the real eSCL/PWG namespace
-// prefixes vary by vendor - `scan:`/`pwg:` here, but other scanners use
-// different prefixes for the same local names).
-// ---------------------------------------------------------------------------
 
 fn local_name(qname: &str) -> &str {
     qname.rsplit(':').next().unwrap_or(qname)
@@ -444,7 +469,9 @@ mod tests {
 pub struct EsclScanOptions {
     pub dpi: i32,
     pub color_mode: String, // "BlackAndWhite1", "Grayscale8", "RGB24"
-    pub source: String,     // "Platen" or "Adf"
+    pub source: String,     // "Platen" or "Feeder"
+    /// Both sides of each sheet (only with the feeder).
+    pub duplex: bool,
 }
 
 /// Result of an eSCL scan - raw image bytes
@@ -463,132 +490,344 @@ fn map_color_mode(mode: &str) -> &'static str {
     }
 }
 
-/// Create a scan job and get the scanned image via eSCL.
-/// This is the main entry point for eSCL scanning.
+/// Scans one page: creates the job, fetches its next document, and always deletes the job,
+/// also when the fetch failed (a job left behind keeps the scanner busy).
 pub fn scan_page(base_url: &str, options: &EsclScanOptions) -> Result<EsclScanResult, String> {
-    // 1. Create scan job
     let job_uri = create_scan_job(base_url, options)?;
-
-    // 2. Get the scanned image
-    let (image_bytes, content_type) = get_scan_image(&job_uri)?;
-
-    // 3. Delete the scan job to clean up
+    let result = get_scan_image(&job_uri);
     let _ = delete_scan_job(&job_uri);
-
-    Ok(EsclScanResult { image_bytes, content_type })
+    result.map(|(image_bytes, content_type)| EsclScanResult { image_bytes, content_type })
 }
 
-/// POST to /eSCL/ScanJobs to create a new scan job.
+/// Scans from the feeder in ONE job: the pages come out of `NextDocument` one after another until
+/// the scanner answers 404 (no more). Stops early at `max_pages` or when `cancel` is set, and always
+/// deletes the job. An error before the first page is an error; after it, it is the end of the pages.
+pub fn scan_job_pages(base_url: &str, options: &EsclScanOptions, max_pages: usize, cancel: &std::sync::atomic::AtomicBool, on_page: &mut dyn FnMut(Vec<u8>)) -> Result<usize, String> {
+    let job_uri = create_scan_job(base_url, options)?;
+    let mut count = 0;
+    let outcome = loop {
+        if count >= max_pages || cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            break Ok(count);
+        }
+        match get_scan_image(&job_uri) {
+            Ok((bytes, _type)) => {
+                on_page(bytes);
+                count += 1;
+            }
+            Err(e) if count == 0 => break Err(e),
+            Err(_) => break Ok(count), // the feeder is empty
+        }
+    };
+    let _ = delete_scan_job(&job_uri);
+    outcome
+}
+
+/// Where the scanner says the new job is: the `Location` of its reply, resolved against the
+/// scanner's own address. An address on another host is refused: the scanner chooses this value,
+/// and it must not be able to send the program somewhere else.
+fn resolve_job_location(base_url: &str, location: &str) -> Result<String, String> {
+    let location = location.trim();
+    if location.is_empty() {
+        return Err("The scanner did not say where the scan job is.".to_string());
+    }
+    let base_origin = origin_of(base_url).ok_or("the scanner's address is not an http or https address")?;
+    let (scheme, host, port) = &base_origin;
+    let authority = {
+        let uri: ureq::http::Uri = base_url.parse().map_err(|_| "the scanner's address cannot be read".to_string())?;
+        uri.authority().map(|a| a.as_str().to_string()).unwrap_or_else(|| format!("{host}:{port}"))
+    };
+    let resolved = if location.contains("://") {
+        location.to_string()
+    } else if location.starts_with('/') {
+        format!("{scheme}://{authority}{location}")
+    } else {
+        format!("{}/{location}", base_url.trim_end_matches('/'))
+    };
+    if origin_of(&resolved).as_ref() != Some(&base_origin) {
+        return Err(format!("The scanner pointed the scan job at another address ({resolved}); it was not used."));
+    }
+    Ok(resolved.trim_end_matches('/').to_string())
+}
+
+/// POST to the scanner's `ScanJobs` to create a job; the job's address is the reply's `Location`.
 fn create_scan_job(base_url: &str, options: &EsclScanOptions) -> Result<String, String> {
     let uri = join_url(base_url, "ScanJobs");
-
-    // Build eSCL scan request XML
-    let request_body = build_scan_request(options);
-
-    let response_text = http_post_text(&uri, &request_body, "application/xml")?;
-
-    // Parse Location from response body - eSCL returns the job URI in the response
-    // Look for the JobUUID or use a default pattern
-    // The response is XML like: <scan:ScanJob xmlns:scan="...">...</scan:ScanJob>
-    // with a Location header being the standard way, but some scanners embed it
-
-    // For now, construct the job URI from the base - eSCL convention
-    // is typically base_url/ScanJobs/<uuid>
-    let job_uuid = extract_job_uuid_from_response(&response_text)
-        .unwrap_or_else(|| "scan1".to_string());
-
-    let job_uri = format!("{}/ScanJobs/{}", base_url.trim_end_matches('/'), job_uuid);
-
-    Ok(job_uri)
-}
-
-/// Extract job UUID from eSCL ScanJob response XML.
-fn extract_job_uuid_from_response(xml: &str) -> Option<String> {
-    // Look for JobUUID element in the response
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
-    let mut in_uuid = false;
-    let mut buf = Vec::new();
-
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
-                if local_name(&name) == "JobUUID" {
-                    in_uuid = true;
-                }
-            }
-            Ok(Event::Text(t)) if in_uuid => {
-                let text = decode_text(&t);
-                if !text.is_empty() {
-                    return Some(text);
-                }
-            }
-            Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
-                if local_name(&name) == "JobUUID" {
-                    in_uuid = false;
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
+    let body = build_scan_request(options);
+    let reply = request("POST", &uri, Some((body.as_bytes(), "text/xml")), scanmaster_core::limits::MAX_HTTP_TEXT_BYTES)?;
+    match reply.status {
+        201 | 200 | 202 => {}
+        503 => return Err("The scanner is busy. Wait for it to finish and try again.".to_string()),
+        409 => return Err("The scanner is not ready (it may be in use, out of paper, or have its cover open).".to_string()),
+        400 | 415 | 422 => return Err(format!("The scanner would not accept the scan settings (HTTP {}).", reply.status)),
+        other => return Err(format!("The scanner refused the scan job (HTTP {other}).")),
     }
-    None
+    let location = reply.location.ok_or("The scanner accepted the scan but did not say where the job is.")?;
+    resolve_job_location(base_url, &location)
 }
 
-/// Build eSCL scan request XML body.
+/// The scan settings, in the shape eSCL asks for: `ScanSettings`, with `Feeder` (not `Adf`) as the
+/// automatic document feeder's input source.
 fn build_scan_request(options: &EsclScanOptions) -> String {
     let color = map_color_mode(&options.color_mode);
+    let source = match options.source.to_ascii_lowercase().as_str() {
+        "adf" | "feeder" => "Feeder",
+        _ => "Platen",
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<scan:ScanJob xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03"
-              xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm">
-  <scan:ScanParameters>
-    <scan:XResolution>{dpi}</scan:XResolution>
-    <scan:YResolution>{dpi}</scan:YResolution>
-    <scan:ColorMode>{color}</scan:ColorMode>
-    <scan:Source>{source}</scan:Source>
-  </scan:ScanParameters>
-</scan:ScanJob>"#,
+<scan:ScanSettings xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm">
+  <pwg:Version>2.0</pwg:Version>
+  <scan:ColorMode>{color}</scan:ColorMode>
+  <scan:XResolution>{dpi}</scan:XResolution>
+  <scan:YResolution>{dpi}</scan:YResolution>
+  <pwg:InputSource>{source}</pwg:InputSource>
+  <pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>{duplex}
+</scan:ScanSettings>"#,
         dpi = options.dpi,
-        color = color,
-        source = &options.source
+        duplex = if source == "Feeder" && options.duplex { "\n  <scan:Duplex>true</scan:Duplex>" } else { "" },
     )
 }
 
-/// GET the scanned image from the scan job.
+/// GET the next scanned page of the job. Its type is what the scanner says in `Content-Type` (or,
+/// failing that, what the bytes are), not a guess from the address.
 fn get_scan_image(job_uri: &str) -> Result<(Vec<u8>, String), String> {
-    // Append /NextDocument to get the image
     let image_uri = format!("{}/NextDocument", job_uri.trim_end_matches('/'));
-
-    let bytes = http_get_bytes(&image_uri)?;
-
-    // Determine content type from URI extension or default to JPEG
-    let content_type = if image_uri.contains(".png") {
-        "image/png".to_string()
-    } else if image_uri.contains(".tiff") || image_uri.contains(".tif") {
-        "image/tiff".to_string()
-    } else {
-        "image/jpeg".to_string()
+    let reply = request("GET", &image_uri, None, scanmaster_core::limits::MAX_HTTP_IMAGE_BYTES)?;
+    match reply.status {
+        200 => {}
+        404 => return Err("The scanner has no more pages.".to_string()),
+        503 => return Err("The scanner is busy.".to_string()),
+        other => return Err(format!("The scanner would not give the page (HTTP {other}).")),
+    }
+    if reply.body.is_empty() {
+        return Err("The scanner sent an empty page.".to_string());
+    }
+    let content_type = match reply.content_type.as_deref() {
+        Some(t) if t.starts_with("image/") || t == "application/pdf" => t.to_string(),
+        _ => sniff_image_type(&reply.body).to_string(),
     };
+    Ok((reply.body, content_type))
+}
 
-    Ok((bytes, content_type))
+/// The type of an image from its first bytes.
+fn sniff_image_type(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[b'I', b'I', 42, 0]) || bytes.starts_with(&[b'M', b'M', 0, 42]) {
+        "image/tiff"
+    } else if bytes.starts_with(b"%PDF") {
+        "application/pdf"
+    } else {
+        "image/jpeg"
+    }
 }
 
 /// DELETE the scan job to clean up.
 fn delete_scan_job(job_uri: &str) -> Result<(), String> {
-    let uri = job_uri.trim_end_matches('/');
+    let reply = request("DELETE", job_uri.trim_end_matches('/'), None, 64 * 1024)?;
+    if (200..300).contains(&reply.status) {
+        Ok(())
+    } else {
+        Err(format!("DELETE scan job failed: HTTP {}", reply.status))
+    }
+}
 
-    // Use agent_for since we need to handle TLS for local hosts
-    let agent = agent_for(&host_of(uri));
-    let response = agent.delete(uri).call().map_err(|e| format!("DELETE scan job failed: {e}"))?;
+#[cfg(test)]
+mod acquisition_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
 
-    if !response.status().is_success() {
-        return Err(format!("DELETE scan job failed: HTTP {}", response.status()));
+    /// One request the fake scanner received: the method, the path and the body.
+    type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+
+    /// A scanner on this computer. `respond` is given the method and path and returns the status,
+    /// extra header lines and the body.
+    fn fake_scanner(respond: impl Fn(&str, &str) -> (u16, String, Vec<u8>) + Send + 'static) -> (String, Seen, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}/eSCL", listener.local_addr().unwrap().port());
+        listener.set_nonblocking(false).unwrap();
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_in_thread = seen.clone();
+        let handle = std::thread::spawn(move || {
+            // Serves until a quiet moment: the test's requests come one after another.
+            listener.set_nonblocking(true).unwrap();
+            let mut idle = 0;
+            while idle < 60 {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        idle = 0;
+                        stream.set_nonblocking(false).unwrap();
+                        let mut data = Vec::new();
+                        let mut buf = [0u8; 4096];
+                        let header_end = loop {
+                            let n = stream.read(&mut buf).unwrap_or(0);
+                            if n == 0 {
+                                break None;
+                            }
+                            data.extend_from_slice(&buf[..n]);
+                            if let Some(p) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break Some(p + 4);
+                            }
+                        };
+                        let Some(header_end) = header_end else { continue };
+                        let head = String::from_utf8_lossy(&data[..header_end]).to_string();
+                        let length: usize = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0))).unwrap_or(0);
+                        while data.len() < header_end + length {
+                            let n = stream.read(&mut buf).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            data.extend_from_slice(&buf[..n]);
+                        }
+                        let mut first = head.lines().next().unwrap_or("").split(' ');
+                        let (method, path) = (first.next().unwrap_or("").to_string(), first.next().unwrap_or("").to_string());
+                        let body = String::from_utf8_lossy(&data[header_end..]).to_string();
+                        seen_in_thread.lock().unwrap().push((method.clone(), path.clone(), body));
+                        let (status, extra, reply_body) = respond(&method, &path);
+                        let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n", reply_body.len());
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&reply_body);
+                    }
+                    Err(_) => {
+                        idle += 1;
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        });
+        (base, seen, handle)
     }
 
-    Ok(())
+    fn options(source: &str) -> EsclScanOptions {
+        EsclScanOptions { dpi: 300, color_mode: "color".into(), source: source.into(), duplex: false }
+    }
+
+    fn job_server() -> impl Fn(&str, &str) -> (u16, String, Vec<u8>) + Send + 'static {
+        |method, path| match (method, path) {
+            ("POST", "/eSCL/ScanJobs") => (201, "Location: /eSCL/ScanJobs/abc-123\r\n".into(), Vec::new()),
+            ("GET", "/eSCL/ScanJobs/abc-123/NextDocument") => (200, "Content-Type: image/png\r\n".into(), vec![0x89, b'P', b'N', b'G', 1, 2, 3]),
+            ("DELETE", "/eSCL/ScanJobs/abc-123") => (200, String::new(), Vec::new()),
+            _ => (404, String::new(), Vec::new()),
+        }
+    }
+
+    /// Real bug this guards against: the job's address was never read from the scanner's reply; it
+    /// was made up (`.../ScanJobs/scan1`) when the reply had no `JobUUID` in its body.
+    #[test]
+    fn the_job_is_at_the_address_the_scanner_gave_in_location() {
+        let (base, seen, _server) = fake_scanner(job_server());
+        let result = scan_page(&base, &options("Adf")).unwrap();
+        assert_eq!(result.image_bytes, vec![0x89, b'P', b'N', b'G', 1, 2, 3]);
+        assert_eq!(result.content_type, "image/png", "the scanner's own Content-Type is used");
+        let requests = seen.lock().unwrap().clone();
+        let steps: Vec<(&str, &str)> = requests.iter().map(|(m, p, _)| (m.as_str(), p.as_str())).collect();
+        assert_eq!(steps, vec![("POST", "/eSCL/ScanJobs"), ("GET", "/eSCL/ScanJobs/abc-123/NextDocument"), ("DELETE", "/eSCL/ScanJobs/abc-123")]);
+        let body = &requests[0].2;
+        assert!(body.contains("ScanSettings") && body.contains("<pwg:InputSource>Feeder</pwg:InputSource>") && body.contains("<scan:XResolution>300</scan:XResolution>"), "{body}");
+    }
+
+    #[test]
+    fn the_platen_is_the_default_source_and_adf_means_the_feeder() {
+        assert!(build_scan_request(&options("Platen")).contains("<pwg:InputSource>Platen</pwg:InputSource>"));
+        assert!(build_scan_request(&options("")).contains("<pwg:InputSource>Platen</pwg:InputSource>"));
+        assert!(build_scan_request(&options("Feeder")).contains("<pwg:InputSource>Feeder</pwg:InputSource>"));
+        assert!(!build_scan_request(&options("Adf")).contains("Adf"));
+    }
+
+    #[test]
+    fn a_scanner_that_points_the_job_at_another_host_is_not_followed() {
+        let (base, seen, _server) = fake_scanner(|method, path| match (method, path) {
+            ("POST", "/eSCL/ScanJobs") => (201, "Location: http://evil.example/eSCL/ScanJobs/x\r\n".into(), Vec::new()),
+            _ => (404, String::new(), Vec::new()),
+        });
+        let error = scan_page(&base, &options("Platen")).err().expect("must be refused");
+        assert!(error.contains("another address"), "{error}");
+        assert_eq!(seen.lock().unwrap().len(), 1, "nothing but the POST was sent");
+    }
+
+    #[test]
+    fn a_reply_without_a_location_is_an_error_not_a_made_up_job() {
+        let (base, seen, _server) = fake_scanner(|_, _| (201, String::new(), b"<scan:ScanJob/>".to_vec()));
+        let error = scan_page(&base, &options("Platen")).err().expect("must be an error");
+        assert!(error.contains("did not say where the job is"), "{error}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_job_is_deleted_even_when_fetching_the_page_fails() {
+        let (base, seen, _server) = fake_scanner(|method, path| match (method, path) {
+            ("POST", _) => (201, "Location: /eSCL/ScanJobs/j1\r\n".into(), Vec::new()),
+            ("GET", _) => (404, String::new(), Vec::new()),
+            _ => (200, String::new(), Vec::new()),
+        });
+        let error = scan_page(&base, &options("Adf")).err().expect("no page");
+        assert!(error.contains("no more pages"), "{error}");
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.last().map(|(m, p, _)| (m.as_str(), p.as_str())), Some(("DELETE", "/eSCL/ScanJobs/j1")));
+    }
+
+    #[test]
+    fn a_busy_scanner_says_so() {
+        let (base, _seen, _server) = fake_scanner(|_, _| (503, String::new(), Vec::new()));
+        assert!(scan_page(&base, &options("Platen")).err().unwrap().contains("busy"));
+    }
+
+    #[test]
+    fn the_type_of_a_page_comes_from_the_header_then_the_bytes() {
+        assert_eq!(sniff_image_type(&[0x89, b'P', b'N', b'G']), "image/png");
+        assert_eq!(sniff_image_type(b"%PDF-1.4"), "application/pdf");
+        assert_eq!(sniff_image_type(&[b'I', b'I', 42, 0]), "image/tiff");
+        assert_eq!(sniff_image_type(&[0xFF, 0xD8, 0xFF]), "image/jpeg");
+    }
+
+    #[test]
+    fn addresses_are_read_with_a_real_parser_including_ipv6() {
+        assert_eq!(host_of("https://192.168.1.5:443/eSCL"), "192.168.1.5");
+        assert_eq!(host_of("http://[fe80::1]:8080/eSCL"), "fe80::1");
+        assert_eq!(host_of("not a url"), "");
+        assert!(is_local_host(&host_of("http://[fe80::1]:8080/eSCL")), "a link-local IPv6 scanner is on this network");
+        assert_eq!(origin_of("https://Scanner.local/eSCL"), Some(("https".into(), "scanner.local".into(), 443)));
+        assert_eq!(origin_of("http://10.0.0.2/eSCL"), Some(("http".into(), "10.0.0.2".into(), 80)));
+        assert_eq!(origin_of("ftp://10.0.0.2/"), None);
+    }
+
+    #[test]
+    fn job_locations_are_resolved_against_the_scanner_and_only_there() {
+        let base = "https://10.0.0.2:443/eSCL";
+        assert_eq!(resolve_job_location(base, "/eSCL/ScanJobs/1").unwrap(), "https://10.0.0.2:443/eSCL/ScanJobs/1");
+        assert_eq!(resolve_job_location(base, "ScanJobs/2/").unwrap(), "https://10.0.0.2:443/eSCL/ScanJobs/2");
+        assert_eq!(resolve_job_location(base, "https://10.0.0.2/eSCL/ScanJobs/3").unwrap(), "https://10.0.0.2/eSCL/ScanJobs/3");
+        assert!(resolve_job_location(base, "https://10.0.0.99/eSCL/ScanJobs/3").is_err(), "another host");
+        assert!(resolve_job_location(base, "http://10.0.0.2/eSCL/ScanJobs/3").is_err(), "another scheme");
+        assert!(resolve_job_location(base, "").is_err());
+    }
+
+    #[test]
+    fn the_feeder_is_one_job_with_every_sheet_and_two_sides_when_asked() {
+        let served = Arc::new(Mutex::new(0));
+        let counter = served.clone();
+        let (base, seen, _server) = fake_scanner(move |method, path| match (method, path) {
+            ("POST", "/eSCL/ScanJobs") => (201, "Location: /eSCL/ScanJobs/f1
+".into(), Vec::new()),
+            ("GET", "/eSCL/ScanJobs/f1/NextDocument") => {
+                let mut n = counter.lock().unwrap();
+                *n += 1;
+                if *n <= 3 { (200, "Content-Type: image/png
+".into(), vec![0x89, b'P', b'N', b'G', *n as u8]) } else { (404, String::new(), Vec::new()) }
+            }
+            _ => (200, String::new(), Vec::new()),
+        });
+        let mut o = options("Feeder");
+        o.duplex = true;
+        let mut pages = Vec::new();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let n = scan_job_pages(&base, &o, 50, &cancel, &mut |b| pages.push(b)).unwrap();
+        assert_eq!((n, pages.len()), (3, 3));
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.iter().filter(|(m, _, _)| m == "POST").count(), 1, "one job for all sheets");
+        assert!(requests[0].2.contains("<scan:Duplex>true</scan:Duplex>"));
+        assert_eq!(requests.last().map(|(m, _, _)| m.as_str()), Some("DELETE"));
+    }
 }

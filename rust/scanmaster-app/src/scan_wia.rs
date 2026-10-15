@@ -206,6 +206,8 @@ mod wia_props {
     pub const IPS_Y_RES: i32 = 6148;
     pub const IPS_BRIGHTNESS: i32 = 6149;
     pub const IPS_CONTRAST: i32 = 6150;
+    /// WIA_DPS_DOCUMENT_HANDLING_SELECT: 0x01 feeder, 0x02 flatbed, 0x04 duplex.
+    pub const DPS_DOCUMENT_HANDLING_SELECT: i32 = 3088;
     pub const IPA_DATATYPE: i32 = 4103;
     pub const IPA_ITEM_FLAGS: i32 = 4101;
     /// WiaItemTypeImage (0x10) or WiaItemTypeTransfer (0x2000): a scannable item.
@@ -379,9 +381,19 @@ pub fn scan_page(
     color_mode: i32, // 0=BW, 1=Grayscale, 2=Color
     brightness: i32,
     contrast: i32,
+    feeder: bool,
+    duplex: bool,
 ) -> Result<WiaTransferResult, String> {
     // Connect to the device
     let root = wia_connect(prog_id, device_id)?;
+
+    // Which source to scan from is a property of the device itself (WIA_DPS_DOCUMENT_HANDLING_SELECT):
+    // the feeder, or the flatbed. Without it a scanner uses its own default, so asking for the feeder
+    // used to scan the glass. Best-effort: a device without a feeder keeps what it has.
+    let handling = if feeder { 0x01 | if duplex { 0x04 } else { 0 } } else { 0x02 };
+    if let Err(e) = set_prop_by_id(&root, wia_props::DPS_DOCUMENT_HANDLING_SELECT, handling) {
+        scanmaster_core::logging::log_warn("Scan", &format!("WIA: could not select the {} ({e})", if feeder { "feeder" } else { "flatbed" }));
+    }
 
     // Find the scan item
     let item = find_scan_item(&root)?;
