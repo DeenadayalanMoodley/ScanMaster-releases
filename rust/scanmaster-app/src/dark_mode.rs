@@ -14,10 +14,10 @@ use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateFontIndirectW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetWindowDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, DT_CENTER,
-    DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, TRANSPARENT,
+    DT_CALCRECT, DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NMTBCUSTOMDRAW};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, NMTBCUSTOMDRAW};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DrawMenuBar, GetClientRect, GetMenuBarInfo, GetMenuStringW, GetWindowRect, HMENU, MENUBARINFO,
     MF_BYPOSITION, OBJID_MENU, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT,
@@ -33,6 +33,7 @@ const FG_DISABLED: u32 = 0x00808080;
 
 const WM_UAHDRAWMENU: u32 = 0x0091;
 const WM_UAHDRAWMENUITEM: u32 = 0x0092;
+const WM_UAHMEASUREMENUITEM: u32 = 0x0094;
 
 #[repr(C)]
 struct UahMenu {
@@ -55,6 +56,14 @@ struct UahDrawMenuItem {
     dis: DRAWITEMSTRUCT,
     um: UahMenu,
     umi: UahMenuItem,
+}
+
+/// `WM_UAHMEASUREMENUITEM`'s parameter: the menu, the item, and the size Windows measured for it.
+#[repr(C)]
+struct UahMeasureMenuItem {
+    um: UahMenu,
+    umi: UahMenuItem,
+    mis: MEASUREITEMSTRUCT,
 }
 
 pub(crate) fn is_dark() -> bool {
@@ -114,8 +123,12 @@ fn menu_bar_rect(hwnd: HWND) -> Option<RECT> {
 }
 
 /// A font like the one Windows measures the menu bar with: the menu font of the user's
-/// settings, scaled for the window's DPI. The caller deletes it.
-fn menu_font(hwnd: HWND) -> Option<windows::Win32::Graphics::Gdi::HFONT> {
+/// settings, scaled for the window's DPI, and never taller than the bar can hold (`bar_height`,
+/// when known). On a screen scaled to 150% the bar was measured smaller than the text asked for,
+/// and the words were cut off at the top and bottom. The caller deletes it.
+///
+/// `SCANMASTER_MENU_FONT_PERCENT` (a test aid) scales the font, to check that items and bar still fit.
+fn menu_font(hwnd: HWND, bar_height: Option<i32>) -> Option<windows::Win32::Graphics::Gdi::HFONT> {
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
     use windows::Win32::UI::WindowsAndMessaging::{NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
     unsafe {
@@ -128,9 +141,25 @@ fn menu_font(hwnd: HWND) -> Option<windows::Win32::Graphics::Gdi::HFONT> {
             GetDpiForWindow(hwnd).max(96),
         )
         .ok()?;
-        let font = CreateFontIndirectW(&metrics.lfMenuFont);
+        let mut face = metrics.lfMenuFont;
+        if let Some(percent) = std::env::var("SCANMASTER_MENU_FONT_PERCENT").ok().and_then(|v| v.trim().parse::<i32>().ok()) {
+            face.lfHeight = face.lfHeight * percent / 100;
+        }
+        if let Some(bar) = bar_height {
+            // Leave a couple of pixels above and below the text.
+            let most = (bar - 4).max(8);
+            if face.lfHeight.abs() > most {
+                face.lfHeight = -most;
+            }
+        }
+        let font = CreateFontIndirectW(&face);
         (!font.is_invalid()).then_some(font)
     }
+}
+
+/// The bar's height, if it can be read.
+fn menu_bar_height(hwnd: HWND) -> Option<i32> {
+    menu_bar_rect(hwnd).map(|rc| rc.bottom - rc.top).filter(|h| *h > 0)
 }
 
 /// Handles the main window's paint-related messages while dark; `None`
@@ -168,7 +197,7 @@ pub(crate) fn handle_frame_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 // The menu's own font at this window's DPI. The device context arrives with the
                 // plain system font, which is larger than the one the bar was measured with, so
                 // the words ran into each other.
-                let font = menu_font(hwnd);
+                let font = menu_font(hwnd, menu_bar_height(hwnd));
                 let old_font = font.map(|f| SelectObject(item.um.hdc, f.into()));
                 let mut flags = DT_CENTER | DT_SINGLELINE | DT_VCENTER;
                 if state & ODS_NOACCEL != 0 {
@@ -180,6 +209,30 @@ pub(crate) fn handle_frame_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = DeleteObject(f.into());
                 }
                 Some(LRESULT(1))
+            }
+            WM_UAHMEASUREMENUITEM => {
+                // Let Windows measure the item, then make it at least as wide as its own text in
+                // the font it is drawn with (plus half a line of space each side). Windows measures
+                // with its idea of the menu font, which on a scaled screen can be smaller than
+                // the font drawn, so neighbouring words ran into each other.
+                let result = DefWindowProcW(hwnd, msg, wparam, lparam);
+                let measure = &mut *(lparam.0 as *mut UahMeasureMenuItem);
+                if let Some(font) = menu_font(hwnd, menu_bar_height(hwnd)) {
+                    let old = SelectObject(measure.um.hdc, font.into());
+                    let mut buf = [0u16; 256];
+                    let len = GetMenuStringW(measure.um.hmenu, measure.umi.position as u32, Some(&mut buf), MF_BYPOSITION).max(0) as usize;
+                    let mut rc = RECT::default();
+                    DrawTextW(measure.um.hdc, &mut buf[..len], &mut rc, DT_CALCRECT | DT_SINGLELINE);
+                    let text_width = rc.right - rc.left;
+                    let text_height = (rc.bottom - rc.top).max(1);
+                    let wanted = text_width + 2 * (text_height / 2).max(6);
+                    if wanted > 0 && wanted as u32 > measure.mis.itemWidth {
+                        measure.mis.itemWidth = wanted as u32;
+                    }
+                    SelectObject(measure.um.hdc, old);
+                    let _ = DeleteObject(font.into());
+                }
+                Some(result)
             }
             WM_NCPAINT | WM_NCACTIVATE => {
                 // The system draws a light line under the menu bar; paint

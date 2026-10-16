@@ -5,6 +5,12 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.17] - 2026-10-16
+
+### Fixed
+
+- **Dark menu bar still cut off and running together on a scaled (150%) screen.** The dark menu bar is painted by Scan Master, and on a scaled screen Windows measured the bar and its items for smaller text than was drawn, so the words touched each other and were clipped at the top and bottom. The bar now measures each item with the same font it draws with (plus a little space each side), and the font is kept to what the bar can hold. Checked by drawing the text 50% larger than Windows measured: the words stay apart and inside the bar, and at normal size nothing changes. (`SCANMASTER_MENU_FONT_PERCENT` scales the menu font, for testing.)
+
 ## [2.22.16] - 2026-10-15
 
 ### Fixed
