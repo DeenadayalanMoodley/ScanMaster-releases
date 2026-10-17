@@ -356,6 +356,8 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
         80,
         SC_ID_CONTEXT_BOX,
     );
+    // An editable multiline box wants literal Tabs by default and would trap the Tab key.
+    framework::disable_tab_capture(context_box);
 
     framework::control(hwnd, instance, &static_class, "Change &to:", 0, 10, 172, 130, 18, 0);
     let change_to_box = framework::control(

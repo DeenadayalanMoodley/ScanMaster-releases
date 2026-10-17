@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.23.4] - 2026-10-17
+
+### Fixed
+
+- **The spelling dialog's Context box no longer traps the Tab key.** Now that it is editable it kept Tab for itself; Tab and Shift+Tab move to the next and previous control again.
+
+---
+
 ## [2.23.3] - 2026-10-17
 
 ### Fixed
