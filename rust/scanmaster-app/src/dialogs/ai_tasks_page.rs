@@ -23,8 +23,11 @@ const ID_ROW0: i32 = 5310;
 /// The message posted when the model lists have been fetched.
 pub(crate) const WM_TASK_MODELS_LOADED: u32 = 0x8034;
 
+/// The ids 5338-5349 belong to other pages of Preferences, so the eighth job's rows start elsewhere.
+const ID_ROW_SPEAKERS: i32 = 5360;
+
 const fn row_id(task: usize, part: i32) -> i32 {
-    ID_ROW0 + task as i32 * 4 + part
+    if task < 7 { ID_ROW0 + task as i32 * 4 + part } else { ID_ROW_SPEAKERS + (task as i32 - 7) * 4 + part }
 }
 
 pub(crate) const PAGE_IDS: &[i32] = &[
@@ -36,6 +39,7 @@ pub(crate) const PAGE_IDS: &[i32] = &[
     row_id(4, 0), row_id(4, 1), row_id(4, 2), row_id(4, 3),
     row_id(5, 0), row_id(5, 1), row_id(5, 2), row_id(5, 3),
     row_id(6, 0), row_id(6, 1), row_id(6, 2), row_id(6, 3),
+    row_id(7, 0), row_id(7, 1), row_id(7, 2), row_id(7, 3),
 ];
 
 thread_local! {
@@ -56,6 +60,7 @@ fn provider_label(task: AiTask) -> &'static str {
         AiTask::Grammar => "&Grammar checking provider:",
         AiTask::Assistant => "AI Assis&tant provider:",
         AiTask::Dictionary => "Dictionar&y provider:",
+        AiTask::Speakers => "&Speaker detection provider:",
     }
 }
 

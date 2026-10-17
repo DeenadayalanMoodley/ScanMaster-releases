@@ -23,6 +23,7 @@
 
 mod escl_trust;
 mod job_mailbox;
+mod speaker_detect;
 mod addon_manager;
 mod safe_write;
 mod recovery;
@@ -360,6 +361,7 @@ const ID_TOOLS_PLUGIN_MANAGER: usize = 1511;
 const ID_TOOLS_KEYBOARD_MANAGER: usize = 1512;
 const ID_TOOLS_PREFERENCES: usize = 1513;
 const ID_TOOLS_AUTOCORRECT_ADD: usize = 1514;
+const ID_TOOLS_DETECT_SPEAKERS: usize = 1515;
 
 // Speech menu. No TTS integration exists in this spike yet at all (Phase 5
 // territory) - every item here is a structural placeholder, none are real.
@@ -697,7 +699,7 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
     Some(match id {
         ID_INSERT_HYPERLINK | ID_LINK_OPEN | ID_LINK_EDIT | ID_INSERT_HYPERLINKS_LIST | ID_LINK_SELECT | ID_LINK_COPY_ADDRESS
         | ID_LINK_CUT | ID_LINK_COPY | ID_LINK_DELETE | ID_LINK_REMOVE => ("Hyperlinks", |c| c.hyperlinks),
-        ID_FORMAT_CHAR_STYLES => ("Character styles", |c| c.character_styles),
+        ID_FORMAT_CHAR_STYLES | ID_TOOLS_DETECT_SPEAKERS => ("Character styles", |c| c.character_styles),
         ID_INSERT_EQUATION | ID_INSERT_EXPLORE_EQUATION => ("Equations", |c| c.math),
         ID_INSERT_BOOKMARK_INSERT | ID_INSERT_BOOKMARK_NEXT | ID_INSERT_BOOKMARK_PREV | ID_INSERT_BOOKMARK_MANAGE => ("Bookmarks", |c| c.bookmarks),
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
@@ -2325,6 +2327,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(tools_menu, ID_TOOLS_AUTOCORRECT, "&Autocorrect…");
         append_str(tools_menu, ID_TOOLS_AUTOCORRECT_ADD, "Add Autocorrect &Entry for Word…");
         append_str(tools_menu, ID_TOOLS_AI_ASSISTANT, "A&I Assistant…");
+        append_str(tools_menu, ID_TOOLS_DETECT_SPEAKERS, "Detect Sp&eakers with AI…");
         append_sep(tools_menu);
         append_str(tools_menu, ID_TOOLS_SORT_LINES, "S&ort Lines…");
         append_str(tools_menu, ID_TOOLS_CLIPS_INSERT, "Insert &Clip");
@@ -2627,6 +2630,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("tools.preferences", ID_TOOLS_PREFERENCES), ("tools.sort_lines", ID_TOOLS_SORT_LINES),
     ("tools.clips_insert", ID_TOOLS_CLIPS_INSERT), ("tools.clips_manage", ID_TOOLS_CLIPS_MANAGE),
     ("tools.ai_assistant", ID_TOOLS_AI_ASSISTANT), ("tools.plugin_manager", ID_TOOLS_PLUGIN_MANAGER),
+    ("tools.detect_speakers", ID_TOOLS_DETECT_SPEAKERS),
 
     ("review.comment_insert", ID_REVIEW_INSERT_COMMENT), ("review.comment_next", ID_REVIEW_NEXT_COMMENT),
     ("review.comment_prev", ID_REVIEW_PREV_COMMENT), ("review.comment_list", ID_REVIEW_MANAGE_COMMENTS),
@@ -3176,6 +3180,7 @@ fn run_app(
                 || dialogs::describe_image::route_describe_image_is_dialog_message(&msg)
                 || dialogs::scan::route_scan_is_dialog_message(&msg)
                 || dialogs::split_convert::route_split_convert_is_dialog_message(&msg)
+                || dialogs::speaker_detect::route_speaker_detect_is_dialog_message(&msg)
                 || dialogs::batch_document_convert::route_batch_document_convert_is_dialog_message(&msg)
                 || dialogs::print_preview::route_print_preview_is_dialog_message(&msg)
                 || dialogs::batch_audio::route_batch_audio_is_dialog_message(&msg)
@@ -8914,6 +8919,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         ID_TOOLS_WORD_COUNT => dialogs::word_count::show_word_count_dialog(hwnd),
         ID_TOOLS_SORT_LINES => dialogs::sort_lines::show_sort_lines_dialog(hwnd),
+        ID_TOOLS_DETECT_SPEAKERS => dialogs::speaker_detect::show_detect_speakers_dialog(hwnd),
         ID_TOOLS_SCANNER_DIAGNOSTICS => dialogs::scanner_diagnostics::show_scanner_diagnostics_dialog(hwnd),
 
         ID_HELP_ABOUT => dialogs::about::show_about_dialog(hwnd),

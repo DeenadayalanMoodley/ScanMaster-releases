@@ -361,6 +361,10 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_char_style(smqh_editor_t* edito
 // Every stretch in a character style, as "start\tend\tname\n" lines;
 // returns the length needed (call with capacity 0 to ask).
 SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+// Puts character styles on many stretches at once, as ONE undo step and without moving the
+// caret or selection. `spec` is "start\tend\tname\n" lines in UTF-16 positions; an empty name
+// takes the style off that stretch. Returns how many stretches were changed.
+SMQH_API int32_t SMQH_CALL smqh_editor_apply_char_styles(smqh_editor_t* editor, const wchar_t* spec_utf16);
 // The character style at `position`; returns the length needed.
 SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 // Equations: text carrying MathML (loaded from <a name="smqhmath:MATHML">,

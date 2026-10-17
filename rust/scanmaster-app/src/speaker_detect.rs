@@ -1,0 +1,754 @@
+//! Finding who says what in a document with an AI model, so each speaker can be given a Speaker style
+//! (Tools > Detect Speakers). The document goes to the model a passage at a time; the model names the
+//! speaker of each piece of dialogue and gives the words, and each piece is then found in the text to
+//! get its position. Nothing here touches the editor: the dialog applies the result.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// A piece of dialogue: where it is in the document (UTF-16 positions, like the editor's) and who says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpokenLine {
+    pub start: i32,
+    pub end: i32,
+    pub speaker: String,
+}
+
+/// A speaker found, with how many lines they have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpeakerInfo {
+    pub name: String,
+    pub lines: usize,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Detection {
+    pub lines: Vec<SpokenLine>,
+    /// The speakers, the one with most lines first.
+    pub speakers: Vec<SpeakerInfo>,
+    /// Pieces of dialogue the model reported that could not be found in the text.
+    pub not_found: usize,
+    /// Passages the model failed on (the rest still count).
+    pub failed_parts: usize,
+    /// Stopped by the user before the end of the text.
+    pub stopped: bool,
+}
+
+/// The name used for dialogue whose speaker the model could not work out.
+pub(crate) const UNKNOWN: &str = "Unknown speaker";
+
+/// The instructions given to the model. Changeable in Preferences (`prefs.ai_speakers_prompt`).
+pub(crate) const DEFAULT_PROMPT: &str = "You mark who is speaking in a story or script so that it can be read aloud with a different voice for each character. You are given one passage.\n\
+Find every piece of dialogue: words a character says aloud, whether in quotation marks or in a script format such as NAME: words. Leave out narration, descriptions, dialogue tags such as 'he said' or 'she asked', and unspoken thoughts.\n\
+For each piece give the speaker's name and the exact words spoken, copied character for character from the passage, without the quotation marks and without the speaker's label. A speech interrupted by a dialogue tag is given as separate pieces, one for each part: never join words that the narration separates, and never give the same words twice.\n\
+Use each character's full name as the story gives it, and always the same name for the same character. The characters already met are listed with the passage: use those names for them and add a name only for a new character. Work out who is speaking from the context: who is addressed, who answers, alternating lines, pronouns. If it really cannot be told, use the speaker name Unknown speaker.\n\
+Answer with JSON only, in the order the dialogue occurs: {\"lines\":[{\"speaker\":\"Name\",\"text\":\"exact words\"}]}. If the passage has no dialogue, answer {\"lines\":[]}.";
+
+/// The instructions for a passage whose quotations have been found and numbered ([#1] before each opening
+/// quotation mark): the model only says who speaks each number, so a small model cannot garble the words and
+/// every quotation gets an answer.
+pub(crate) const INDEXED_PROMPT: &str = "You mark who is speaking in a story so that it can be read aloud with a different voice for each character. You are given one passage in which every quotation is numbered: a marker such as [#3] stands just before the opening quotation mark of quotation 3.\n\
+For every numbered quotation, say who speaks it. Work out the speaker from the context: dialogue tags such as 'said Anna', who is addressed, who answers, alternating lines, pronouns. Use each character's full name as the story gives it, and always the same name for the same character. The characters already met are listed with the passage: use those names for them and add a name only for a new character. If it really cannot be told, use Unknown speaker. If a quotation is not someone speaking aloud (a title, a sign, a word in quotation marks, a thought), use Narrator.\n\
+Answer with JSON only, covering every number: {\"speakers\":[{\"n\":1,\"speaker\":\"Name\"},{\"n\":2,\"speaker\":\"Name\"}]}.";
+
+/// About how much of the document goes to the model at a time. Small enough for a modest model to follow.
+pub(crate) const PASSAGE_BYTES: usize = 4000;
+
+/// `text` in passages of about `max` bytes, cut at the end of a paragraph (never in the middle of one
+/// unless a single paragraph is longer than `max`), as (byte offset, passage).
+pub(crate) fn passages(text: &str, max: usize) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let mut end = (start + max).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end < text.len() {
+            // Prefer the end of a paragraph, then the end of a sentence, within the passage.
+            let window = &text[start..end];
+            let cut = window.rfind(['\n', '\r']).filter(|&i| i > 0).map(|i| i + 1).or_else(|| {
+                window.rfind(['.', '!', '?']).filter(|&i| i > 0).map(|i| i + 1)
+            });
+            if let Some(cut) = cut {
+                end = start + cut;
+            }
+        }
+        if end == start {
+            end = (start + 1..=text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(text.len());
+        }
+        out.push((start, &text[start..end]));
+        start = end;
+    }
+    out
+}
+
+/// What goes to the model with a passage.
+pub(crate) fn user_prompt(known: &[String], last_speaker: Option<&str>, passage: &str) -> String {
+    let mut s = String::new();
+    if known.is_empty() {
+        s.push_str("Characters met so far: none yet.\n");
+    } else {
+        s.push_str(&format!("Characters met so far: {}.\n", known.join("; ")));
+    }
+    if let Some(last) = last_speaker {
+        s.push_str(&format!("The last piece of dialogue before this passage was spoken by {last}.\n"));
+    }
+    s.push_str("\nPassage:\n\"\"\"\n");
+    s.push_str(passage);
+    s.push_str("\n\"\"\"");
+    s
+}
+
+/// A speaker's name as it will be listed; `None` for what is not a character.
+fn clean_name(raw: &str) -> Option<String> {
+    let name = raw.trim().trim_matches(|c: char| c == '"' || c == '\'' || c == '\u{201C}' || c == '\u{201D}' || c == ':').trim();
+    let lower = name.to_lowercase();
+    if name.is_empty() || matches!(lower.as_str(), "none" | "n/a" | "null" | "narrator") {
+        return None;
+    }
+    if matches!(lower.as_str(), "unknown" | "unknown speaker" | "unclear" | "someone" | "?") {
+        return Some(UNKNOWN.to_string());
+    }
+    Some(name.chars().take(60).collect())
+}
+
+/// The text with curly quotes, dashes and odd spaces made plain, and runs of white space made one space,
+/// with the byte position in `s` where each resulting character starts (and one past the end).
+fn plain(s: &str) -> (Vec<char>, Vec<usize>) {
+    let mut chars = Vec::new();
+    let mut at = Vec::new();
+    let mut last_space = false;
+    for (i, c) in s.char_indices() {
+        let c = match c {
+            '\u{2018}' | '\u{2019}' | '\u{201B}' => '\'',
+            '\u{201C}' | '\u{201D}' | '\u{201E}' => '"',
+            '\u{2013}' | '\u{2014}' | '\u{2012}' => '-',
+            '\u{2026}' => '.',
+            c if c.is_whitespace() => ' ',
+            c => c,
+        };
+        if c == ' ' {
+            if last_space {
+                continue;
+            }
+            last_space = true;
+        } else {
+            last_space = false;
+        }
+        chars.push(c);
+        at.push(i);
+    }
+    at.push(s.len());
+    (chars, at)
+}
+
+/// Where `needle` is in `hay` (byte range), looking from byte `from` first. Exact if it can be, else
+/// ignoring curly-versus-straight quotes, dashes and spacing (a model often tidies those).
+pub(crate) fn locate(hay: &str, needle: &str, from: usize) -> Option<(usize, usize)> {
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let from = from.min(hay.len());
+    let from = (from..=hay.len()).find(|&i| hay.is_char_boundary(i)).unwrap_or(hay.len());
+    if let Some(i) = hay[from..].find(needle).map(|i| i + from).or_else(|| hay.find(needle)) {
+        return Some((i, i + needle.len()));
+    }
+    let (h, hat) = plain(hay);
+    let (n, _) = plain(needle);
+    let n: Vec<char> = {
+        let mut v = n;
+        while v.last() == Some(&' ') { v.pop(); }
+        while v.first() == Some(&' ') { v.remove(0); }
+        v
+    };
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    let start_index = hat.iter().position(|&b| b >= from).unwrap_or(0);
+    let find = |range: std::ops::Range<usize>| -> Option<usize> {
+        range.into_iter().find(|&i| i + n.len() <= h.len() && h[i..i + n.len()] == n[..])
+    };
+    let i = find(start_index..h.len()).or_else(|| find(0..start_index.min(h.len())))?;
+    Some((hat[i], hat[i + n.len()]))
+}
+
+/// `text` cut after each comma, full stop, colon, semicolon, question or exclamation mark that is followed by
+/// a space: the clauses of a speech, for when a model joined the two halves of a speech that the narration
+/// ("she said") splits.
+fn clauses(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        current.push(*c);
+        let ends = matches!(c, ',' | '.' | ';' | ':' | '!' | '?') && chars.get(i + 1).is_some_and(|n| n.is_whitespace());
+        if ends {
+            if current.trim().chars().filter(|c| c.is_alphanumeric()).count() >= 3 {
+                out.push(current.trim().to_string());
+            }
+            current.clear();
+        }
+    }
+    if current.trim().chars().filter(|c| c.is_alphanumeric()).count() >= 3 {
+        out.push(current.trim().to_string());
+    }
+    out
+}
+
+/// Where the model's `text` is in `passage`: all of it in one place if it can be found, else - when the model
+/// joined words the narration separates - each of its clauses, in order. Byte ranges, empty if none is found.
+fn locate_all(passage: &str, text: &str, from: usize) -> Vec<(usize, usize)> {
+    if let Some(r) = locate(passage, text, from) {
+        return vec![r];
+    }
+    let pieces = clauses(text);
+    if pieces.len() < 2 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut at = from;
+    for piece in pieces {
+        // Each clause must come after the one before it.
+        if let Some((s, e)) = locate(passage, &piece, at).filter(|(s, _)| *s >= at) {
+            found.push((s, e));
+            at = e;
+        }
+    }
+    found
+}
+
+/// The dialogue the model reports in `reply` for `passage`, placed in the document (`base` is the passage's
+/// UTF-16 position there). Returns the lines in order, and how many reported pieces could not be found.
+pub(crate) fn lines_in(passage: &str, reply: &str, base: i32) -> (Vec<SpokenLine>, usize) {
+    let json = crate::ocr_proofreader::extract_json(reply);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else { return (Vec::new(), 0) };
+    let list = value.get("lines").and_then(|v| v.as_array()).cloned().or_else(|| value.as_array().cloned()).unwrap_or_default();
+    let mut out: Vec<SpokenLine> = Vec::new();
+    let mut not_found = 0;
+    let mut from = 0usize;
+    let mut taken_to = 0usize;
+    for item in list {
+        let field = |keys: &[&str]| keys.iter().find_map(|k| item.get(*k).and_then(|v| v.as_str())).unwrap_or("").to_string();
+        let text = field(&["text", "quote", "line", "words"]);
+        let Some(speaker) = clean_name(&field(&["speaker", "name", "character"])) else { continue };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let places = locate_all(passage, &text, from);
+        if places.is_empty() {
+            // Words that are in the text but already taken (the model said them twice) are not missing.
+            let repeated = locate(passage, &text, 0).is_some() || clauses(&text).iter().any(|c| locate(passage, c, 0).is_some());
+            if !repeated {
+                not_found += 1;
+            }
+            continue;
+        }
+        for (s, e) in places {
+            // A piece found inside one already taken, or before it, is the same words again: skip it.
+            if s < taken_to {
+                continue;
+            }
+            from = e;
+            taken_to = e;
+            out.push(SpokenLine {
+                start: base + passage[..s].encode_utf16().count() as i32,
+                end: base + passage[..e].encode_utf16().count() as i32,
+                speaker: speaker.clone(),
+            });
+        }
+    }
+    (out, not_found)
+}
+
+/// A quotation in a passage (byte positions): where its opening mark is, and the words inside the marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Quote {
+    pub open: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The quotations in `text`, in order: between curly, straight or French double quotation marks. A quotation
+/// still open at the end of a paragraph ends there (a long speech opens a quotation in each paragraph and
+/// closes only the last). Quotations with no letter or digit in them are left out.
+pub(crate) fn quote_spans(text: &str) -> Vec<Quote> {
+    fn finish(text: &str, open: (usize, usize, char), end: usize, out: &mut Vec<Quote>) {
+        let inner = &text[open.1..end.max(open.1)];
+        let lead = inner.len() - inner.trim_start().len();
+        let trimmed = inner.trim();
+        if trimmed.chars().any(|c| c.is_alphanumeric()) {
+            out.push(Quote { open: open.0, start: open.1 + lead, end: open.1 + lead + trimmed.len() });
+        }
+    }
+    let mut out = Vec::new();
+    // Where the opening mark is, where the words begin, and the mark that closes it.
+    let mut open: Option<(usize, usize, char)> = None;
+    for (i, c) in text.char_indices() {
+        match open {
+            None => {
+                let closer = match c {
+                    '\u{201C}' => Some('\u{201D}'),
+                    '\u{00AB}' => Some('\u{00BB}'),
+                    '\u{201E}' => Some('\u{201C}'),
+                    '"' => Some('"'),
+                    _ => None,
+                };
+                if let Some(closer) = closer {
+                    open = Some((i, i + c.len_utf8(), closer));
+                }
+            }
+            Some(o) => {
+                if c == o.2 || (o.2 == '\u{201C}' && c == '\u{201D}') || c == '\n' || c == '\r' {
+                    finish(text, o, i, &mut out);
+                    open = None;
+                }
+            }
+        }
+    }
+    if let Some(o) = open {
+        finish(text, o, text.len(), &mut out);
+    }
+    out
+}
+
+/// `text` with [#1], [#2] ... put just before each quotation's opening mark.
+pub(crate) fn annotate(text: &str, quotes: &[Quote]) -> String {
+    let mut out = String::with_capacity(text.len() + quotes.len() * 5);
+    let mut last = 0;
+    for (n, q) in quotes.iter().enumerate() {
+        out.push_str(&text[last..q.open]);
+        out.push_str(&format!("[#{}]", n + 1));
+        last = q.open;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// Which speaker the model named for each quotation number in `reply`. Empty if it said nothing usable.
+pub(crate) fn speakers_by_number(reply: &str) -> HashMap<usize, String> {
+    let json = crate::ocr_proofreader::extract_json(reply);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else { return HashMap::new() };
+    let mut out = HashMap::new();
+    let number = |v: &serde_json::Value| v.as_u64().map(|n| n as usize).or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches('#').parse().ok()));
+    let list = value.get("speakers").or_else(|| value.get("lines")).and_then(|v| v.as_array()).cloned().or_else(|| value.as_array().cloned());
+    if let Some(list) = list {
+        for item in list {
+            let n = ["n", "number", "id", "index", "quote"].iter().find_map(|k| item.get(*k).and_then(number));
+            let who = ["speaker", "name", "character"].iter().find_map(|k| item.get(*k).and_then(|v| v.as_str()));
+            if let (Some(n), Some(who)) = (n, who) {
+                out.insert(n, who.to_string());
+            }
+        }
+    } else if let Some(map) = value.get("speakers").and_then(|v| v.as_object()).or_else(|| value.as_object()) {
+        // {"1":"Anna","2":"Ben"}
+        for (k, v) in map {
+            if let (Some(n), Some(who)) = (k.trim().trim_start_matches('#').parse::<usize>().ok(), v.as_str()) {
+                out.insert(n, who.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The lines of a passage whose quotations were numbered: each quotation, with the speaker the model named for
+/// it ("Unknown speaker" if it left a number out; none for Narrator), placed in the document (`base` = the
+/// passage's UTF-16 position).
+pub(crate) fn indexed_lines(passage: &str, quotes: &[Quote], named: &HashMap<usize, String>, base: i32) -> Vec<SpokenLine> {
+    quotes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, q)| {
+            let speaker = match named.get(&(i + 1)) {
+                Some(raw) => clean_name(raw)?,
+                None => UNKNOWN.to_string(),
+            };
+            Some(SpokenLine {
+                start: base + passage[..q.start].encode_utf16().count() as i32,
+                end: base + passage[..q.end].encode_utf16().count() as i32,
+                speaker,
+            })
+        })
+        .collect()
+}
+
+/// Joins names that are clearly one person: a lone first name (or title and name) that is one word of exactly
+/// one longer name ("Harry" and "Harry Potter") becomes the longer name. Names are never merged on a guess
+/// beyond that; the review window lets the user merge others.
+pub(crate) fn merge_aliases(lines: &mut [SpokenLine]) {
+    let mut names: Vec<String> = Vec::new();
+    for l in lines.iter() {
+        if !names.contains(&l.speaker) {
+            names.push(l.speaker.clone());
+        }
+    }
+    let words = |s: &str| -> Vec<String> { s.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).filter(|w| !w.is_empty()).collect() };
+    let mut alias: HashMap<String, String> = HashMap::new();
+    for short in names.iter().filter(|n| n.as_str() != UNKNOWN) {
+        let sw = words(short);
+        if sw.len() != 1 {
+            continue;
+        }
+        let longer: Vec<&String> = names.iter().filter(|n| n.as_str() != UNKNOWN && *n != short && words(n).len() > 1 && words(n).contains(&sw[0])).collect();
+        if longer.len() == 1 {
+            alias.insert(short.clone(), longer[0].clone());
+        }
+    }
+    for l in lines.iter_mut() {
+        if let Some(full) = alias.get(&l.speaker) {
+            l.speaker = full.clone();
+        }
+    }
+}
+
+/// The speakers in `lines`, most lines first (ties in the order they first speak).
+pub(crate) fn speakers_of(lines: &[SpokenLine]) -> Vec<SpeakerInfo> {
+    let mut order: Vec<String> = Vec::new();
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for l in lines {
+        if !order.contains(&l.speaker) {
+            order.push(l.speaker.clone());
+        }
+        *count.entry(l.speaker.as_str()).or_default() += 1;
+    }
+    let mut out: Vec<SpeakerInfo> = order.iter().map(|n| SpeakerInfo { name: n.clone(), lines: count[n.as_str()] }).collect();
+    // Unknown speaker last, whatever its count; the rest by lines.
+    out.sort_by(|a, b| (a.name == UNKNOWN).cmp(&(b.name == UNKNOWN)).then(b.lines.cmp(&a.lines)));
+    out
+}
+
+/// The style a speaker gets by default: Speaker 1, 2, 3 ... in the order of their lines, none for an unknown speaker.
+pub(crate) fn default_styles(speakers: &[SpeakerInfo]) -> Vec<Option<String>> {
+    let mut n = 0;
+    speakers
+        .iter()
+        .map(|s| {
+            if s.name == UNKNOWN {
+                None
+            } else {
+                n += 1;
+                Some(format!("Speaker {n}"))
+            }
+        })
+        .collect()
+}
+
+/// Reads `text` (the whole document, or the selection starting at UTF-16 position `base`) with the model.
+/// `progress(done, total)` is told before each passage; `cancel` stops it after the passage in hand.
+pub(crate) fn detect(
+    cfg: &crate::ai_describe::Configured,
+    text: &str,
+    base: i32,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<Detection, String> {
+    let provider = crate::ai_providers::get(&cfg.provider_key).ok_or("The AI provider is not recognised.")?;
+    let parts = passages(text, PASSAGE_BYTES);
+    let total = parts.len();
+    let mut lines: Vec<SpokenLine> = Vec::new();
+    let mut not_found = 0;
+    let mut failed = 0;
+    let mut in_a_row = 0;
+    let mut stopped = false;
+    let mut known: Vec<String> = Vec::new();
+    for (i, (offset, part)) in parts.iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            stopped = true;
+            break;
+        }
+        progress(i, total);
+        if part.trim().is_empty() {
+            continue;
+        }
+        // Quotations are found here and numbered, so the model only says who speaks each; a passage with
+        // none (a script, dialogue set off with dashes) is answered in words and found in the text.
+        let quotes = quote_spans(part);
+        let last = lines.last().map(|l| l.speaker.as_str());
+        let (system, user) = if quotes.is_empty() {
+            (DEFAULT_PROMPT, user_prompt(&known, last, part))
+        } else {
+            (INDEXED_PROMPT, user_prompt(&known, last, &annotate(part, &quotes)))
+        };
+        let req = scanmaster_core::ai::AiCompletionRequest {
+            system_prompt: system.to_string(),
+            user_prompt: user,
+            temperature: 0.0,
+            max_tokens: 4096,
+        };
+        // One more try for a passage that failed (a busy or slow service), then give up on that passage.
+        let reply = provider.complete(&req, &cfg.cfg).or_else(|_| provider.complete(&req, &cfg.cfg));
+        match reply {
+            Ok(reply) => {
+                in_a_row = 0;
+                let part_base = base + text[..*offset].encode_utf16().count() as i32;
+                let (found, missing) = if quotes.is_empty() {
+                    lines_in(part, &reply, part_base)
+                } else {
+                    let named = speakers_by_number(&reply);
+                    if named.is_empty() {
+                        // An answer with no speaker in it counts as the passage failing, not as dialogue by nobody.
+                        failed += 1;
+                        continue;
+                    }
+                    (indexed_lines(part, &quotes, &named, part_base), 0)
+                };
+                not_found += missing;
+                for l in &found {
+                    if l.speaker != UNKNOWN && !known.contains(&l.speaker) {
+                        known.push(l.speaker.clone());
+                    }
+                }
+                lines.extend(found);
+            }
+            Err(e) => {
+                failed += 1;
+                in_a_row += 1;
+                // The first passages failing means nothing will work (a wrong key, no connection): say why.
+                if in_a_row >= 2 && lines.is_empty() {
+                    return Err(e);
+                }
+                if in_a_row >= 4 {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    progress(total, total);
+    merge_aliases(&mut lines);
+    let speakers = speakers_of(&lines);
+    Ok(Detection { lines, speakers, not_found, failed_parts: failed, stopped })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passages_cut_at_paragraph_ends_and_cover_everything() {
+        let text = "One one one.\nTwo two two.\nThree three three.\nFour.";
+        let parts = passages(text, 30);
+        assert!(parts.len() >= 2);
+        assert_eq!(parts.iter().map(|(_, p)| *p).collect::<String>(), text, "nothing lost or repeated");
+        for (offset, part) in &parts {
+            assert_eq!(&text[*offset..*offset + part.len()], *part);
+        }
+        assert!(parts[0].1.ends_with('\n'), "cut at the end of a paragraph: {:?}", parts[0].1);
+    }
+
+    #[test]
+    fn passages_survive_a_very_long_paragraph_and_unicode() {
+        let text = "\u{201C}Caf\u{00E9}\u{201D} ".repeat(50);
+        let parts = passages(&text, 40);
+        assert_eq!(parts.iter().map(|(_, p)| *p).collect::<String>(), text);
+        assert!(passages("", 40).is_empty());
+    }
+
+    #[test]
+    fn a_line_is_found_exactly_and_in_the_document_by_utf16_position() {
+        let passage = "\u{201C}Where are you going?\u{201D} asked Anna. \u{201C}Home,\u{201D} said Ben.";
+        let reply = r#"{"lines":[{"speaker":"Anna","text":"Where are you going?"},{"speaker":"Ben","text":"Home,"}]}"#;
+        let (lines, missing) = lines_in(passage, reply, 100);
+        assert_eq!(missing, 0);
+        assert_eq!(lines.len(), 2);
+        // 100 + the opening quote
+        assert_eq!((lines[0].start, lines[0].end, lines[0].speaker.as_str()), (101, 101 + 20, "Anna"));
+        let at = passage.find("Home,").unwrap();
+        assert_eq!(lines[1].start, 100 + passage[..at].encode_utf16().count() as i32);
+        assert_eq!(lines[1].speaker, "Ben");
+    }
+
+    #[test]
+    fn a_line_the_model_tidied_is_still_found() {
+        // The text has curly quotes and a long dash; the model answered with straight ones.
+        let passage = "She said, \u{201C}It\u{2019}s late \u{2014} go home.\u{201D}";
+        let found = locate(passage, "It's late - go home.", 0).unwrap();
+        assert_eq!(&passage[found.0..found.1], "It\u{2019}s late \u{2014} go home.");
+        let spaced = "He said:  \u{201C}Hello\n there.\u{201D}";
+        let found = locate(spaced, "Hello there.", 0).unwrap();
+        assert_eq!(&spaced[found.0..found.1], "Hello\n there.");
+        assert_eq!(locate("abc", "xyz", 0), None);
+        assert_eq!(locate("abc", "  ", 0), None);
+    }
+
+    #[test]
+    fn what_cannot_be_found_is_counted_and_what_is_not_a_character_is_skipped() {
+        let passage = "\"Yes,\" said Tom.";
+        let reply = r#"{"lines":[{"speaker":"Tom","text":"Yes,"},{"speaker":"Tom","text":"words that are not there"},{"speaker":"Narrator","text":"said Tom"},{"speaker":"","text":"Yes,"}]}"#;
+        let (lines, missing) = lines_in(passage, reply, 0);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(missing, 1);
+    }
+
+    #[test]
+    fn the_model_may_reply_with_fenced_json_a_bare_list_or_other_key_names() {
+        let passage = "\"One,\" said A. \"Two,\" said B.";
+        let fenced = "```json\n{\"lines\":[{\"speaker\":\"A\",\"text\":\"One,\"}]}\n```";
+        assert_eq!(lines_in(passage, fenced, 0).0.len(), 1);
+        let bare = r#"[{"name":"A","quote":"One,"},{"character":"B","line":"Two,"}]"#;
+        let (lines, _) = lines_in(passage, bare, 0);
+        assert_eq!(lines.iter().map(|l| l.speaker.as_str()).collect::<Vec<_>>(), vec!["A", "B"]);
+        assert_eq!(lines_in(passage, "I could not do that.", 0).0.len(), 0);
+    }
+
+    /// Found with a real local model (llama3.1:8b): it joined a speech split by "Mara said" into one piece and
+    /// repeated lines.
+    #[test]
+    fn a_speech_the_model_joined_across_the_narration_is_found_in_its_parts() {
+        let passage = "\u{201C}The bus broke down,\u{201D} Mara said. \u{201C}I walked the last two miles.\u{201D}";
+        let reply = r#"{"lines":[{"speaker":"Mara","text":"The bus broke down, I walked the last two miles"},{"speaker":"Mara","text":"The bus broke down, I walked the last two miles"}]}"#;
+        let (lines, missing) = lines_in(passage, reply, 0);
+        assert_eq!(missing, 0);
+        assert_eq!(lines.len(), 2, "both halves, once each: {lines:?}");
+        let words: Vec<u16> = passage.encode_utf16().collect();
+        let said = |l: &SpokenLine| String::from_utf16_lossy(&words[l.start as usize..l.end as usize]);
+        assert_eq!(said(&lines[0]), "The bus broke down,");
+        assert_eq!(said(&lines[1]), "I walked the last two miles");
+    }
+
+    #[test]
+    fn clauses_split_after_punctuation_and_skip_scraps() {
+        assert_eq!(clauses("Well, I think so. Do you?"), vec!["Well,", "I think so.", "Do you?"]);
+        assert_eq!(clauses("one two"), vec!["one two"]);
+        assert!(clauses("?? !!").is_empty());
+    }
+
+    #[test]
+    fn quotations_are_found_between_curly_straight_and_french_marks() {
+        let text = "A \u{201C}curly one\u{201D}, a \"straight one\", and \u{00AB} french one \u{00BB}.";
+        let quotes = quote_spans(text);
+        let words: Vec<&str> = quotes.iter().map(|q| &text[q.start..q.end]).collect();
+        assert_eq!(words, vec!["curly one", "straight one", "french one"], "trimmed, without the marks");
+        assert!(text[quotes[0].open..].starts_with('\u{201C}'));
+        // Nothing to say in them: a lone mark or punctuation.
+        assert!(quote_spans("\u{201C}...\u{201D} and \"\"").is_empty());
+    }
+
+    #[test]
+    fn a_quotation_left_open_ends_with_its_paragraph() {
+        let text = "\u{201C}First paragraph of a long speech.\n\u{201C}Second paragraph, closed.\u{201D}\nNarration.";
+        let words: Vec<&str> = quote_spans(text).iter().map(|q| &text[q.start..q.end]).collect();
+        assert_eq!(words, vec!["First paragraph of a long speech.", "Second paragraph, closed."]);
+        let unclosed = "He said \u{201C}and never finished";
+        assert_eq!(quote_spans(unclosed).len(), 1);
+    }
+
+    #[test]
+    fn quotations_are_numbered_in_the_text_sent_to_the_model() {
+        let text = "\u{201C}Hi,\u{201D} said Ann. \u{201C}Hello,\u{201D} said Bo.";
+        let quotes = quote_spans(text);
+        assert_eq!(annotate(text, &quotes), "[#1]\u{201C}Hi,\u{201D} said Ann. [#2]\u{201C}Hello,\u{201D} said Bo.");
+        assert_eq!(annotate("no quotes", &[]), "no quotes");
+    }
+
+    #[test]
+    fn the_models_numbered_answer_is_read_in_any_of_its_usual_shapes() {
+        let list = r##"{"speakers":[{"n":1,"speaker":"Ann"},{"n":"#2","speaker":"Bo"}]}"##;
+        let map = r#"{"speakers":{"1":"Ann","2":"Bo"}}"#;
+        let bare = r#"[{"number":1,"name":"Ann"},{"id":2,"character":"Bo"}]"#;
+        let fenced = "```json\n{\"speakers\":[{\"n\":1,\"speaker\":\"Ann\"},{\"n\":2,\"speaker\":\"Bo\"}]}\n```";
+        for reply in [list, map, bare, fenced] {
+            let named = speakers_by_number(reply);
+            assert_eq!((named.get(&1).map(String::as_str), named.get(&2).map(String::as_str)), (Some("Ann"), Some("Bo")), "{reply}");
+        }
+        assert!(speakers_by_number("Sorry, I cannot help with that.").is_empty());
+    }
+
+    #[test]
+    fn numbered_quotations_become_lines_at_their_utf16_positions() {
+        // Non-ASCII before the quotations: positions count UTF-16 units, not bytes.
+        let text = "Caf\u{00E9} \u{1F600} \u{201C}Hi,\u{201D} said Ann. \u{201C}Hello,\u{201D} said Bo. \u{201C}Hmm.\u{201D} \u{201C}\u{201D}";
+        let quotes = quote_spans(text);
+        assert_eq!(quotes.len(), 3);
+        let mut named = HashMap::new();
+        named.insert(1usize, "Ann".to_string());
+        named.insert(2usize, "Narrator".to_string()); // not speech: left out
+        // 3 omitted: unknown
+        let lines = indexed_lines(text, &quotes, &named, 1000);
+        assert_eq!(lines.len(), 2);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let said = |l: &SpokenLine| String::from_utf16_lossy(&units[(l.start - 1000) as usize..(l.end - 1000) as usize]);
+        assert_eq!((said(&lines[0]).as_str(), lines[0].speaker.as_str()), ("Hi,", "Ann"));
+        assert_eq!((said(&lines[1]).as_str(), lines[1].speaker.as_str()), ("Hmm.", UNKNOWN));
+    }
+
+    #[test]
+    fn the_same_words_twice_do_not_overlap() {
+        let passage = "\"Go,\" said X. \"Go,\" said Y.";
+        let reply = r#"{"lines":[{"speaker":"X","text":"Go,"},{"speaker":"Y","text":"Go,"}]}"#;
+        let (lines, _) = lines_in(passage, reply, 0);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].end <= lines[1].start, "the second is the second 'Go,', not the first again");
+    }
+
+    #[test]
+    fn a_first_name_joins_the_one_longer_name_it_belongs_to() {
+        let mut lines = vec![
+            SpokenLine { start: 0, end: 1, speaker: "Harry Potter".into() },
+            SpokenLine { start: 2, end: 3, speaker: "Harry".into() },
+            SpokenLine { start: 4, end: 5, speaker: "Ron".into() },
+        ];
+        merge_aliases(&mut lines);
+        assert_eq!(lines.iter().map(|l| l.speaker.as_str()).collect::<Vec<_>>(), vec!["Harry Potter", "Harry Potter", "Ron"]);
+        // Two longer names share the word: no guess.
+        let mut two = vec![
+            SpokenLine { start: 0, end: 1, speaker: "Anna Karenina".into() },
+            SpokenLine { start: 2, end: 3, speaker: "Anna Smith".into() },
+            SpokenLine { start: 4, end: 5, speaker: "Anna".into() },
+        ];
+        merge_aliases(&mut two);
+        assert_eq!(two[2].speaker, "Anna");
+    }
+
+    #[test]
+    fn speakers_are_ordered_by_lines_with_unknown_last_and_get_numbered_styles() {
+        let line = |s: &str| SpokenLine { start: 0, end: 1, speaker: s.to_string() };
+        let lines = vec![line("Ben"), line("Anna"), line("Anna"), line(UNKNOWN), line(UNKNOWN), line(UNKNOWN), line("Cy")];
+        let speakers = speakers_of(&lines);
+        assert_eq!(speakers.iter().map(|s| (s.name.as_str(), s.lines)).collect::<Vec<_>>(), vec![("Anna", 2), ("Ben", 1), ("Cy", 1), (UNKNOWN, 3)]);
+        assert_eq!(default_styles(&speakers), vec![Some("Speaker 1".into()), Some("Speaker 2".into()), Some("Speaker 3".into()), None]);
+    }
+
+    #[test]
+    fn the_prompt_to_the_model_names_the_characters_and_the_last_speaker() {
+        let p = user_prompt(&["Anna".to_string(), "Ben".to_string()], Some("Ben"), "Hello.");
+        assert!(p.contains("Anna; Ben") && p.contains("spoken by Ben") && p.contains("Hello."), "{p}");
+        assert!(user_prompt(&[], None, "x").contains("none yet"));
+    }
+
+    /// Live check against a local Ollama model (`cargo test -- --ignored live_speakers`): a short story with
+    /// three characters, checked for who gets which lines.
+    #[test]
+    #[ignore = "needs a local Ollama with llama3.1:8b"]
+    fn live_speakers_in_a_short_story() {
+        let story = "The kitchen was quiet until Mara came in, shaking rain from her coat.\n\
+\u{201C}You are late,\u{201D} said her father, Joseph, without looking up from the stove.\n\
+\u{201C}The bus broke down,\u{201D} Mara said. \u{201C}I walked the last two miles.\u{201D}\n\
+Her brother Daniel laughed from the doorway. \u{201C}You always have a story,\u{201D} he said.\n\
+\u{201C}It is not a story, Daniel,\u{201D} she answered. \u{201C}Look at my shoes.\u{201D}\n\
+Joseph finally turned. \u{201C}Sit down, both of you. Supper is ready.\u{201D}\n";
+        let cfg = crate::ai_describe::Configured {
+            provider_key: "ollama".to_string(),
+            provider_name: "Ollama".to_string(),
+            cfg: scanmaster_core::ai::AiProviderConfig { api_key: None, base_url: Some("http://localhost:11434".to_string()), model: "llama3.1:8b".to_string() },
+            vision: false,
+        };
+        let cancel = AtomicBool::new(false);
+        let found = detect(&cfg, story, 0, &cancel, &mut |_, _| {}).expect("the model answered");
+        for l in &found.lines {
+            let words: Vec<u16> = story.encode_utf16().collect();
+            println!("{:>10}: {}", l.speaker, String::from_utf16_lossy(&words[l.start as usize..l.end as usize]));
+        }
+        println!("speakers: {:?}, not found {}", found.speakers, found.not_found);
+        let said_by = |who: &str, words: &str| {
+            found.lines.iter().any(|l| {
+                let w: Vec<u16> = story.encode_utf16().collect();
+                l.speaker.to_lowercase().contains(who) && String::from_utf16_lossy(&w[l.start as usize..l.end as usize]).contains(words)
+            })
+        };
+        assert!(said_by("joseph", "You are late"), "Joseph says 'You are late'");
+        assert!(said_by("mara", "The bus broke down"), "Mara says 'The bus broke down'");
+        assert!(said_by("daniel", "You always have a story"), "Daniel says 'You always have a story'");
+        assert!(found.speakers.len() >= 3, "three characters: {:?}", found.speakers);
+    }
+}

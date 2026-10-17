@@ -1761,6 +1761,60 @@ void SmqhEditor::setCharStyle(const QString& name)
     c.endEditBlock();
 }
 
+// Puts character styles on many stretches in one edit block, so one Undo takes them all off,
+// using its own cursors so the user's caret and selection stay where they are.
+int SmqhEditor::applyCharStyles(const QString& spec)
+{
+    if (!m_edit || m_edit->isReadOnly()) return 0;
+    QTextDocument* doc = m_edit->document();
+    const int length = qMax(0, doc->characterCount() - 1);
+    int applied = 0;
+    QTextCursor block(doc);
+    block.beginEditBlock();
+    const QStringList lines = spec.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString& line : lines) {
+        const QStringList parts = line.split(QLatin1Char('\t'));
+        if (parts.size() < 3) continue;
+        bool okStart = false, okEnd = false;
+        const int s = qBound(0, parts[0].toInt(&okStart), length);
+        const int e = qBound(0, parts[1].toInt(&okEnd), length);
+        if (!okStart || !okEnd || e <= s) continue;
+        const QString name = parts[2].trimmed();
+        QTextCursor pc(doc);
+        pc.setPosition(s);
+        pc.setPosition(e, QTextCursor::KeepAnchor);
+        if (!name.isEmpty()) {
+            QTextCharFormat f;
+            f.setProperty(kCharStyleProperty, name);
+            pc.mergeCharFormat(f);
+        } else {
+            // A property can't be cleared by merging: rewrite each piece's format.
+            struct Piece { int start; int end; QTextCharFormat fmt; };
+            QVector<Piece> pieces;
+            for (QTextBlock b = doc->findBlock(s); b.isValid() && b.position() < e; b = b.next()) {
+                for (auto it = b.begin(); !it.atEnd(); ++it) {
+                    const QTextFragment fr = it.fragment();
+                    if (!fr.isValid()) continue;
+                    const int fs = qMax(fr.position(), s), fe = qMin(fr.position() + fr.length(), e);
+                    if (fe <= fs || !fr.charFormat().hasProperty(kCharStyleProperty)) continue;
+                    QTextCharFormat cf = fr.charFormat();
+                    cf.clearProperty(kCharStyleProperty);
+                    pieces.push_back({ fs, fe, cf });
+                }
+            }
+            for (const Piece& p : pieces) {
+                QTextCursor rc(doc);
+                rc.setPosition(p.start);
+                rc.setPosition(p.end, QTextCursor::KeepAnchor);
+                rc.setCharFormat(p.fmt);
+            }
+        }
+        ++applied;
+    }
+    block.endEditBlock();
+    return applied;
+}
+
 // Puts mark `id` (a comment's id or a bookmark's name: the property
 // UserProperty + `offset`) on the selection; an empty id takes it off.
 void SmqhEditor::setMark(int offset, const QString& id)

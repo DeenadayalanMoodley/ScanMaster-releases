@@ -130,6 +130,8 @@ public:
     void deleteAction(int action);
     void setCharStyle(const QString& name);
     QString charStyleRanges() const;
+    // Many stretches at once ("start\tend\tname\n"), one undo step, caret untouched.
+    int applyCharStyles(const QString& spec);
     QString charStyleAt(int position) const;
     QString mathRanges() const;
     // Marks on the text: UserProperty + kCommentMark (a comment's id) or

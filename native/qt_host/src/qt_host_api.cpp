@@ -386,6 +386,12 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_char_style(smqh_editor_t* edito
     return SMQH_OK;
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_apply_char_styles(smqh_editor_t* editor, const wchar_t* spec_utf16)
+{
+    if (!editor || !spec_utf16) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->applyCharStyles(QString::fromWCharArray(spec_utf16));
+}
+
 SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
 {
     if (!editor) return 0;

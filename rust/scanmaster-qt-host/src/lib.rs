@@ -231,6 +231,7 @@ struct RawFns {
     cut: FnVoidOp,
     delete_action: FnHeadingLevel,
     set_char_style: FnSetStr,
+    apply_char_styles: FnSetStr,
     get_char_style_ranges: FnGetPlain,
     get_char_style_at: FnGetAtStr,
     get_math_ranges: FnGetPlain,
@@ -396,6 +397,7 @@ impl QtHost {
         let cut = sym!(FnVoidOp, "smqh_editor_cut");
         let delete_action = sym!(FnHeadingLevel, "smqh_editor_delete_action");
         let set_char_style = sym!(FnSetStr, "smqh_editor_set_char_style");
+        let apply_char_styles = sym!(FnSetStr, "smqh_editor_apply_char_styles");
         let get_char_style_ranges = sym!(FnGetPlain, "smqh_editor_get_char_style_ranges");
         let get_char_style_at = sym!(FnGetAtStr, "smqh_editor_get_char_style_at");
         let get_math_ranges = sym!(FnGetPlain, "smqh_editor_get_math_ranges");
@@ -479,7 +481,7 @@ impl QtHost {
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
-                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_link, print_begin, print_page_dom, print_render, print_end, get_link_ranges, get_link_at, insert_link, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, copy, paste, select_all,
+                undo, redo, cut, delete_action, set_char_style, apply_char_styles, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_link, print_begin, print_page_dom, print_render, print_end, get_link_ranges, get_link_at, insert_link, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
             }),
@@ -1071,6 +1073,21 @@ impl Editor {
         let mut u: Vec<u16> = name.unwrap_or("").encode_utf16().collect();
         u.push(0);
         unsafe { (self.host.fns.set_char_style)(self.raw, u.as_ptr()); }
+    }
+
+    /// Puts character styles on many stretches at once - one undo step, caret and selection
+    /// untouched. `spans` are (start, end, style) in UTF-16 positions; `None` takes the style off.
+    /// Returns how many stretches were changed.
+    pub fn apply_char_styles(&self, spans: &[(i32, i32, Option<String>)]) -> i32 {
+        let mut spec = String::new();
+        for (start, end, name) in spans {
+            // A name with a tab or line break would break the format; none is a real style name.
+            let name = name.as_deref().unwrap_or("").replace(['\t', '\n', '\r'], " ");
+            spec.push_str(&format!("{start}\t{end}\t{name}\n"));
+        }
+        let mut u: Vec<u16> = spec.encode_utf16().collect();
+        u.push(0);
+        unsafe { (self.host.fns.apply_char_styles)(self.raw, u.as_ptr()) }
     }
 
     /// Every stretch of text in a character style: (start, end, name), in

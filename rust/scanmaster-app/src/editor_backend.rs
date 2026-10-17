@@ -194,6 +194,7 @@ impl EditorBackend for QtEditorRef {
     fn delete_action(&self, action: DeleteAction) { self.0.delete_action(action) }
     fn capabilities(&self) -> Capabilities { Capabilities::all() }
     fn set_char_style(&self, name: Option<&str>) { self.0.set_char_style(name) }
+    fn apply_char_styles(&self, spans: &[(i32, i32, Option<String>)]) -> usize { self.0.apply_char_styles(spans) }
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { self.0.char_style_ranges() }
     fn char_style_at(&self, position: i32) -> Option<String> { self.0.char_style_at(position) }
     fn math_ranges(&self) -> Vec<(i32, i32)> { self.0.math_ranges() }
@@ -1398,6 +1399,10 @@ pub trait EditorBackend {
         Capabilities::default()
     }
     fn set_char_style(&self, _name: Option<&str>) {}
+    /// Puts character styles on many stretches at once as ONE undo step, leaving the caret and
+    /// selection alone. `(start, end, style)` in UTF-16 positions; `None` removes the style.
+    /// Returns how many stretches changed (0 where the editor can't).
+    fn apply_char_styles(&self, _spans: &[(i32, i32, Option<String>)]) -> usize { 0 }
     /// Every stretch in a character style: (start, end, name).
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { Vec::new() }
     /// The character style at `position`.
@@ -1701,6 +1706,7 @@ impl EditorBackend for QtEditor {
     fn delete_action(&self, action: DeleteAction) { self.inner.delete_action(action as i32); }
     fn capabilities(&self) -> Capabilities { Capabilities::all() }
     fn set_char_style(&self, name: Option<&str>) { self.inner.set_char_style(name); }
+    fn apply_char_styles(&self, spans: &[(i32, i32, Option<String>)]) -> usize { self.inner.apply_char_styles(spans).max(0) as usize }
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { self.inner.char_style_ranges() }
     fn char_style_at(&self, position: i32) -> Option<String> { Some(self.inner.char_style_at(position)).filter(|s| !s.is_empty()) }
     fn math_ranges(&self) -> Vec<(i32, i32)> { self.inner.math_ranges() }

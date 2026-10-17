@@ -59,6 +59,12 @@ fn character_style(
     }
 }
 
+/// A character style with no look of its own (like the ready-made Speaker styles): what Detect Speakers
+/// makes for the fifth speaker onwards, so each can still be given a voice.
+pub fn plain_character_style(name: &str) -> Style {
+    character_style(name, None, None, None, None, None)
+}
+
 /// All built-in styles, in the same order as the C# `All` array.
 pub fn all() -> Vec<Style> {
     vec![
