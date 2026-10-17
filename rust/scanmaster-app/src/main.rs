@@ -6011,6 +6011,28 @@ const WM_APP_BROWSE_KEY: u32 = 0x8090;
 const WM_APP_AUTOCORRECT: u32 = 0x8091;
 const WM_DPICHANGED_MSG: u32 = 0x02E0;
 
+/// The DPI mode of the window and of the thread running it, in words, for the log.
+fn dpi_mode_names(hwnd: HWND) -> String {
+    use windows::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext, GetWindowDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, DPI_AWARENESS_CONTEXT_UNAWARE,
+    };
+    let name = |c: DPI_AWARENESS_CONTEXT| unsafe {
+        if AreDpiAwarenessContextsEqual(c, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).as_bool() {
+            "per-monitor v2"
+        } else if AreDpiAwarenessContextsEqual(c, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE).as_bool() {
+            "per-monitor v1"
+        } else if AreDpiAwarenessContextsEqual(c, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE).as_bool() {
+            "system"
+        } else if AreDpiAwarenessContextsEqual(c, DPI_AWARENESS_CONTEXT_UNAWARE).as_bool() {
+            "unaware"
+        } else {
+            "other"
+        }
+    };
+    unsafe { format!("window {} / thread {}", name(GetWindowDpiAwarenessContext(hwnd)), name(GetThreadDpiAwarenessContext())) }
+}
+
 /// Writes the numbers that decide the size of the title bar and menu bar to the log,
 /// so a menu bar that is too short for its text can be diagnosed from the log alone.
 fn log_frame_metrics(hwnd: HWND, why: &str) {
@@ -6027,7 +6049,8 @@ fn log_frame_metrics(hwnd: HWND, why: &str) {
         scanmaster_core::logging::log_info(
             "Frame",
             &format!(
-                "{why}: window dpi {} system dpi {} maximized {} window top {} client top {} menu bar {}..{} (height {}) SM_CYMENU {} SM_CYCAPTION {}",
+                "{why}: dpi mode {} window dpi {} system dpi {} maximized {} window top {} client top {} menu bar {}..{} (height {}) SM_CYMENU {} SM_CYCAPTION {}",
+                dpi_mode_names(hwnd),
                 GetDpiForWindow(hwnd),
                 GetDpiForSystem(),
                 IsZoomed(hwnd).as_bool(),
@@ -11299,7 +11322,28 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     }
 }
 
+/// A test aid for screens scaled above 100%: `SCANMASTER_DPI_MODE=system` (or `unaware`, or `permonitor`)
+/// starts the program in that DPI mode instead of the one it normally gets (per-monitor v2). If a menu
+/// bar is cut off in the normal mode, trying another says whether the mode is the cause. Returns the
+/// name of the mode set, if one was asked for and set.
+fn dpi_mode_override() -> Option<&'static str> {
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, DPI_AWARENESS_CONTEXT_UNAWARE,
+    };
+    let mode = std::env::var("SCANMASTER_DPI_MODE").ok()?.trim().to_ascii_lowercase();
+    let (context, name) = match mode.as_str() {
+        "system" => (DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, "system"),
+        "unaware" => (DPI_AWARENESS_CONTEXT_UNAWARE, "unaware"),
+        "permonitor" | "pmv2" => (DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, "per-monitor v2"),
+        _ => return None,
+    };
+    unsafe { SetProcessDpiAwarenessContext(context).ok()? };
+    Some(name)
+}
+
 fn main() -> windows::core::Result<()> {
+    // Before any window exists, so it applies to all of them.
+    let dpi_mode = dpi_mode_override();
     // No terminal window: output goes to the debug output window instead.
     debug_console::capture_output();
     // Equations in words (a tagged PDF's alternative text) come from MathCAT.
@@ -11333,6 +11377,9 @@ fn main() -> windows::core::Result<()> {
                 other => Some(other.to_string()),
             });
         scanmaster_core::logging::set_min_level(scanmaster_core::logging::Level::from_tag(level.as_deref()));
+    }
+    if let Some(mode) = dpi_mode {
+        scanmaster_core::logging::log_warn("Frame", &format!("started in {mode} DPI mode, as SCANMASTER_DPI_MODE asked"));
     }
 
     let hwnd = unsafe {

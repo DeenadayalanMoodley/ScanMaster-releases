@@ -5,6 +5,13 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.23.2] - 2026-10-17
+
+### Added
+
+- **A way to try another DPI mode on a scaled screen (for the cut-off menu bar).** A log from a 150% screen showed the menu bar 19 pixels tall (the 100% height) while the window was at 144 DPI and Windows' own menu height at that scaling is 30: Windows is measuring the bar for 100% text. To find out whether the DPI mode is the cause, set the environment variable `SCANMASTER_DPI_MODE` to `system` (or `unaware`, or `permonitor` for the normal mode) before starting Scan Master, for example in a command prompt: `set SCANMASTER_DPI_MODE=system` and then run `ScanMaster.exe` from that same prompt. It writes a warning line to the log saying which mode it started in. Nothing changes unless you set it. If `system` mode shows the menu bar properly, tell me and it can become the setting for scaled screens.
+- The `[Frame]` log line now also says the DPI mode of the window and of the thread running it.
+
 ## [2.23.1] - 2026-10-17
 
 ### Fixed
