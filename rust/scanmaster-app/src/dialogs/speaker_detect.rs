@@ -586,14 +586,18 @@ fn apply(hwnd: HWND) -> Result<String, String> {
         REVIEW.with(|r| *r.borrow_mut() = Some(review));
         return Err(format!("There are no lines to style.{why}"));
     }
-    let applied = crate::with_active_editor(|editor| {
+    // Apply, then read the editor back: every line must now hold its style.
+    let (applied, confirmed) = crate::with_active_editor(|editor| {
         let n = editor.apply_char_styles(&spans);
         if n > 0 {
             editor.mark_dirty();
         }
-        n
+        let now = editor.char_style_ranges();
+        let confirmed = spans.iter().filter(|(s, e, name)| now.iter().any(|(rs, re, rn)| rs <= s && re >= e && Some(rn) == name.as_ref())).count();
+        (n, confirmed)
     })
-    .unwrap_or(0);
+    .unwrap_or((0, 0));
+    scanmaster_core::logging::log_info("Speakers", &format!("applied styles to {applied} of {} stretch(es); the editor holds {confirmed} of them", spans.len()));
     if applied == 0 {
         REVIEW.with(|r| *r.borrow_mut() = Some(review));
         return Err("The editor could not apply the styles.".into());
@@ -601,6 +605,9 @@ fn apply(hwnd: HWND) -> Result<String, String> {
     let used: std::collections::BTreeSet<&String> = styles.iter().flatten().collect();
     let _ = hwnd;
     let mut s = format!("Styled {applied} line(s) in {} speaker style(s).", used.len());
+    if confirmed < spans.len() {
+        s.push_str(&format!(" Only {confirmed} of {} could be confirmed in the document afterwards: check it.", spans.len()));
+    }
     if skipped > 0 {
         s.push_str(&format!(" {skipped} line(s) that already had a character style were left alone."));
     }

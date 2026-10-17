@@ -147,4 +147,14 @@ mod tests {
         repair_legacy_size(&mut custom);
         assert_eq!(custom.font_size, Some(480));
     }
+
+    #[test]
+    fn a_plain_character_style_is_a_character_style_with_no_look_of_its_own() {
+        let s = plain_character_style("Speaker 5");
+        assert_eq!((s.name.as_str(), s.style_type.as_str()), ("Speaker 5", "character"));
+        assert!(s.bold.is_none() && s.italic.is_none() && s.underline.is_none() && s.font_face.is_none() && s.colour.is_none() && s.font_size.is_none());
+        // The same as the ready-made Speaker styles.
+        let ready = all().into_iter().find(|x| x.name == "Speaker 4").unwrap();
+        assert_eq!((ready.style_type, ready.bold, ready.font_face), (s.style_type, s.bold, s.font_face));
+    }
 }

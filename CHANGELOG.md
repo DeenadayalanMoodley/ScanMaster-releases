@@ -5,6 +5,13 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.23.0] - 2026-10-17
+
+### Added
+
+- **Detect Speakers with AI (Tools › Detect Speakers with AI…).** For audiobooks: the AI reads the document (or the selection), works out who says each line of dialogue, and puts a Speaker style on those words, leaving the narration alone. The window lists the characters it found, each with its number of lines and the style it will get (most lines get Speaker 1, then 2, and so on). For each character you can pick another style, *No style*, or say it is the **same character as** another (a model sometimes lists "Mr Smith" and "John Smith" apart). **Apply Styles** puts them all on in one step, so **one Undo** takes every style off again. With more than four characters, Speaker 5, Speaker 6 and so on are made for you; give each style its own voice in Speech Settings. Quotation marks are found by Scan Master itself, which numbers each quotation and asks the model only who speaks it, so even a small local model can't garble the words and every quotation gets an answer; dialogue written as a script (`NAME: words`) or with dashes is found by the model instead. The document is read a part at a time with progress and **Stop**; if the document changes while it is working, nothing is applied. After applying, the editor is read back to confirm that every line holds its style. The provider and model are chosen in **Tools › Preferences › AI Tasks › Speaker detection**. Checked live with a local Ollama model (`llama3.1:8b`): a three-character story (all seven quotations attributed correctly, all applied, one Undo removed all) and a five-character story (Speaker 5 created). The model can still be wrong when a speaker is never named, so check the characters before applying. See the help ("Detect speakers").
+- The editor can now apply character styles to many stretches of text in a single undo step without moving the caret (used by the above).
+
 ## [2.22.17] - 2026-10-16
 
 ### Fixed

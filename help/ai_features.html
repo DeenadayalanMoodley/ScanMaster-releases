@@ -36,6 +36,7 @@
 <li><a href="#proofread-ocr-text-with-ai">Proofread OCR text with AI</a></li>
 <li><a href="#describe-an-image-with-ai">Describe an image with AI</a></li>
 <li><a href="#describe-all-images-in-a-document">Describe all images in a document</a></li>
+<li><a href="#detect-speakers-tools-detect-speakers-with-ai">Detect speakers (Tools › Detect Speakers with AI…)</a></li>
 <li><a href="#ai-assisted-dictionary-and-thesaurus">AI-assisted Dictionary and Thesaurus</a></li>
 <li><a href="#reading-scans-with-ai-and-cloud-ocr">Reading scans with AI, and cloud OCR</a></li>
 <li><a href="#accounts-prices-and-speed">Accounts, prices and speed</a></li>
@@ -178,6 +179,39 @@ is put in as soon as it arrives, and the status line counts them. <strong>Stop</
 after the image being described and keeps the ones already done; a message says how many were described.
 You can keep working in the document meanwhile. With a local model this takes a few minutes per image.</p>
 
+<h2 id="detect-speakers-tools-detect-speakers-with-ai">Detect speakers (Tools › Detect Speakers with AI…)</h2>
+<p>For an audiobook, each character can be read in their own voice. <strong>Detect Speakers with AI</strong>
+reads the document, works out who says each line of dialogue and puts a Speaker style on those words, so you
+don't have to mark every line yourself. The narration is left alone, so it is read in the normal voice.</p>
+<ol>
+  <li>Choose <strong>Tools › Detect Speakers with AI…</strong>. The window says how many parts of the text will
+      be sent, and to which provider and model. Choose <strong>The whole document</strong> or <strong>The
+      selected text</strong>.</li>
+  <li>Leave <strong>Leave text that already has a character style alone</strong> ticked to keep any speakers
+      you have already marked; untick it to replace them.</li>
+  <li>Press <strong>Detect Speakers</strong>. A long document is sent a part at a time and the window says how
+      far it has got; <strong>Stop</strong> keeps what has been found so far.</li>
+  <li>The window then lists the <strong>characters found</strong>, each with its number of lines and the
+      style it will get. The characters with most lines get Speaker 1, Speaker 2 and so on. For the character
+      selected, choose another <strong>style</strong> (or <em>No style</em> to leave their lines as they are),
+      or say it is the <strong>same character as</strong> another (a model sometimes lists &ldquo;Mr Smith&rdquo;
+      and &ldquo;John Smith&rdquo; separately).</li>
+  <li>Press <strong>Apply Styles</strong>. The styles go on in one step, so <strong>one Undo</strong>
+      (<kbd>Ctrl+Z</kbd>) takes them all off again. With more than four characters, Speaker 5, Speaker 6
+      and so on are made for you.</li>
+  <li>Give each style its own voice in <strong>Speech › Speech Settings › Document Elements</strong> (see
+      <a href="speech_navigation.html">Speech</a>), then save as audio.</li>
+</ol>
+<p>Quotation marks tell Scan Master where the dialogue is, so it finds every quotation itself and asks the model
+only who is speaking each one. Dialogue written as a script (<code>MARA: words</code>) or set off with dashes is
+found by the model instead. Check the characters before you apply: the model works out who is speaking from the
+story, which is harder when the speaker is never named, and a small model makes more mistakes than a large
+one. Choose the provider and model for this job in <strong>Tools › Preferences › AI Tasks › Speaker
+detection</strong>. If the document changes while the speakers are being found, nothing is applied and you are
+asked to run it again.</p>
+<div class="tip">The whole text of the document is sent to the AI provider. For a private book, use a local
+model (Ollama) so nothing leaves your computer.</div>
+
 <h2 id="ai-assisted-dictionary-and-thesaurus">AI-assisted Dictionary and Thesaurus</h2>
 <p>Scan Master's Dictionary Lookup (<kbd>Ctrl+Shift+D</kbd>) uses an offline WordNet database
 first. When a word has no offline synonyms or antonyms, and AI features are turned on, it asks
@@ -258,7 +292,7 @@ the results, then press <strong>OK</strong> to keep them or <strong>Cancel</stro
 <ul>
   <li>Nothing is sent anywhere unless <strong>Enable AI</strong> is turned on and you
       explicitly trigger an AI action (Assistant, proofread, describe image, dictionary
-      fallback, or an AI-backed OCR engine).</li>
+      fallback, Detect Speakers, or an AI-backed OCR engine).</li>
   <li>A local Ollama model keeps everything on your own PC — no data leaves the machine.</li>
   <li>API keys are encrypted at rest, one per provider, in the preferences database. A portable copy's
       keys go with the copy to other computers, so anyone with a copy of its folder can use them.</li>
