@@ -265,7 +265,7 @@ fn append_block(out: &mut String, b: &Block) {
         }
         BlockType::Code => {
             out.push_str(&format!("<pre{la}><code>"));
-            append_runs(out, &b.runs);
+            crate::html::append_runs_pre(out, &b.runs);
             out.push_str("</code></pre>\n");
         }
         // The <ul>/<ol> around consecutive items comes from `append_blocks`.

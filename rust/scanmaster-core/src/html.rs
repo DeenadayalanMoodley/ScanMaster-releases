@@ -320,7 +320,7 @@ fn append_block(out: &mut String, b: &Block) {
         }
         BlockType::Code => {
             out.push_str(&format!("<pre{}><code>", style_attr(b)));
-            append_runs(out, &b.runs);
+            append_runs_pre(out, &b.runs);
             out.push_str("</code></pre>\n");
         }
         // The <ul>/<ol> around consecutive items comes from `append_blocks`.
@@ -381,7 +381,18 @@ fn style_attr(b: &Block) -> String {
     out
 }
 
+/// A paragraph's runs as markup. A line break inside a run is written as `<br/>`: a raw newline is white
+/// space in HTML, so a browser (and this program, reading it back) would run the two lines together.
 fn append_runs(out: &mut String, runs: &[Run]) {
+    append_runs_with(out, runs, true);
+}
+
+/// The runs of a code block, inside `<pre>`: newlines are kept as they are there.
+pub(crate) fn append_runs_pre(out: &mut String, runs: &[Run]) {
+    append_runs_with(out, runs, false);
+}
+
+fn append_runs_with(out: &mut String, runs: &[Run], breaks_as_tags: bool) {
     for r in runs {
         // An equation is written as its MathML, which browsers, EPUB readers
         // and screen readers (MathCAT, MathPlayer) understand.
@@ -390,6 +401,9 @@ fn append_runs(out: &mut String, runs: &[Run]) {
             continue;
         }
         let mut t = esc(&r.text);
+        if breaks_as_tags {
+            t = t.replace("\r\n", "\n").replace('\n', "<br/>");
+        }
         if r.bold {
             t = format!("<strong>{t}</strong>");
         }
@@ -724,6 +738,8 @@ struct InlineFmt {
     bookmark: Option<String>,
     /// A hyperlink (`<a href="...">`).
     link: Option<String>,
+    /// Inside `<pre>` (or white-space: pre): source white space is kept as it is.
+    pre: bool,
 }
 
 impl InlineFmt {
@@ -736,6 +752,9 @@ impl InlineFmt {
         }
         if let Some(name) = attr_of(node, "data-bookmark").filter(|s| !s.is_empty()) {
             self.bookmark = Some(name.to_string());
+        }
+        if tag == "pre" || tag == "textarea" || attr_of(node, "style").is_some_and(|s| s.to_ascii_lowercase().replace(' ', "").contains("white-space:pre")) {
+            self.pre = true;
         }
         if tag == "a" {
             if let Some(href) = attr_of(node, "href").map(str::trim).filter(|h| !h.is_empty() && !h.starts_with('#')) {
@@ -784,8 +803,14 @@ fn collect_inline(el: &HtmlNode, fmt: InlineFmt, out: &mut Vec<InlinePiece>) {
     for node in children {
         match node {
             HtmlNode::Text(t) => {
-                if !t.is_empty() {
-                    out.push(InlinePiece::Text(fmt.run(t)));
+                // Source white space is one space, as in a browser: a book's XHTML is hard-wrapped
+                // ("that\ngoes"), and keeping the line break glued the two words together.
+                let mut text = if fmt.pre { t.clone() } else { collapse_white_space(t) };
+                if !fmt.pre && text.starts_with(' ') && !space_allowed_after(out) {
+                    text.remove(0);
+                }
+                if !text.is_empty() {
+                    out.push(InlinePiece::Text(fmt.run(&text)));
                 }
             }
             HtmlNode::Element { name, .. } => {
@@ -818,10 +843,55 @@ fn collect_inline(el: &HtmlNode, fmt: InlineFmt, out: &mut Vec<InlinePiece>) {
     }
 }
 
+/// Runs of source white space (spaces, tabs, line breaks) become one space.
+fn collapse_white_space(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut in_space = false;
+    for c in t.chars() {
+        if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+            if !in_space {
+                out.push(' ');
+            }
+            in_space = true;
+        } else {
+            out.push(c);
+            in_space = false;
+        }
+    }
+    out
+}
+
+/// Whether a space may follow what has been collected: not at the start of a paragraph, after a space, or
+/// after a line break (a browser drops it there).
+fn space_allowed_after(out: &[InlinePiece]) -> bool {
+    match out.last() {
+        None => false,
+        Some(InlinePiece::Image(_)) => true,
+        Some(InlinePiece::Text(r)) => !(r.text.is_empty() || r.text.ends_with(' ') || r.text.ends_with('\n')),
+    }
+}
+
+/// A space at the very end of a paragraph is dropped, as a browser does.
+fn trim_end_space(pieces: &mut Vec<InlinePiece>) {
+    while let Some(InlinePiece::Text(r)) = pieces.last_mut() {
+        if r.math.is_none() {
+            while r.text.ends_with(' ') {
+                r.text.pop();
+            }
+        }
+        if r.text.is_empty() && r.math.is_none() {
+            pieces.pop();
+        } else {
+            break;
+        }
+    }
+}
+
 /// Text runs of `el` (images skipped), starting from `fmt`.
 fn inline_runs(el: &HtmlNode, fmt: InlineFmt) -> Vec<Run> {
     let mut pieces = Vec::new();
     collect_inline(el, fmt, &mut pieces);
+    trim_end_space(&mut pieces);
     pieces
         .into_iter()
         .filter_map(|p| match p {
@@ -973,6 +1043,7 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
         "p" => {
             let mut pieces = Vec::new();
             collect_inline(el, InlineFmt::default(), &mut pieces);
+            trim_end_space(&mut pieces);
             let has_image = pieces.iter().any(|p| matches!(p, InlinePiece::Image(_)));
             let (alignment, style, lang, direction) = (alignment_of(el), style_of(el, "Normal"), lang_of(el), dir_of(el));
             let mut runs: Vec<Run> = Vec::new();
@@ -2079,5 +2150,49 @@ mod tests {
         let quote = Block { block_kind: BlockType::Quote, lang: Some("fr".into()), runs: vec![Run { text: "Bonjour".into(), ..Default::default() }], ..Default::default() };
         let html = export_html(&doc_with_blocks(vec![quote]));
         assert!(html.contains("<blockquote lang=\"fr\""), "{html}");
+    }
+
+    fn paragraph_text(html: &str) -> Vec<String> {
+        let doc = import_html(html, "t");
+        doc.pages.iter().flat_map(|p| &p.blocks).map(crate::audio_export::block_text).collect()
+    }
+
+    /// Real bug (a Project Gutenberg EPUB: 1014 of 1176 paragraphs): a book's XHTML is hard-wrapped, and the
+    /// line break inside a paragraph was kept, so "that\ngoes" reached the editor as one word, "thatgoes".
+    #[test]
+    fn source_line_breaks_inside_a_paragraph_are_spaces() {
+        assert_eq!(paragraph_text("<p>a thing\nthat goes\r\nhere</p>"), vec!["a thing that goes here"]);
+        assert_eq!(paragraph_text("<p>\n    indented\n    lines\n</p>"), vec!["indented lines"]);
+        assert_eq!(paragraph_text("<p>that\tgoes   on</p>"), vec!["that goes on"]);
+        // Between inline elements, and inside a heading, a list item and a link.
+        assert_eq!(paragraph_text("<p><span>that</span>\n<span>goes</span></p>"), vec!["that goes"]);
+        assert_eq!(paragraph_text("<p>see <a href=\"https://example.com/\">that</a>\ngoes</p>"), vec!["see that goes"]);
+        assert_eq!(paragraph_text("<h1>one\ntwo</h1>"), vec!["one two"]);
+        assert_eq!(paragraph_text("<ul><li>one\ntwo</li></ul>"), vec!["one two"]);
+        // One space where two meet across elements.
+        assert_eq!(paragraph_text("<p><em>that </em> goes</p>"), vec!["that goes"]);
+    }
+
+    #[test]
+    fn real_line_breaks_and_non_breaking_spaces_are_kept() {
+        assert_eq!(paragraph_text("<p>one<br/>\n   two</p>"), vec!["one\ntwo"]);
+        assert_eq!(paragraph_text("<p>that&#160;goes</p>"), vec!["that\u{a0}goes"]);
+        // Nothing between two words is added where the markup has none.
+        assert_eq!(paragraph_text("<p>that<sup>1</sup>goes</p>"), vec!["that1goes"]);
+        // Preformatted text keeps its line breaks and indentation.
+        assert_eq!(paragraph_text("<pre>line one\n  line two</pre>"), vec!["line one\n  line two"]);
+    }
+
+    #[test]
+    fn a_line_break_in_a_run_is_written_as_br_and_comes_back() {
+        let para = Block { runs: vec![Run { text: "first line\nsecond line".into(), ..Default::default() }], ..Default::default() };
+        let html = export_html(&doc_with_blocks(vec![para]));
+        assert!(html.contains("first line<br/>second line"), "{html}");
+        assert_eq!(paragraph_text(&html), vec!["first line\nsecond line"], "the break survives a save and a reopen");
+        // A code block keeps its newlines as they are inside <pre>.
+        let code = Block { block_kind: BlockType::Code, runs: vec![Run { text: "a\nb".into(), ..Default::default() }], ..Default::default() };
+        let html = export_html(&doc_with_blocks(vec![code]));
+        assert!(html.contains("<code>a\nb</code>") && !html.contains("<br/>"), "{html}");
+        assert_eq!(paragraph_text(&html), vec!["a\nb"]);
     }
 }

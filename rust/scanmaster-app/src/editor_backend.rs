@@ -79,6 +79,7 @@ pub enum BackendKind {
 /// - `as_richedit()` when a caller genuinely needs the raw
 ///   `Arc<RichEditBridge>` (subclass installation, RICHEDIT_BY_HWND
 ///   map, TSF pause during tab switch); returns None on Qt.
+#[derive(Clone)]
 pub enum EditorHandle {
     RichEdit(std::sync::Arc<crate::richedit_bridge::RichEditBridge>),
     #[cfg(feature = "qt-editor")]

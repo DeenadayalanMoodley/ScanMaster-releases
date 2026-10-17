@@ -660,12 +660,14 @@ pub(crate) fn with_active_editor<F, R>(f: F) -> Option<R>
 where
     F: FnOnce(&dyn crate::editor_backend::EditorBackend) -> R,
 {
-    TABS.with(|cell| {
+    // The tab list is not kept borrowed while `f` runs: an edit can make the editor call out (to a screen
+    // reader, say), which lets messages be handled in the middle of it, and those use the tab list too.
+    let handle = TABS.with(|cell| {
         let tabs = cell.borrow();
-        let tab = tabs.get(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))?;
-        let editor = tab.editor();
-        Some(f(editor.as_ref()))
-    })
+        tabs.get(ACTIVE_TAB_INDEX.with(std::cell::Cell::get)).map(|tab| tab.handle.clone())
+    })?;
+    let editor = handle.as_backend();
+    Some(f(editor.as_ref()))
 }
 
 /// The active tab's bridge - the new single source of truth for "the"
@@ -11303,13 +11305,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // Text changes flip the dirty flag - mirror
                 // RichEditBridge's own EN_CHANGE bookkeeping.
                 if kind == 1 {
-                    TABS.with(|cell| {
-                        if let Some(t) = cell.borrow_mut()
-                            .get_mut(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))
-                        {
-                            t.revision += 1;
-                            t.editor().mark_dirty();
+                    // The tab list can be in use further up this very call (an event is delivered while a
+                    // dialog's code holds the active editor): borrowing it then would panic, and a panic in a
+                    // window procedure ends the program. The change is counted and applied by the next event.
+                    thread_local!(static DEFERRED_TEXT_CHANGES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+                    TABS.with(|cell| match cell.try_borrow_mut() {
+                        Ok(mut tabs) => {
+                            let changes = DEFERRED_TEXT_CHANGES.with(|d| d.replace(0)) + 1;
+                            if let Some(t) = tabs.get_mut(ACTIVE_TAB_INDEX.with(std::cell::Cell::get)) {
+                                t.revision += changes as u64;
+                                t.editor().mark_dirty();
+                            }
                         }
+                        Err(_) => DEFERRED_TEXT_CHANGES.with(|d| d.set(d.get() + 1)),
                     });
                     schedule_live_spell_pass();
                 }
@@ -11377,6 +11385,21 @@ fn main() -> windows::core::Result<()> {
                 other => Some(other.to_string()),
             });
         scanmaster_core::logging::set_min_level(scanmaster_core::logging::Level::from_tag(level.as_deref()));
+    }
+    // A panic inside a window procedure ends the program at once (it cannot unwind through Windows), and the
+    // ordinary log is written by another thread that never gets to run again: write the reason straight to a
+    // file beside the log, so a crash report says what went wrong and where.
+    if let Ok(paths) = app_paths::AppPaths::resolve() {
+        if let Some(log_dir) = paths.log_file_path().parent().map(std::path::Path::to_path_buf) {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_dir.join("panic.log")) {
+                    let _ = writeln!(f, "{}\n{info}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"));
+                }
+                previous(info);
+            }));
+        }
     }
     if let Some(mode) = dpi_mode {
         scanmaster_core::logging::log_warn("Frame", &format!("started in {mode} DPI mode, as SCANMASTER_DPI_MODE asked"));

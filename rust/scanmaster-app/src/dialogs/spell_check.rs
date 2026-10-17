@@ -132,6 +132,11 @@ struct SpellCheckState {
     /// continues from the top up to here, as in Word.
     started_at: i32,
     wrapped: bool,
+    /// What the boxes held when the misspelling was shown, so an edit made in them can be told: the word, the
+    /// paragraph around it and where that paragraph starts in the document.
+    unknown_text: String,
+    context_text: String,
+    context_start: i32,
 }
 
 thread_local! {
@@ -319,13 +324,13 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
     let combobox_class = framework::to_wide("COMBOBOX");
 
     // Left column: Not in dictionary, Context, Suggestions, Status.
-    framework::control(hwnd, instance, &static_class, "&Not in dictionary:", 0, 10, 14, 130, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Not in dictionary (you can edit it):", 0, 10, 14, 130, 18, 0);
     let unknown_box = framework::control(
         hwnd,
         instance,
         &edit_class,
         "",
-        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */,
+        framework::EDIT_STYLE,
         10,
         34,
         470,
@@ -333,7 +338,7 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
         SC_ID_UNKNOWN_BOX,
     );
 
-    framework::control(hwnd, instance, &static_class, "C&ontext:", 0, 10, 64, 130, 18, 0);
+    framework::control(hwnd, instance, &static_class, "C&ontext (you can edit it, then Change):", 0, 10, 64, 130, 18, 0);
     // Real bug found via the same wrong-constant pattern as
     // ES_READONLY/ES_MULTILINE elsewhere: `0x0020` was labeled
     // ES_AUTOVSCROLL in a comment, but real ES_AUTOVSCROLL is 0x0040 -
@@ -344,7 +349,7 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
         instance,
         &edit_class,
         "",
-        framework::MULTILINE_READONLY_STYLE,
+        framework::MULTILINE_STYLE,
         10,
         84,
         470,
@@ -573,6 +578,9 @@ fn initialise_session(hwnd: HWND) {
             initial_populating: false,
             search_from: start,
             current_match: None,
+            unknown_text: String::new(),
+            context_text: String::new(),
+            context_start: 0,
             started_at: start,
             wrapped: start == 0,
         });
@@ -826,9 +834,22 @@ fn do_add() {
 }
 
 fn do_change(change_all: bool) {
-    let replacement = CONTROLS
-        .with(|c| c.borrow().as_ref().map(|x| framework::get_control_text(x.change_to_box)))
+    // A fix typed into the Context box (a missing space between two words, say) comes first.
+    if apply_context_edit() {
+        return;
+    }
+    // Then a fix typed over the word itself; else the "Change to" text.
+    let word_now = CONTROLS
+        .with(|c| c.borrow().as_ref().map(|x| framework::get_control_text(x.unknown_box)))
         .unwrap_or_default();
+    let word_edited = !word_now.is_empty() && word_now != current_unknown_text();
+    let replacement = if word_edited {
+        word_now
+    } else {
+        CONTROLS
+            .with(|c| c.borrow().as_ref().map(|x| framework::get_control_text(x.change_to_box)))
+            .unwrap_or_default()
+    };
     if replacement.is_empty() {
         return;
     }
@@ -881,7 +902,9 @@ fn do_undo() {
         cell.borrow_mut().as_mut().and_then(|s| s.undo.pop())
     });
     let Some(entry) = entry else { return };
-    crate::with_active_editor(|editor| {
+    // Where the check goes on from: the start of the word the change was in, so a word that was split by an
+    // edit in the context (and is whole again now) is found again.
+    let resume = crate::with_active_editor(|editor| {
         use crate::editor_backend::SelectionRange;
         // Best-effort: if a later edit invalidated the offset, the
         // replacement lands at a wrong spot. Matches the C# version's
@@ -891,13 +914,15 @@ fn do_undo() {
             SelectionRange { start: entry.start, end: entry.start + entry.replaced_length },
             &entry.original_text,
         );
-    });
+        word_start_before(editor, entry.start)
+    })
+    .unwrap_or(entry.start);
     STATE.with(|cell| {
         if let Some(s) = cell.borrow_mut().as_mut() {
             if let Some(ref key) = entry.change_all_key {
                 s.change_all.remove(key);
             }
-            s.search_from = entry.start;
+            s.search_from = resume;
             s.current_match = None;
             set_status(&format!("Reverted change back to '{}'.", entry.original_text));
         }
@@ -958,10 +983,59 @@ fn speak(text: &str) {
     let _ = crate::speak_text_via_main(text);
 }
 
+/// The misspelled word that was shown (not what has been typed over it since).
 fn current_unknown_text() -> String {
+    let shown = STATE.with(|c| c.borrow().as_ref().map(|s| s.unknown_text.clone())).unwrap_or_default();
+    if !shown.is_empty() {
+        return shown;
+    }
     CONTROLS
         .with(|c| c.borrow().as_ref().map(|x| framework::get_control_text(x.unknown_box)))
         .unwrap_or_default()
+}
+
+/// Changes made in the Context box: replaces only what differs from the paragraph that was shown, so the
+/// paragraph's formatting elsewhere stays. Returns whether there was an edit to apply.
+fn apply_context_edit() -> bool {
+    let (shown, start) = STATE.with(|c| c.borrow().as_ref().map(|s| (s.context_text.clone(), s.context_start))).unwrap_or_default();
+    let now = CONTROLS.with(|c| c.borrow().as_ref().map(|x| framework::get_control_text(x.context_box))).unwrap_or_default();
+    if shown.is_empty() || now == shown {
+        return false;
+    }
+    // The box keeps line breaks as CR LF; the document has one character for a break.
+    let (shown, now) = (shown.replace("\r\n", "\n"), now.replace("\r\n", "\n"));
+    let (offset, removed_units, removed, replacement) = super::spell_check_logic::minimal_edit(&shown, &now);
+    let at = start + offset;
+    let replacement_units = replacement.encode_utf16().count() as i32;
+    let ok = crate::with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        // Only if the text there is still what was shown.
+        if editor.text_range(SelectionRange { start: at, end: at + removed_units }).replace("\r\n", "\n") != removed {
+            return false;
+        }
+        editor.replace_range(SelectionRange { start: at, end: at + removed_units }, &replacement);
+        true
+    })
+    .unwrap_or(false);
+    if !ok {
+        set_status("The text has changed since this was shown: the edit was not made. Go on to the next word and try again.");
+        return true;
+    }
+    STATE.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.undo.push(UndoEntry { start: at, replaced_length: replacement_units, original_text: removed, change_all_key: None });
+            // Look at the paragraph again from its start: the edit may have fixed the word, or moved it.
+            if s.started_at > at {
+                s.started_at += replacement_units - removed_units;
+            }
+            s.search_from = start.max(0);
+            s.current_match = None;
+        }
+    });
+    refresh_undo_enabled();
+    set_status("Edit made in the context.");
+    find_next();
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,7 +1196,21 @@ fn show_miss(editor: &dyn crate::editor_backend::EditorBackend, clean: &str, mat
         let around = editor.text_range(SelectionRange { start: from, end: match_end + 2000 });
         let mut units = 0i32;
         let byte_pos = around.char_indices().find(|(_, ch)| { let here = units; units += ch.len_utf16() as i32; here >= match_start - from }).map_or(around.len(), |(b, _)| b);
-        framework::set_control_text(c, &extract_paragraph_text(&around, byte_pos as i32));
+        let (shown, context_start) = match super::spell_check_logic::paragraph_bounds(&around, byte_pos as i32) {
+            Some((s, e)) => (around[s..e].to_string(), from + around[..s].encode_utf16().count() as i32),
+            None => (String::new(), match_start),
+        };
+        framework::set_control_text(c, &shown);
+        // What the boxes now hold, as the controls keep it (line breaks as CR LF), to compare edits with.
+        let context_text = framework::get_control_text(c);
+        let unknown_shown = clean.to_string();
+        STATE.with(|cell| {
+            if let Some(s) = cell.borrow_mut().as_mut() {
+                s.context_text = context_text;
+                s.context_start = context_start;
+                s.unknown_text = unknown_shown;
+            }
+        });
     }
     populate_suggestions(clean);
     set_status(&format!("Misspelled: '{clean}'"));
@@ -1136,6 +1224,12 @@ fn show_miss(editor: &dyn crate::editor_backend::EditorBackend, clean: &str, mat
 /// No more misspellings: clear the boxes and say so (a status line change
 /// isn't read out).
 fn finish_check() {
+    STATE.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.unknown_text.clear();
+            s.context_text.clear();
+        }
+    });
     set_status("Spelling check complete.");
     if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
         framework::set_control_text(c, "");

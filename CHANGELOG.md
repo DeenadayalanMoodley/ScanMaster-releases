@@ -5,6 +5,20 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.23.3] - 2026-10-17
+
+### Fixed
+
+- **EPUB (and HTML) books no longer run words together.** A book's text is hard-wrapped in its source ("that
+goes"); a line break in the source is white space, as in a browser, but it was kept as a break inside the paragraph, which showed as "thatgoes". Source white space is now one space; real `<br>` breaks and `<pre>` text are kept, and saving to HTML/EPUB writes `<br/>` for a line break so it survives a round trip. On a real 1,176-paragraph book, paragraphs with a stray break went from 1,014 to 25 (real breaks).
+- **A crash when an edit was made while a screen reader or other UI Automation client was attached.** A text-change message could arrive while the tab list was in use and end the program. The tab list is no longer held while the editor is called, and the handler no longer panics. A crash now also leaves its reason in `panic.log` beside the log.
+
+### Added
+
+- **The spelling dialog's Not in dictionary and Context boxes can be edited.** Put the missing space into the Context box and press Change; only the changed part is replaced (formatting elsewhere stays) and Undo change restores it. Typing over the flagged word works too. Undo now resumes at the start of the word.
+
+---
+
 ## [2.23.2] - 2026-10-17
 
 ### Added
