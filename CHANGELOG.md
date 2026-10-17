@@ -5,6 +5,12 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.23.1] - 2026-10-17
+
+### Fixed
+
+- **Menu bar cut off on a scaled (150%) screen, in the light theme as well.** On such a screen Windows sometimes measures the menu bar for smaller text than it then paints, so the words are cut off at the right and the toolbars sit over the bar's lower half. Scan Master now checks, whenever the window is maximized, restored or moved to a screen with other scaling (and when it starts), that the bar is as tall as its text needs at the window's scaling and that no item is narrower than its words. If not, it writes the numbers to the log as a warning (at any log setting; look for `[Frame]` lines) and has Windows measure the menu again, in the window's own DPI mode. Checked here at 100%: no false alarm, and the repair (forced on) leaves the menu with all its items and the window unchanged through maximize and restore. **Not yet confirmed on a 150% screen** (this computer isn't scaled): if the bar is still cut off, the `[Frame]` warning in `scanmaster.log` says what Windows measured and whether measuring again helped. (`SCANMASTER_FORCE_MENU_REPAIR=1` makes it measure again every time, a test aid.)
+
 ## [2.23.0] - 2026-10-17
 
 ### Added

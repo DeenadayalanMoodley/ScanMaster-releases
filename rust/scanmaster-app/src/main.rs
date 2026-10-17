@@ -23,6 +23,7 @@
 
 mod escl_trust;
 mod job_mailbox;
+mod menu_bar_check;
 mod speaker_detect;
 mod addon_manager;
 mod safe_write;
@@ -11053,11 +11054,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     let _ = windows::Win32::UI::WindowsAndMessaging::DrawMenuBar(hwnd);
                 }
                 log_frame_metrics(hwnd, &format!("dpi changed to {}", (wparam.0 >> 16) & 0xFFFF));
+                menu_bar_check::check_and_repair(hwnd);
                 reflow_layout(hwnd);
                 LRESULT(0)
             }
             WM_APP_REMEASURE_MENU => {
                 log_frame_metrics(hwnd, "before re-measure");
+                // If the bar still doesn't fit its words (it was measured for a different scaling than
+                // it is painted at), this writes the numbers to the log and measures it again.
+                menu_bar_check::check_and_repair(hwnd);
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::DrawMenuBar(hwnd);
                     let _ = SetWindowPos(
