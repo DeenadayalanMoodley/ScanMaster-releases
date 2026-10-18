@@ -48,7 +48,7 @@ Answer with JSON only, in the order the dialogue occurs: {\"lines\":[{\"speaker\
 /// quotation mark): the model only says who speaks each number, so a small model cannot garble the words and
 /// every quotation gets an answer.
 pub(crate) const INDEXED_PROMPT: &str = "You mark who is speaking in a story so that it can be read aloud with a different voice for each character. You are given one passage in which every quotation is numbered: a marker such as [#3] stands just before the opening quotation mark of quotation 3.\n\
-For every numbered quotation, say who speaks it. Work out the speaker from the context: dialogue tags such as 'said Anna', who is addressed, who answers, alternating lines, pronouns. Use each character's full name as the story gives it, and always the same name for the same character. The characters already met are listed with the passage: use those names for them and add a name only for a new character. If it really cannot be told, use Unknown speaker. If a quotation is not someone speaking aloud (a title, a sign, a word in quotation marks, a thought), use Narrator.\n\
+For every numbered quotation, say who speaks it. Work out the speaker from the context, in this order: a dialogue tag next to the quotation ('said Anna', 'Anna asked'); who is addressed in it or in the quotation before it; a character who has just acted or been mentioned in the same paragraph; then alternating lines between two characters in a conversation, and pronouns. A new paragraph starting with a quotation usually changes speaker. Use each character's full name as the story gives it, and always the same name for the same character. The characters already met are listed with the passage: use those names for them and add a name only for a new character. If it really cannot be told, use Unknown speaker. If a quotation is not someone speaking aloud (a title, a sign, a word in quotation marks, a thought), use Narrator.\n\
 Answer with JSON only, covering every number: {\"speakers\":[{\"n\":1,\"speaker\":\"Name\"},{\"n\":2,\"speaker\":\"Name\"}]}.";
 
 /// About how much of the document goes to the model at a time. Small enough for a modest model to follow.
@@ -81,6 +81,21 @@ pub(crate) fn passages(text: &str, max: usize) -> Vec<(usize, &str)> {
         start = end;
     }
     out
+}
+
+/// About the last 600 bytes of `text` before `offset`, from a word start, for the model to read as context.
+fn before_context(text: &str, offset: usize) -> Option<&str> {
+    if offset == 0 {
+        return None;
+    }
+    let mut from = offset.saturating_sub(600);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let tail = &text[from..offset];
+    let tail = if from > 0 { tail.find(char::is_whitespace).map_or(tail, |i| &tail[i..]) } else { tail };
+    let tail = tail.trim();
+    (!tail.is_empty()).then_some(tail)
 }
 
 /// What goes to the model with a passage.
@@ -285,10 +300,17 @@ pub(crate) fn quote_spans(text: &str) -> Vec<Quote> {
     let mut out = Vec::new();
     // Where the opening mark is, where the words begin, and the mark that closes it.
     let mut open: Option<(usize, usize, char)> = None;
+    // Dialogue set in single curly marks (the British style) is read only when the passage has no double
+    // marks, so a scare quote in a book that uses double marks is not taken for speech.
+    let singles = !text.contains(['\u{201C}', '\u{201E}', '\u{00AB}', '"']);
+    let mut before: Option<char> = None;
     for (i, c) in text.char_indices() {
+        let after = text[i + c.len_utf8()..].chars().next();
+        let prev = before.replace(c);
         match open {
             None => {
                 let closer = match c {
+                    '\u{2018}' if singles && prev.is_none_or(|p| p.is_whitespace() || "([\u{2014}\u{2013}-:".contains(p)) && after.is_some_and(char::is_alphanumeric) => Some('\u{2019}'),
                     '\u{201C}' => Some('\u{201D}'),
                     '\u{00AB}' => Some('\u{00BB}'),
                     '\u{201E}' => Some('\u{201C}'),
@@ -300,7 +322,9 @@ pub(crate) fn quote_spans(text: &str) -> Vec<Quote> {
                 }
             }
             Some(o) => {
-                if c == o.2 || (o.2 == '\u{201C}' && c == '\u{201D}') || c == '\n' || c == '\r' {
+                // A closing single mark followed by a letter is an apostrophe (don't, o'clock), not the end.
+                let apostrophe = c == '\u{2019}' && after.is_some_and(char::is_alphanumeric);
+                if (c == o.2 && !apostrophe) || (o.2 == '\u{201C}' && c == '\u{201D}') || c == '\n' || c == '\r' {
                     finish(text, o, i, &mut out);
                     open = None;
                 }
@@ -470,6 +494,11 @@ pub(crate) fn detect(
         } else {
             (INDEXED_PROMPT, user_prompt(&known, last, &annotate(part, &quotes)))
         };
+        // The end of the text before this passage, so a conversation that runs across the cut can be followed.
+        let user = match before_context(text, *offset) {
+            Some(tail) => format!("Text just before this passage (for context only; do not number or list it):\n\"\"\"\n{tail}\n\"\"\"\n\n{user}"),
+            None => user,
+        };
         let req = scanmaster_core::ai::AiCompletionRequest {
             system_prompt: system.to_string(),
             user_prompt: user,
@@ -622,6 +651,26 @@ mod tests {
         assert!(text[quotes[0].open..].starts_with('\u{201C}'));
         // Nothing to say in them: a lone mark or punctuation.
         assert!(quote_spans("\u{201C}...\u{201D} and \"\"").is_empty());
+    }
+
+    #[test]
+    fn single_curly_quotation_marks_are_read_when_no_double_marks_are_used() {
+        let text = "\u{2018}Where\u{2019}s the key?\u{2019} asked Ann. \u{2018}I don\u{2019}t know,\u{2019} said Bo.";
+        let words: Vec<&str> = quote_spans(text).iter().map(|q| &text[q.start..q.end]).collect();
+        assert_eq!(words, vec!["Where\u{2019}s the key?", "I don\u{2019}t know,"]);
+        // With double marks in the passage, single ones are not dialogue.
+        let mixed = "\u{201C}He called it \u{2018}the thing\u{2019} again,\u{201D} said Ann.";
+        assert_eq!(quote_spans(mixed).len(), 1);
+        // An apostrophe is not an opening mark.
+        assert!(quote_spans("It was the boys\u{2019} game, y\u{2019}know.").is_empty());
+    }
+
+    #[test]
+    fn the_text_before_a_passage_is_given_as_context() {
+        assert_eq!(before_context("abc", 0), None);
+        let text = format!("{} end of the last one. ", "word ".repeat(300));
+        let tail = before_context(&text, text.len()).unwrap();
+        assert!(tail.len() <= 600 && tail.ends_with("end of the last one."), "{tail:?}");
     }
 
     #[test]

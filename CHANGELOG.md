@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.23.5] - 2026-10-18
+
+### Fixed
+
+- **Detect Speakers missed some quotations and gave some the wrong speaker.** Dialogue in single curly quotation marks (the British style) was not found at all; it is now, when the passage uses no double marks (apostrophes such as don't are not mistaken for quotation marks). Each passage is now sent with the end of the text before it, so a conversation that runs across the cut is followed, and the instructions say in which order to weigh the clues (the tag next to the quotation first, then who is addressed, then alternation).
+
+---
+
 ## [2.23.4] - 2026-10-17
 
 ### Fixed
