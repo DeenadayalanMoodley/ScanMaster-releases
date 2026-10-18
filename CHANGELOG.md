@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.23.6] - 2026-10-18
+
+### Fixed
+
+- **Changing the language in the spelling dialog crashed the program.** The language box kept each row's tag in a way that read memory it did not own (and freed it on the first read). The tags are now kept in a list by row, in the box's sorted order.
+
+---
+
 ## [2.23.5] - 2026-10-18
 
 ### Fixed

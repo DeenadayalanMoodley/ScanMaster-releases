@@ -32,6 +32,7 @@ public class SP {
   [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l);
@@ -105,6 +106,15 @@ try {
   $context = Wait-For-Context $dlg 'thatgoes'
   Write-Host ('[flagged]  word "' + [SP]::Txt([SP]::GetDlgItem($dlg, 3201)) + '", context "' + $context + '"')
 
+  # Change the language in the dialog: it must not crash, and the check restarts.
+  $combo = [SP]::Kids($dlg) | Where-Object { [SP]::Cls($_) -eq 'ComboBox' } | Select-Object -First 1
+  foreach ($i in 0, 3, 1) {
+    [SP]::SendMessage($combo, 0x014E, [IntPtr]$i, [IntPtr]::Zero) | Out-Null          # CB_SETCURSEL
+    [SP]::PostMessage($dlg, 0x0111, [IntPtr](0x10000 + [SP]::GetDlgCtrlID($combo)), $combo) | Out-Null   # CBN_SELCHANGE
+    Start-Sleep -Milliseconds 1500
+    Write-Host ('[language ' + $i + '] app alive: ' + (-not $app.HasExited) + ', status: ' + [SP]::Txt([SP]::GetDlgItem($dlg, 3215)))
+  }
+  $context = Wait-For-Context $dlg 'thatgoes'
   # 1. Fix the missing space in the Context box.
   [SP]::SendMessage([SP]::GetDlgItem($dlg, 3203), 0x000C, [IntPtr]::Zero, $context.Replace('thatgoes', 'that goes')) | Out-Null   # WM_SETTEXT
   Click $dlg 3211

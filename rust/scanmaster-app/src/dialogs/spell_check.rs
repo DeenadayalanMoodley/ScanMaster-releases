@@ -664,24 +664,29 @@ fn locale_name_lookup(tag: &str) -> Option<&'static str> {
     })
 }
 
-/// Fill the COMBOBOX with one row per language. Uses Win32
-/// `CB_ADDSTRING` (string-only) and stores the tag as the
-/// item-data (lParam) so the SelectionChanged handler can read it
-/// back via `CB_GETITEMDATA`. Matches what `LangCombo.SelectedValue`
-/// did in the C# WPF code.
+thread_local! {
+    /// The language tag of each row of the language box, in the box's (sorted) order.
+    static LANG_TAGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Fill the COMBOBOX with one row per language. The tag of each row is kept in `LANG_TAGS` at the row's index
+/// (item data cannot hold a string safely).
+
 fn populate_lang_combo(combo: HWND, choices: &[LangChoice], selected_tag: &str) {
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_ADDSTRING, CB_SETITEMDATA, CB_SETCURSEL};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_ADDSTRING, CB_SETCURSEL};
+        LANG_TAGS.with(|t| t.borrow_mut().clear());
         for choice in choices {
             let wide = framework::to_wide(&choice.display);
             let idx = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize))).0 as i32;
-            // Store the language tag as the item data so SelectionChanged
-            // can resolve it without a parallel Vec lookup.
-            let tag_w = framework::to_wide(&choice.tag);
-            let tag_box = Box::into_raw(Box::new(tag_w)) as isize;
-            let _ = SendMessageW(combo, CB_SETITEMDATA, Some(WPARAM(idx as usize)), Some(LPARAM(tag_box)));
+            // The tag of each row, at the index the (sorted) box gave it, for the selection handler.
+            LANG_TAGS.with(|t| {
+                let mut t = t.borrow_mut();
+                let at = (idx.max(0) as usize).min(t.len());
+                t.insert(at, choice.tag.clone());
+            });
         }
-        if let Some(pos) = choices.iter().position(|c| c.tag == selected_tag) {
+        if let Some(pos) = LANG_TAGS.with(|t| t.borrow().iter().position(|c| c == selected_tag)) {
             let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(pos as usize)), Some(LPARAM(0)));
         }
     }
@@ -691,24 +696,12 @@ fn populate_lang_combo(combo: HWND, choices: &[LangChoice], selected_tag: &str) 
 /// selection. Returns the same tag used to populate the combo.
 fn current_lang_tag(combo: HWND) -> Option<String> {
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_GETCURSEL, CB_GETITEMDATA};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_GETCURSEL};
         let idx = SendMessageW(combo, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
         if idx < 0 {
             return None;
         }
-        let raw = SendMessageW(combo, CB_GETITEMDATA, Some(WPARAM(idx as usize)), Some(LPARAM(0))).0 as isize;
-        if raw == 0 {
-            return None;
-        }
-        let wide_ptr = raw as *const u16;
-        // Reconstruct the owned Vec<u16> so we can free it. Box::from_raw
-        // requires the exact layout used in `populate_lang_combo`.
-        let len = (0..).take_while(|&i| *wide_ptr.add(i) != 0).count();
-        let slice = std::slice::from_raw_parts(wide_ptr, len);
-        let s = String::from_utf16_lossy(slice);
-        // Reclaim the heap allocation so we don't leak per click.
-        let _ = Box::from_raw(wide_ptr as *mut u16);
-        Some(s)
+        LANG_TAGS.with(|t| t.borrow().get(idx as usize).cloned())
     }
 }
 
