@@ -83,6 +83,55 @@ pub(crate) fn passages(text: &str, max: usize) -> Vec<(usize, &str)> {
     out
 }
 
+/// Whether a failure is worth trying again: a busy or overloaded service, a gateway error (Cloudflare's 520-524
+/// among them) or a lost connection. A model that does not fit in memory, a wrong key or a missing model is not.
+pub(crate) fn is_passing_fault(error: &str) -> bool {
+    let e = error.to_lowercase();
+    if e.contains("failed to allocate") || e.contains("out of memory") || e.contains("not found") || e.contains("unauthorized") || e.contains("invalid api key") {
+        return false;
+    }
+    ["http 429", "http 500", "http 502", "http 503", "http 504", "http 520", "http 521", "http 522", "http 523", "http 524", "timed out", "timeout", "connection", "overloaded", "rate limit"]
+        .iter()
+        .any(|m| e.contains(m))
+}
+
+/// Runs `call`, and again after 2, 6 and 15 seconds while it fails with a passing fault (stopping at once if
+/// the user cancels).
+fn complete_with_retries<T>(mut call: impl FnMut() -> Result<T, String>, cancel: &AtomicBool) -> Result<T, String> {
+    let mut result = call();
+    for pause in [2u64, 6, 15] {
+        match &result {
+            Err(e) if is_passing_fault(e) && !cancel.load(Ordering::SeqCst) => {
+                for _ in 0..pause * 5 {
+                    if cancel.load(Ordering::SeqCst) {
+                        return result;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                result = call();
+            }
+            _ => break,
+        }
+    }
+    result
+}
+
+/// The service's error with what to do about it, for the failures people meet.
+fn explain_failure(error: String) -> String {
+    let e = error.to_lowercase();
+    if e.contains("failed to allocate") || e.contains("out of memory") {
+        format!("{error}
+
+The model needs more memory than this computer has free. Choose a smaller model for Speakers in Preferences > AI Tasks, or use a cloud model.")
+    } else if is_passing_fault(&error) {
+        format!("{error}
+
+The service kept failing after several tries, which is usually a fault on its side. Try again in a few minutes, or choose another provider or model for Speakers in Preferences > AI Tasks.")
+    } else {
+        error
+    }
+}
+
 /// About the last 600 bytes of `text` before `offset`, from a word start, for the model to read as context.
 fn before_context(text: &str, offset: usize) -> Option<&str> {
     if offset == 0 {
@@ -505,8 +554,9 @@ pub(crate) fn detect(
             temperature: 0.0,
             max_tokens: 4096,
         };
-        // One more try for a passage that failed (a busy or slow service), then give up on that passage.
-        let reply = provider.complete(&req, &cfg.cfg).or_else(|_| provider.complete(&req, &cfg.cfg));
+        // Tries again, with pauses, when the service says it is busy or has a passing fault, then gives up on
+        // this passage.
+        let reply = complete_with_retries(|| provider.complete(&req, &cfg.cfg), cancel);
         match reply {
             Ok(reply) => {
                 in_a_row = 0;
@@ -534,11 +584,8 @@ pub(crate) fn detect(
                 failed += 1;
                 in_a_row += 1;
                 // The first passages failing means nothing will work (a wrong key, no connection): say why.
-                if in_a_row >= 2 && lines.is_empty() {
-                    return Err(e);
-                }
-                if in_a_row >= 4 {
-                    return Err(e);
+                if (in_a_row >= 2 && lines.is_empty()) || in_a_row >= 4 {
+                    return Err(explain_failure(e));
                 }
             }
         }
@@ -663,6 +710,21 @@ mod tests {
         assert_eq!(quote_spans(mixed).len(), 1);
         // An apostrophe is not an opening mark.
         assert!(quote_spans("It was the boys\u{2019} game, y\u{2019}know.").is_empty());
+    }
+
+    #[test]
+    fn only_passing_faults_are_tried_again() {
+        assert!(is_passing_fault("Provider returned HTTP 520"));
+        assert!(is_passing_fault("OpenAI chat HTTP 503: overloaded"));
+        assert!(is_passing_fault("operation timed out"));
+        assert!(!is_passing_fault("Ollama chat HTTP 500: ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate buffer"));
+        assert!(!is_passing_fault("HTTP 401 unauthorized"));
+        let tries = std::cell::Cell::new(0);
+        let cancel = AtomicBool::new(true);
+        let r: Result<(), String> = complete_with_retries(|| { tries.set(tries.get() + 1); Err("HTTP 520".into()) }, &cancel);
+        assert!(r.is_err());
+        assert_eq!(tries.get(), 1, "a cancelled run does not wait and try again");
+        assert!(explain_failure("x failed to allocate buffer".into()).contains("smaller model"));
     }
 
     #[test]

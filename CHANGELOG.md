@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.23.7] - 2026-10-19
+
+### Fixed
+
+- **Detect Speakers gave up on a passing service fault.** A busy or overloaded service (HTTP 429, 500, 502-504, Cloudflare's 520-524) or a lost connection is now tried again after 2, 6 and 15 seconds before the passage is counted as failed, so one hiccup at the start no longer ends the whole run. When it does fail, the message says what to do: a model too big for the computer's memory (an Ollama "failed to allocate buffer" error) points to choosing a smaller or cloud model for Speakers in Preferences > AI Tasks.
+
+---
+
 ## [2.23.6] - 2026-10-18
 
 ### Fixed
