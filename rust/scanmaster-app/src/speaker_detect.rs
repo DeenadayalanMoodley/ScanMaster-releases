@@ -48,7 +48,7 @@ Answer with JSON only, in the order the dialogue occurs: {\"lines\":[{\"speaker\
 /// quotation mark): the model only says who speaks each number, so a small model cannot garble the words and
 /// every quotation gets an answer.
 pub(crate) const INDEXED_PROMPT: &str = "You mark who is speaking in a story so that it can be read aloud with a different voice for each character. You are given one passage in which every quotation is numbered: a marker such as [#3] stands just before the opening quotation mark of quotation 3.\n\
-For every numbered quotation, say who speaks it. Work out the speaker from the context, in this order: a dialogue tag next to the quotation ('said Anna', 'Anna asked'); who is addressed in it or in the quotation before it; a character who has just acted or been mentioned in the same paragraph; then alternating lines between two characters in a conversation, and pronouns. A new paragraph starting with a quotation usually changes speaker. Use each character's full name as the story gives it, and always the same name for the same character. The characters already met are listed with the passage: use those names for them and add a name only for a new character. If it really cannot be told, use Unknown speaker. If a quotation is not someone speaking aloud (a title, a sign, a word in quotation marks, a thought), use Narrator.\n\
+For every numbered quotation, say who speaks it. Work out the speaker from the context, in this order: a dialogue tag next to the quotation ('said Anna', 'Anna asked'); who is addressed in it or in the quotation before it; a character who has just acted or been mentioned in the same paragraph; then alternating lines between two characters in a conversation, and pronouns. A new paragraph starting with a quotation usually changes speaker. Within one paragraph, a quotation that follows a short tag such as 'Dave asked quickly.' continues the same speaker's speech: give both parts to that speaker, and never leave a quotation out. Use each character's full name as the story gives it, and always the same name for the same character. The characters already met are listed with the passage: use those names for them and add a name only for a new character. If it really cannot be told, use Unknown speaker. If a quotation is not someone speaking aloud (a title, a sign, a word in quotation marks, a thought), use Narrator.\n\
 Answer with JSON only, covering every number: {\"speakers\":[{\"n\":1,\"speaker\":\"Name\"},{\"n\":2,\"speaker\":\"Name\"}]}.";
 
 /// About how much of the document goes to the model at a time. Small enough for a modest model to follow.
@@ -425,10 +425,64 @@ pub(crate) fn speakers_by_number(reply: &str) -> HashMap<usize, String> {
     out
 }
 
+/// Two quotations in one paragraph with only a short tag between them ("Where?" Dave asked. "Farmer thought...")
+/// are one person speaking in two parts: a change of speaker starts a new paragraph. Models often name the
+/// first part and miss or mislabel the second, so the second takes the first's speaker. A first part left
+/// unnamed takes the speaker of the second.
+pub(crate) fn carry_speakers_across_tags(passage: &str, quotes: &[Quote], named: &HashMap<usize, String>) -> HashMap<usize, String> {
+    let mut out = named.clone();
+    let is_character = |out: &HashMap<usize, String>, n: usize| out.get(&n).and_then(|raw| clean_name(raw)).is_some_and(|s| s != UNKNOWN);
+    for i in 1..quotes.len() {
+        let gap = &passage[quotes[i - 1].end.min(quotes[i].open)..quotes[i].open];
+        let gap = gap.trim_matches(|c: char| c.is_whitespace() || "\"\u{201C}\u{201D}\u{00AB}\u{00BB}\u{2018}\u{2019}".contains(c));
+        let one_tag = !gap.is_empty()
+            && gap.len() <= 120
+            && !gap.contains(['\n', '\r', '"', '\u{201C}', '\u{201D}', '\u{00AB}', '\u{00BB}'])
+            && gap.chars().filter(|c| matches!(c, '.' | '!' | '?')).count() <= 1
+            && gap.chars().any(char::is_alphabetic);
+        if !one_tag || has_own_tag(passage, &quotes[i], quotes.get(i + 1)) {
+            continue;
+        }
+        let (prev, cur) = (i, i + 1);
+        if is_character(&out, prev) {
+            let who = out[&prev].clone();
+            out.insert(cur, who);
+        } else if is_character(&out, cur) {
+            let who = out[&cur].clone();
+            out.insert(prev, who);
+        }
+    }
+    out
+}
+
+const SPEECH_VERBS: [&str; 30] = [
+    "said", "asked", "replied", "answered", "cried", "shouted", "whispered", "added", "continued", "called", "exclaimed", "murmured",
+    "muttered", "snapped", "demanded", "remarked", "observed", "explained", "suggested", "responded", "declared", "protested", "urged",
+    "growled", "laughed", "sighed", "says", "asks", "replies", "inquired",
+];
+
+/// Whether what follows `quote` up to the end of its sentence is a tag of its own ("said Bo."), which names who
+/// speaks it.
+fn has_own_tag(passage: &str, quote: &Quote, next: Option<&Quote>) -> bool {
+    let after = &passage[quote.end..];
+    let after = after.trim_start_matches(|c: char| "\"\u{201C}\u{201D}\u{00AB}\u{00BB}\u{2018}\u{2019}".contains(c));
+    let limit = next.map_or(after.len(), |n| n.open.saturating_sub(passage.len() - after.len()).min(after.len()));
+    let mut tail = &after[..limit];
+    if let Some(end) = tail.find(['\n', '\r', '.', '!', '?']) {
+        tail = &tail[..end];
+    }
+    if tail.len() > 70 {
+        return false;
+    }
+    let lower = tail.to_lowercase();
+    lower.split(|c: char| !c.is_alphabetic()).any(|w| SPEECH_VERBS.contains(&w))
+}
+
 /// The lines of a passage whose quotations were numbered: each quotation, with the speaker the model named for
 /// it ("Unknown speaker" if it left a number out; none for Narrator), placed in the document (`base` = the
 /// passage's UTF-16 position).
 pub(crate) fn indexed_lines(passage: &str, quotes: &[Quote], named: &HashMap<usize, String>, base: i32) -> Vec<SpokenLine> {
+    let named = &carry_speakers_across_tags(passage, quotes, named);
     quotes
         .iter()
         .enumerate()
@@ -710,6 +764,33 @@ mod tests {
         assert_eq!(quote_spans(mixed).len(), 1);
         // An apostrophe is not an opening mark.
         assert!(quote_spans("It was the boys\u{2019} game, y\u{2019}know.").is_empty());
+    }
+
+    #[test]
+    fn a_quotation_split_by_a_tag_is_found_in_both_parts() {
+        let text = "\"You've heard of von Peiplow, sir?\" Dave asked quickly. \"Farmer, here, thought the name sounded familiar to him. You know him, sir?\"\nThe Squadron Leader smiled.\n\"I've never met the dirty dog in person,\" he said. \"But I know of him, very much. And so do some three hundred and eighty-four thousand members.\"[1]";
+        let words: Vec<&str> = quote_spans(text).iter().map(|q| &text[q.start..q.end]).collect();
+        assert_eq!(words.len(), 4, "{words:?}");
+        assert!(words[1].starts_with("Farmer") && words[1].ends_with("sir?"));
+        assert!(words[3].starts_with("But I know"));
+    }
+
+    #[test]
+    fn the_second_part_of_a_speech_split_by_a_tag_has_the_first_parts_speaker() {
+        let text = "\"You've heard of him, sir?\" Dave asked quickly. \"Farmer thought the name sounded familiar.\"\n\"I never met him,\" the Leader said. \"But I know of him.\" He nodded. He smiled. \"Very well.\"";
+        let quotes = quote_spans(text);
+        assert_eq!(quotes.len(), 5);
+        let mut named = HashMap::new();
+        named.insert(1, "Dave".to_string());
+        named.insert(2, "Narrator".to_string()); // mislabelled
+        named.insert(3, "Squadron Leader".to_string());
+        // 4 left out by the model; 5 follows two sentences of narration, so is not carried over
+        let carried = carry_speakers_across_tags(text, &quotes, &named);
+        assert_eq!(carried[&2], "Dave");
+        assert_eq!(carried[&4], "Squadron Leader");
+        assert!(!carried.contains_key(&5), "a gap of several sentences is left to the model");
+        let lines = indexed_lines(text, &quotes, &named, 0);
+        assert_eq!(lines.iter().map(|l| l.speaker.as_str()).collect::<Vec<_>>(), vec!["Dave", "Dave", "Squadron Leader", "Squadron Leader", UNKNOWN]);
     }
 
     #[test]

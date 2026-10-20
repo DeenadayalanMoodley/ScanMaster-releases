@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.23.8] - 2026-10-20
+
+### Fixed
+
+- **Detect Speakers lost the second half of a speech split by a tag.** For `"You've heard of him, sir?" Dave asked quickly. "Farmer thought the name familiar."` the model often named the first part and missed or mislabelled the second. Two quotations in one paragraph with only a short tag between them are now one speaker's speech: the second takes the first's speaker (and a first part the model left unnamed takes the second's). It is not applied when the second quotation has a tag of its own (`"Hello," said Bo.`), nor across a new paragraph or several sentences of narration. The instructions to the model say the same.
+
+---
+
 ## [2.23.7] - 2026-10-19
 
 ### Fixed
