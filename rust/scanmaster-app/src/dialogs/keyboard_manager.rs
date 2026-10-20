@@ -67,6 +67,9 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("file.print", "Ctrl+P", "Print", "File"),
     ("file.print_preview", "", "Print preview", "File"),
     ("file.page_setup", "", "Page setup", "File"),
+    ("file.library_browse", "", "Browse and search online libraries", "File"),
+    ("file.library_open_folder", "", "Open library folder", "File"),
+    ("file.library_choose_folder", "", "Choose library folder", "File"),
     ("file.exit", "Alt+F4", "Exit", "File"),
     // Edit
     ("edit.undo", "Ctrl+Z", "Undo", "Edit"),

@@ -26,7 +26,7 @@ HELP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "help")
 # Reading order (also the previous/next order). The first is the welcome page.
 ORDER = [
     "index", "getting_started", "formatting", "scanning_ocr", "page_management",
-    "speech_navigation", "comments_and_review", "ai_features", "preferences",
+    "speech_navigation", "comments_and_review", "ai_features", "library", "preferences",
     "keyboard_manager", "keyboard_shortcuts", "system_requirements",
 ]
 COPYRIGHT = "&copy; 2026 Deenadayalan Moodley. All rights reserved."

@@ -35,6 +35,10 @@
   <param name="Local" value="ai_features.html">
 </object>
 <li><object type="text/sitemap">
+  <param name="Name" value="Online Library">
+  <param name="Local" value="library.html">
+</object>
+<li><object type="text/sitemap">
   <param name="Name" value="Keyboard Manager and Profiles">
   <param name="Local" value="keyboard_manager.html">
 </object>

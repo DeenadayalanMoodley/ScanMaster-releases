@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.24.0] - 2026-10-20
+
+### Added
+
+- **File > Library: find, read about, preview and download books from an online library.** The first library is Project Gutenberg (no account needed). *Browse and search online libraries…* has a Category box (Popular, Latest, Random, the library's home page, 23 subjects and 18 languages), a Search box, a list of books and categories (Enter on a category opens it; Back and Next page move through results), and a Description box with the library's summary, author, subjects and formats. **Preview** opens the first part of the book as an unsaved tab; **Read** downloads it into the library folder and opens it; **Download** only saves it (as `Author\Title.epub`, with a progress report, Stop to cancel, and a half-finished file never left behind); **Library folder** opens the folder. *Choose library folder…* and *Open library folder* are in the same submenu. Built on a general OPDS catalogue reader, so more libraries (Standard Ebooks, Internet Archive, any OPDS address) can be added next; signing in and Bookshare (which needs a partner key from Bookshare) are not in yet. A new help page, *Online Library*, explains it.
+
+---
+
 ## [2.23.9] - 2026-10-20
 
 ### Fixed

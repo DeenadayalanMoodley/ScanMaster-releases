@@ -23,6 +23,7 @@
 
 mod escl_trust;
 mod job_mailbox;
+mod library;
 mod menu_bar_check;
 mod speaker_detect;
 mod addon_manager;
@@ -161,6 +162,9 @@ const ID_FILE_PRINT: usize = 1019;
 const ID_FILE_EXPORT_AS: usize = 1020;
 const ID_FILE_UPLOAD_AI: usize = 1021;
 const ID_FILE_PROPERTIES: usize = 1022;
+const ID_FILE_LIBRARY_BROWSE: usize = 1023;
+const ID_FILE_LIBRARY_OPEN_FOLDER: usize = 1024;
+const ID_FILE_LIBRARY_CHOOSE_FOLDER: usize = 1025;
 /// Up to 20 Recent Files menu entries, one ID per slot, matching the
 /// C# `MainWindow`'s own `_recentFiles.Count > 20` cap.
 const ID_FILE_RECENT_BASE: usize = 1960;
@@ -2148,6 +2152,11 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(file_menu, ID_FILE_PRINT_PREVIEW, "Print Pre&view");
         append_str(file_menu, ID_FILE_PRINT, "&Print…\tCtrl+P");
         append_sep(file_menu);
+        let library_menu = CreatePopupMenu_checked();
+        append_str(library_menu, ID_FILE_LIBRARY_BROWSE, "&Browse and search online libraries…");
+        append_str(library_menu, ID_FILE_LIBRARY_OPEN_FOLDER, "&Open library folder");
+        append_str(library_menu, ID_FILE_LIBRARY_CHOOSE_FOLDER, "&Choose library folder…");
+        append_popup(file_menu, library_menu, "&Library");
         let recent_menu = CreatePopupMenu_checked();
         RECENT_FILES_MENU.with(|cell| *cell.borrow_mut() = Some(recent_menu));
         append_popup(file_menu, recent_menu, "Recent &Files");
@@ -2529,6 +2538,8 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("file.save_as", ID_FILE_SAVE_AS), ("file.export_as", ID_FILE_EXPORT_AS), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB),
     ("file.print", ID_FILE_PRINT), ("file.print_preview", ID_FILE_PRINT_PREVIEW),
     ("file.page_setup", ID_FILE_PAGE_SETUP), ("file.exit", ID_FILE_EXIT),
+    ("file.library_browse", ID_FILE_LIBRARY_BROWSE), ("file.library_open_folder", ID_FILE_LIBRARY_OPEN_FOLDER),
+    ("file.library_choose_folder", ID_FILE_LIBRARY_CHOOSE_FOLDER),
     ("file.batch_document_convert", ID_FILE_BATCH_CONVERT), ("file.upload_to_ai", ID_FILE_UPLOAD_AI), ("file.properties", ID_FILE_PROPERTIES),
     ("file.split_and_convert", ID_FILE_SPLIT_CONVERT),
 
@@ -3184,6 +3195,7 @@ fn run_app(
                 || dialogs::scan::route_scan_is_dialog_message(&msg)
                 || dialogs::split_convert::route_split_convert_is_dialog_message(&msg)
                 || dialogs::speaker_detect::route_speaker_detect_is_dialog_message(&msg)
+                || dialogs::library::route_library_is_dialog_message(&msg)
                 || dialogs::batch_document_convert::route_batch_document_convert_is_dialog_message(&msg)
                 || dialogs::print_preview::route_print_preview_is_dialog_message(&msg)
                 || dialogs::batch_audio::route_batch_audio_is_dialog_message(&msg)
@@ -8853,6 +8865,9 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
     match id {
         ID_FILE_NEW => do_file_new(hwnd),
+        ID_FILE_LIBRARY_BROWSE => dialogs::library::show_library_dialog(hwnd),
+        ID_FILE_LIBRARY_OPEN_FOLDER => dialogs::library::open_library_folder(),
+        ID_FILE_LIBRARY_CHOOSE_FOLDER => dialogs::library::choose_library_folder(hwnd),
         ID_FILE_OPEN => do_file_open(hwnd),
         ID_FILE_SAVE => do_file_save(hwnd),
         ID_FILE_SAVE_AS => do_file_save_as(hwnd),
