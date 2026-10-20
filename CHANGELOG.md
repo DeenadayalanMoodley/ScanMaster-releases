@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.23.9] - 2026-10-20
+
+### Fixed
+
+- **Saving as audio failed with "Speak failed: Invalid HTTP status. (0x80004005)".** With an online (natural) voice, the voice's web service sometimes answers a request with an error, more often when several parts are rendered at once. A part that fails that way, or with "Timer Expired", a timeout or a lost connection, is now tried again after 3, 8 and 20 seconds before the export gives up. Each retry is written to the log (AudioExport).
+
+---
+
 ## [2.23.8] - 2026-10-20
 
 ### Fixed

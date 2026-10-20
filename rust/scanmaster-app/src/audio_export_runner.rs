@@ -283,9 +283,9 @@ impl RenderContext {
                 // SAPI applies the volume itself.
                 let wav = if tagged {
                     let (xml, _, _) = scanmaster_core::sapi_xml::to_sapi_xml(text, open_tags);
-                    crate::synthesize_sapi5_to_wav_with_voice(&xml, rate, volume, voice_id, true)?
+                    with_online_retries(|| crate::synthesize_sapi5_to_wav_with_voice(&xml, rate, volume, voice_id, true))?
                 } else {
-                    crate::synthesize_sapi5_to_wav_with_voice(text, rate, volume, voice_id, false)?
+                    with_online_retries(|| crate::synthesize_sapi5_to_wav_with_voice(text, rate, volume, voice_id, false))?
                 };
                 let audio = scanmaster_core::audio_export::read_wav(&wav)?;
                 return Ok((audio.samples, audio.sample_rate));
@@ -1172,4 +1172,47 @@ pub(crate) fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
     }
     zip.finish().map_err(|e| e.to_string())?;
     Ok(zip_path)
+}
+
+/// Whether a speech failure is the online service having a passing fault (an "online" voice behind a SAPI
+/// adapter talks to a web service): a bad HTTP answer, a timer that expired, a lost connection.
+pub(crate) fn is_online_fault(error: &str) -> bool {
+    let e = error.to_lowercase();
+    ["invalid http status", "timer expired", "timed out", "timeout", "http", "connection", "network", "service unavailable", "0x80004005"].iter().any(|m| e.contains(m))
+}
+
+/// Runs a render again, after 3, 8 and 20 seconds, while it fails with a passing fault of an online voice.
+/// (Parts are rendered several at a time, which an online service sometimes answers with an error.)
+pub(crate) fn with_online_retries<T>(mut render: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut result = render();
+    for (n, pause) in [3u64, 8, 20].into_iter().enumerate() {
+        match &result {
+            Err(e) if is_online_fault(e) => {
+                scanmaster_core::logging::log_warn("AudioExport", &format!("the voice failed ({e}); trying again in {pause} s (try {} of 3)", n + 1));
+                std::thread::sleep(std::time::Duration::from_secs(pause));
+                result = render();
+            }
+            _ => break,
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod online_retry_tests {
+    use super::*;
+
+    #[test]
+    fn online_service_faults_are_recognised_and_retried() {
+        assert!(is_online_fault("Speak failed: Invalid HTTP status. (0x80004005)"));
+        assert!(is_online_fault("Speak failed: Timer Expired"));
+        assert!(!is_online_fault("SetBaseStream failed: The parameter is incorrect. (0x80070057)"));
+        let tries = std::cell::Cell::new(0);
+        let r: Result<u8, String> = with_online_retries(|| {
+            tries.set(tries.get() + 1);
+            if tries.get() < 2 { Err("Invalid HTTP status".into()) } else { Ok(7) }
+        });
+        assert_eq!(r, Ok(7));
+        assert_eq!(tries.get(), 2);
+    }
 }
