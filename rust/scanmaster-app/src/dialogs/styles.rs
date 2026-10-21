@@ -58,10 +58,34 @@ thread_local! {
 /// bindings (same class of gap as `speech_settings.rs`'s `TBM_GETPOS`).
 const CB_SELECTSTRING: u32 = 0x014D;
 
+/// The style of the text at the caret, so the list can open on it: the character style the caret is in (whose
+/// whole stretch is then selected, so what Apply changes is exactly that stretch, and said aloud), else the
+/// paragraph's style.
+fn style_at_caret() -> Option<String> {
+    crate::with_active_editor(|editor| {
+        if let Some(said) = crate::char_styles::select_stretch(editor) {
+            crate::announce_for_screen_reader(said);
+            let pos = editor.selection().start.min(editor.selection().end);
+            return crate::char_styles::stretch_in(&editor.char_style_ranges(), pos).map(|(_, _, name)| name);
+        }
+        let pos = editor.selection().start;
+        editor
+            .paragraph_style_ranges()
+            .into_iter()
+            .find(|(s, e, _)| *s <= pos && pos <= *e)
+            .map(|(_, _, name)| name)
+    })
+    .flatten()
+}
+
 pub(crate) fn show_styles_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
+    let current = style_at_caret();
     let hwnd = ensure_dialog();
     populate_styles(hwnd);
+    if let Some(name) = current {
+        select_style_in_list(hwnd, &name);
+    }
     framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);

@@ -5,6 +5,18 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.26.1] - 2026-10-21
+
+### Fixed
+
+- **The Styles list did not show which style the cursor is in, and a character style's extent was unknown.** Apply Style (Ctrl+Shift+S) and Styles… now open with the style at the cursor selected in the list: the character style the cursor is in (Speaker 3, say) or else the paragraph's style. When the cursor is in a character style, its whole stretch is also selected and read out (its name, how many characters, and its first and last words), so what Apply changes is exactly that stretch, and you know where it starts and ends.
+
+### Added
+
+- **Format > Character Style > Select This Stretch** selects the whole stretch of the character style the cursor is in and says what it is, without opening a dialog (it can be given a shortcut in the Keyboard Manager).
+
+---
+
 ## [2.26.0] - 2026-10-21
 
 ### Added

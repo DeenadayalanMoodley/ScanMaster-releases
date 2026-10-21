@@ -99,6 +99,46 @@ pub(crate) fn remove(editor: &dyn crate::editor_backend::EditorBackend) {
     }
 }
 
+/// The stretch in a character style that holds `position` (or ends right there, when nothing starts there):
+/// (start, end, style name), from the editor's character style ranges.
+pub(crate) fn stretch_in(ranges: &[(i32, i32, String)], position: i32) -> Option<(i32, i32, String)> {
+    ranges
+        .iter()
+        .find(|(s, e, _)| *s <= position && position < *e)
+        .or_else(|| ranges.iter().find(|(_, e, _)| *e == position))
+        .cloned()
+}
+
+/// Words to say what a stretch is, so its extent is known without seeing it: `Speaker 3, 42 characters, from
+/// "The first words of it" to "the last words"`.
+pub(crate) fn describe_stretch(editor: &dyn crate::editor_backend::EditorBackend, start: i32, end: i32, name: &str) -> String {
+    use crate::editor_backend::SelectionRange;
+    let text = editor.text_range(SelectionRange { start, end }).replace(['\r', '\n'], " ");
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let take = |it: Vec<&str>| it.join(" ");
+    let first = take(words.iter().take(4).copied().collect());
+    let last = take(words.iter().rev().take(4).rev().copied().collect());
+    if words.len() <= 8 || first == last {
+        format!("{name}, {} characters: \"{}\"", end - start, words.join(" "))
+    } else {
+        format!("{name}, {} characters, from \"{first}\" to \"{last}\"", end - start)
+    }
+}
+
+/// Selects the whole stretch in a character style that the caret is in, and says what it is. `None` if the caret
+/// is not in one.
+pub(crate) fn select_stretch(editor: &dyn crate::editor_backend::EditorBackend) -> Option<String> {
+    use crate::editor_backend::SelectionRange;
+    let sel = editor.selection();
+    let (start, end) = (sel.start.min(sel.end), sel.start.max(sel.end));
+    let (s, e, name) = stretch_in(&editor.char_style_ranges(), start)?;
+    // A selection that already covers it, or more, is left as it is.
+    if !(start <= s && end >= e && end > start) {
+        editor.set_selection(SelectionRange { start: s, end: e });
+    }
+    Some(describe_stretch(editor, s, e, &name))
+}
+
 thread_local! {
     /// The character style the cursor was last in, for the announcement.
     static LAST_AT_CARET: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -116,4 +156,29 @@ pub(crate) fn entered_style(editor: &dyn crate::editor_backend::EditorBackend) -
         *last = now.clone();
         if changed { now } else { None }
     })
+}
+
+#[cfg(test)]
+mod stretch_tests {
+    use super::stretch_in;
+
+    fn ranges() -> Vec<(i32, i32, String)> {
+        vec![(10, 20, "Speaker 1".into()), (20, 30, "Speaker 2".into()), (40, 50, "Speaker 3".into())]
+    }
+
+    #[test]
+    fn the_stretch_holding_the_caret_is_found() {
+        assert_eq!(stretch_in(&ranges(), 15), Some((10, 20, "Speaker 1".into())));
+        assert_eq!(stretch_in(&ranges(), 10), Some((10, 20, "Speaker 1".into())));
+        // Where one ends and the next begins, the one that begins.
+        assert_eq!(stretch_in(&ranges(), 20), Some((20, 30, "Speaker 2".into())));
+    }
+
+    #[test]
+    fn the_caret_just_after_a_stretch_still_belongs_to_it_but_further_on_does_not() {
+        assert_eq!(stretch_in(&ranges(), 50), Some((40, 50, "Speaker 3".into())));
+        assert_eq!(stretch_in(&ranges(), 35), None);
+        assert_eq!(stretch_in(&ranges(), 5), None);
+        assert_eq!(stretch_in(&[], 5), None);
+    }
 }

@@ -341,6 +341,7 @@ const ID_FORMAT_CHAR_SPEAKER4: usize = 1443;
 const ID_FORMAT_CHAR_STYLES: usize = 1444;
 const ID_FORMAT_CHAR_REMOVE: usize = 1445;
 const ID_FORMAT_CHAR_IMAGE_DESCRIPTION: usize = 1446;
+const ID_FORMAT_CHAR_SELECT: usize = 1447;
 
 // Tools menu. Word Count and Sort Lines are REAL, both composed from
 // existing text-op primitives (`get_text_range`/`replace_range`) with no
@@ -706,7 +707,7 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
     Some(match id {
         ID_INSERT_HYPERLINK | ID_LINK_OPEN | ID_LINK_EDIT | ID_INSERT_HYPERLINKS_LIST | ID_LINK_SELECT | ID_LINK_COPY_ADDRESS
         | ID_LINK_CUT | ID_LINK_COPY | ID_LINK_DELETE | ID_LINK_REMOVE => ("Hyperlinks", |c| c.hyperlinks),
-        ID_FORMAT_CHAR_STYLES | ID_TOOLS_DETECT_SPEAKERS => ("Character styles", |c| c.character_styles),
+        ID_FORMAT_CHAR_STYLES | ID_FORMAT_CHAR_SELECT | ID_TOOLS_DETECT_SPEAKERS => ("Character styles", |c| c.character_styles),
         ID_INSERT_EQUATION | ID_INSERT_EXPLORE_EQUATION => ("Equations", |c| c.math),
         ID_INSERT_BOOKMARK_INSERT | ID_INSERT_BOOKMARK_NEXT | ID_INSERT_BOOKMARK_PREV | ID_INSERT_BOOKMARK_MANAGE => ("Bookmarks", |c| c.bookmarks),
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
@@ -2550,6 +2551,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("format.char_speaker1", ID_FORMAT_CHAR_SPEAKER1), ("format.char_speaker2", ID_FORMAT_CHAR_SPEAKER2),
     ("format.char_speaker3", ID_FORMAT_CHAR_SPEAKER3), ("format.char_speaker4", ID_FORMAT_CHAR_SPEAKER4),
     ("format.char_styles", ID_FORMAT_CHAR_STYLES), ("format.char_remove", ID_FORMAT_CHAR_REMOVE),
+    ("format.char_select", ID_FORMAT_CHAR_SELECT),
     ("format.char_image_description", ID_FORMAT_CHAR_IMAGE_DESCRIPTION),
     ("edit.delete", ID_EDIT_DELETE), ("edit.delete_prev_char", ID_EDIT_DELETE_PREV_CHAR),
     ("edit.delete_word", ID_EDIT_DELETE_WORD), ("edit.delete_prev_word", ID_EDIT_DELETE_PREV_WORD),
@@ -2787,6 +2789,7 @@ unsafe fn char_style_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
     append_sep(menu);
     append_str(menu, ID_FORMAT_CHAR_STYLES, "&Other Character Styles…");
     append_str(menu, ID_FORMAT_CHAR_REMOVE, "&Remove Character Style");
+    append_str(menu, ID_FORMAT_CHAR_SELECT, "Select &This Stretch");
     menu
 }
 
@@ -9056,6 +9059,10 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             }
         }
         ID_FORMAT_CHAR_STYLES => dialogs::styles::show_styles_dialog(hwnd),
+        ID_FORMAT_CHAR_SELECT => {
+            let said = with_active_editor(|editor| char_styles::select_stretch(editor)).flatten();
+            announce_for_screen_reader(said.unwrap_or_else(|| "The cursor is not in a character style".to_string()));
+        }
         ID_FORMAT_CHAR_REMOVE => {
             with_active_editor(|editor| char_styles::remove(editor));
             announce_for_screen_reader("Character style removed".to_string());

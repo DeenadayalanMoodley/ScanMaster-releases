@@ -87,6 +87,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("format.char_speaker4", "Ctrl+Alt+Shift+D4", "Character style Speaker 4", "Format"),
     ("format.char_styles", "", "Other character styles", "Format"),
     ("format.char_remove", "Ctrl+Alt+Shift+D0", "Remove character style", "Format"),
+    ("format.char_select", "", "Select the character style stretch", "Format"),
     ("format.char_image_description", "Ctrl+Alt+Shift+D5", "Character style Image Description", "Format"),
     ("edit.delete", "", "Delete (the selection or the next character)", "Edit"),
     ("edit.delete_prev_char", "", "Delete previous character", "Edit"),
