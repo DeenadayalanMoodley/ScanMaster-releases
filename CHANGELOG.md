@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.25.0] - 2026-10-21
+
+### Added
+
+- **Library: the Internet Archive, and libraries of your own.** The Library window now has a second built-in library, the Internet Archive: ready-made lists (Popular, Latest, Project Gutenberg copies, American libraries, 23 subjects, 6 languages), a search of titles, authors and subjects, the item's description, and download or preview of the text (scans are saved as plain text tidied into paragraphs; small EPUBs as EPUB; borrow-only books and huge page-picture EPUBs are not offered). **Add library** takes the address of any OPDS catalogue (a Calibre server, Feedbooks, a public library) with an optional user name and password, learns how to search it from its first page, and lists it in the Library box; **Sign in** corrects the sign-in and **Remove library** takes it off. Passwords are kept protected on this computer and sent only to the library's own site, and are refused for plain `http://` addresses. Bookshare is still not included (it needs a partner key from Bookshare). The *Online Library* help page covers it.
+
+---
+
 ## [2.24.0] - 2026-10-20
 
 ### Added
