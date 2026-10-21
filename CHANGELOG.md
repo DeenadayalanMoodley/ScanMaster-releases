@@ -11,6 +11,10 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 - **The Styles list did not show which style the cursor is in, and a character style's extent was unknown.** Apply Style (Ctrl+Shift+S) and Styles… now open with the style at the cursor selected in the list: the character style the cursor is in (Speaker 3, say) or else the paragraph's style. When the cursor is in a character style, its whole stretch is also selected and read out (its name, how many characters, and its first and last words), so what Apply changes is exactly that stretch, and you know where it starts and ends.
 
+### Changed
+
+- **The ScanMaster.exe launcher now carries version information and a manifest** (name, company, version, "run as the current user"). It had none, and Windows Defender's machine-learning check wrongly called the bare launcher a trojan (Trojan:Win32/Bearfoos.A!ml). If Defender still reports ScanMaster.exe, it is that same false alarm: choose Allow, or send the file to Microsoft at https://www.microsoft.com/wdsi/filesubmission.
+
 ### Added
 
 - **Format > Character Style > Select This Stretch** selects the whole stretch of the character style the cursor is in and says what it is, without opening a dialog (it can be given a shortcut in the Keyboard Manager).
