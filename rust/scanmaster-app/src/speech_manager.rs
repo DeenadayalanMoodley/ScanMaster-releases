@@ -457,6 +457,8 @@ pub(crate) struct StyledTextBlock {
     pub math: Option<String>,
     /// What to say instead of the stretch's text (an image: its alt text).
     pub say: Option<String>,
+    /// Where the voice sits between the speakers, -1.0 (left) to 1.0 (right); 0 = the profile's.
+    pub pan: f32,
 }
 
 /// Real port of C#'s `MainWindow.BuildStyledBlocksNative`: walks the
@@ -510,7 +512,7 @@ pub(crate) fn build_styled_blocks(
         // voice/rate override) used to be silently skipped entirely -
         // this condition originally only asked "does this style change
         // voice or rate", which a pause-only style answers "no" to.
-        if voice_id.is_none() && rate.is_none() && elem.pause_before_ms == 0 && elem.pause_after_ms == 0 && elem.effects.is_no_op() {
+        if voice_id.is_none() && rate.is_none() && elem.pause_before_ms == 0 && elem.pause_after_ms == 0 && elem.effects.is_no_op() && elem.pan == 0.0 {
             continue;
         }
         blocks.push(StyledTextBlock {
@@ -520,6 +522,7 @@ pub(crate) fn build_styled_blocks(
             effects: elem.effects,
             math: None,
             say: None,
+            pan: elem.pan,
         });
     }
     // Character (inline) styles - each speaker in a dialogue - inside
@@ -541,6 +544,7 @@ pub(crate) fn build_styled_blocks(
             effects: elem.effects,
             math: None,
             say: None,
+            pan: elem.pan,
         });
     }
     overlay_styled_blocks(blocks, inline)
@@ -564,6 +568,7 @@ pub(crate) fn with_math_blocks(editor: &dyn EditorBackend, start_from: i32, bloc
             voice_id: around.and_then(|b| b.voice_id.clone()),
             rate: around.and_then(|b| b.rate),
             effects: around.map(|b| b.effects).unwrap_or_default(),
+            pan: around.map_or(0.0, |b| b.pan),
             math: Some(mathml),
             ..Default::default()
         });
@@ -603,6 +608,7 @@ pub(crate) fn with_image_blocks(
             voice_id: around.and_then(|b| b.voice_id.clone()),
             rate: around.and_then(|b| b.rate),
             effects: around.map(|b| b.effects).unwrap_or_default(),
+            pan: around.map_or(0.0, |b| b.pan),
             pause_before_ms: look.map_or(0, |l| l.pause_before_ms),
             pause_after_ms: look.map_or(0, |l| l.pause_after_ms),
             say: Some(format!("Image: {alt}")),
@@ -651,6 +657,7 @@ pub(crate) fn overlay_styled_blocks(paragraphs: Vec<StyledTextBlock>, mut inline
                 effects: p.effects,
                 math: None,
                 say: None,
+                pan: p.pan,
             });
         }
     }
@@ -772,6 +779,7 @@ pub(crate) fn test_voice(engine: &str, voice_id: &str, text: &str, effects: scan
         effects: Default::default(),
         math: None,
         say: None,
+        pan: 0.0,
     };
     let text = text.to_string();
     std::thread::spawn(move || speak_multi_engine_with_tracking(engine, text, 0, 0, cancel, output, rate, vec![block]));
@@ -892,7 +900,7 @@ pub(crate) fn speak_multi_engine_with_tracking(
                 crate::post_speech_caret_update(hwnd_raw, chunk_offset + words[idx - 1].1 as i32);
             }
         };
-        match player.play_chunk_tracked(&chunk.pcm, chunk.rate, &cancel, &SPEECH_PAUSED, &mut on_progress) {
+        match player.play_chunk_tracked(&chunk.pcm, chunk.rate, chunk.pan, &cancel, &SPEECH_PAUSED, &mut on_progress) {
             Ok(true) => break,
             Ok(false) => {}
             Err(e) => {
@@ -902,7 +910,7 @@ pub(crate) fn speak_multi_engine_with_tracking(
         }
         if chunk.pause_ms > 0 {
             let silence = vec![0.0f32; (chunk.rate as usize * chunk.pause_ms as usize) / 1000];
-            if let Ok(true) = player.play_chunk_tracked(&silence, chunk.rate, &cancel, &SPEECH_PAUSED, &mut |_| {}) {
+            if let Ok(true) = player.play_chunk_tracked(&silence, chunk.rate, None, &cancel, &SPEECH_PAUSED, &mut |_| {}) {
                 break;
             }
         }
@@ -943,6 +951,8 @@ struct RenderedChunk {
     pause_ms: i32,
     /// How long rendering took, ms.
     render_ms: u128,
+    /// Where this piece sits between the speakers (its style's), if it has a position of its own.
+    pan: Option<f32>,
 }
 
 /// Renders `chunks` of `text` with `engine`, in order, into `tx` (which
@@ -1151,7 +1161,8 @@ fn render_chunks(
             let mut chain = scanmaster_core::audio_effects::build_chain(sample_rate, 1, &effects);
             scanmaster_core::audio_effects::apply_chain(&mut chain, &mut pcm, 1);
         }
-        let chunk = RenderedChunk { start, pcm, rate: sample_rate, words, pause_ms: pauses[i].max(pending_pause), render_ms: render_started.elapsed().as_millis() };
+        let pan = style.map(|b| b.pan).filter(|p| *p != 0.0);
+        let chunk = RenderedChunk { start, pcm, rate: sample_rate, words, pause_ms: pauses[i].max(pending_pause), render_ms: render_started.elapsed().as_millis(), pan };
         pending_pause = 0;
         if tx.send(Ok(chunk)).is_err() {
             break; // playback stopped
@@ -2860,6 +2871,7 @@ mod plan_pieces_tests {
             effects: Default::default(),
             math: None,
             say: None,
+            pan: 0.0,
         }];
         let (chunks, styles, pauses) = plan_pieces(text, &blocks, "sentence", 100, 300);
         let pieces: Vec<String> = chunks.iter().map(|&(s, e)| String::from_utf16_lossy(&units[s as usize..e as usize]).trim().to_string()).collect();
@@ -2880,7 +2892,7 @@ mod overlay_tests {
     use super::*;
 
     fn block(s: i32, e: i32, voice: &str, before: i32, after: i32) -> StyledTextBlock {
-        StyledTextBlock { rel_start: s, rel_end: e, voice_id: Some(voice.into()), rate: None, pause_before_ms: before, pause_after_ms: after, effects: Default::default(), math: None, say: None }
+        StyledTextBlock { rel_start: s, rel_end: e, voice_id: Some(voice.into()), rate: None, pause_before_ms: before, pause_after_ms: after, effects: Default::default(), math: None, say: None, pan: 0.0 }
     }
 
     /// Two speakers inside a narrated paragraph: the paragraph is cut around

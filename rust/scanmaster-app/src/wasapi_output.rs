@@ -350,6 +350,7 @@ impl WasapiSession {
         &self,
         samples: &[f32],
         input_sample_rate: u32,
+        pan_override: Option<f32>,
         cancel: &std::sync::atomic::AtomicBool,
         paused: &std::sync::atomic::AtomicBool,
         on_progress: &mut dyn FnMut(usize),
@@ -361,8 +362,9 @@ impl WasapiSession {
                 let mut chain = build_chain(input_sample_rate, 1, effects);
                 apply_chain(&mut chain, &mut mono, 1);
             }
+            let pan = pan_override.unwrap_or(self.pan);
             let (panned, panned_channels) =
-                if self.pan != 0.0 { (pan_mono_to_stereo(&mono, self.pan), 2usize) } else { (mono, 1usize) };
+                if pan != 0.0 { (pan_mono_to_stereo(&mono, pan), 2usize) } else { (mono, 1usize) };
             let mut with_volume = panned;
             apply_volume(&mut with_volume, self.volume);
             let resampled = resample(&with_volume, panned_channels, input_sample_rate, self.device_rate);

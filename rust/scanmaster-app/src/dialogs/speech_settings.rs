@@ -94,6 +94,30 @@ pub(crate) const SS_ID_ELEM_PAUSE_AFTER: i32 = 4234;
 /// Element Style persists it.
 pub(crate) const SS_ID_ELEM_EFFECTS_BTN: i32 = 4238;
 pub(crate) const SS_ID_OUTPUT_COMBO: i32 = 4239;
+/// Where the voice sits between the left and right speakers: the profile's (the narrator's), and each
+/// document element's own (a Speaker style, say). -10 (all left) to +10 (all right), 0 the centre.
+pub(crate) const SS_ID_PAN_SLIDER: i32 = 4240;
+pub(crate) const SS_ID_PAN_LABEL: i32 = 4241;
+pub(crate) const SS_ID_ELEM_PAN_SLIDER: i32 = 4242;
+pub(crate) const SS_ID_ELEM_PAN_LABEL: i32 = 4243;
+
+/// The words for a pan slider position: "Centre", "Left 30%", "Right 70%".
+pub(crate) fn pan_text(position: i32) -> String {
+    match position.clamp(-10, 10) {
+        0 => "Centre".to_string(),
+        v if v < 0 => format!("Left {}%", -v * 10),
+        v => format!("Right {}%", v * 10),
+    }
+}
+
+/// A pan slider position (-10..10) as the pan the audio uses (-1.0 left .. 1.0 right).
+pub(crate) fn pan_of_position(position: i32) -> f32 {
+    position.clamp(-10, 10) as f32 / 10.0
+}
+
+pub(crate) fn position_of_pan(pan: f32) -> i32 {
+    (pan.clamp(-1.0, 1.0) * 10.0).round() as i32
+}
 
 const PRON_SCOPES: [&str; 3] = ["global", "engine:SAPI5", "language:en-US"];
 
@@ -355,6 +379,15 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     super::output_device::fill(output_combo, None);
     voice_group.push(output_combo);
 
+    // Stereo position of this profile's voice (the narrator).
+    voice_group.push(framework::control(hwnd, instance, &static_class, "Pan (&left to right):", 0, 366, 330, 250, 18, 0));
+    let pan_slider = framework::control(hwnd, instance, &trackbar_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* TBS_AUTOTICKS */,
+        366, 350, 200, 24, SS_ID_PAN_SLIDER);
+    voice_group.push(pan_slider);
+    voice_group.push(framework::control(hwnd, instance, &static_class, "Centre", 0, 572, 354, 100, 18, SS_ID_PAN_LABEL));
+    set_pan_range(pan_slider);
+
     // ── Pronunciation tab ────────────────────────────────────────────
     pron_group.push(framework::control(hwnd, instance, &static_class, "&Scope:", 0, 24, 40, 60, 18, 0));
     let scope_combo = framework::control(hwnd, instance, &combobox_class, "",
@@ -423,6 +456,13 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     elem_group.push(framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 555, 94, 60, 22, SS_ID_ELEM_PAUSE_BEFORE));
     elem_group.push(framework::control(hwnd, instance, &static_class, "Pause a&fter (ms):", 0, 440, 126, 110, 18, 0));
     elem_group.push(framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 555, 124, 60, 22, SS_ID_ELEM_PAUSE_AFTER));
+    elem_group.push(framework::control(hwnd, instance, &static_class, "Pan (&left to right):", 0, 440, 156, 215, 18, 0));
+    let elem_pan_slider = framework::control(hwnd, instance, &trackbar_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* TBS_AUTOTICKS */,
+        440, 172, 150, 24, SS_ID_ELEM_PAN_SLIDER);
+    elem_group.push(elem_pan_slider);
+    elem_group.push(framework::control(hwnd, instance, &static_class, "Centre", 0, 594, 176, 66, 18, SS_ID_ELEM_PAN_LABEL));
+    set_pan_range(elem_pan_slider);
 
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
@@ -960,6 +1000,7 @@ fn refresh_elem_list(hwnd: HWND) {
         for s in &styles {
             let voice_label = if s.voice_id.is_empty() { "profile default".to_string() } else { s.voice_id.clone() };
             let mut display = format!("{}: {}, rate {}, vol {}, pitch {}", s.element, voice_label, s.rate, s.volume, s.pitch);
+            if s.pan != 0.0 { display.push_str(&format!(", pan {}", pan_text(position_of_pan(s.pan)).to_lowercase())); }
             if s.pause_before_ms > 0 { display.push_str(&format!(", pause before {}ms", s.pause_before_ms)); }
             if s.pause_after_ms > 0 { display.push_str(&format!(", pause after {}ms", s.pause_after_ms)); }
             let wide = framework::to_wide(&display);
@@ -1034,6 +1075,56 @@ fn selected_elem_voice_id(hwnd: HWND) -> String {
     }
 }
 
+/// A pan slider runs from -10 (left) to +10 (right), a step every 10%.
+fn set_pan_range(slider: HWND) {
+    use windows::Win32::UI::Controls::{TBM_SETRANGEMAX, TBM_SETRANGEMIN};
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+    unsafe {
+        let _ = SendMessageW(slider, TBM_SETRANGEMIN, Some(windows::Win32::Foundation::WPARAM(1)), Some(windows::Win32::Foundation::LPARAM(-10)));
+        let _ = SendMessageW(slider, TBM_SETRANGEMAX, Some(windows::Win32::Foundation::WPARAM(1)), Some(windows::Win32::Foundation::LPARAM(10)));
+    }
+}
+
+/// Puts a pan on its slider and says it in the label beside it.
+fn pan_slider_set(hwnd: HWND, slider_id: i32, label_id: i32, pan: f32) {
+    use windows::Win32::UI::Controls::TBM_SETPOS;
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, SetWindowTextW};
+    let position = position_of_pan(pan);
+    unsafe {
+        if let Ok(slider) = GetDlgItem(Some(hwnd), slider_id) {
+            let _ = SendMessageW(slider, TBM_SETPOS, Some(windows::Win32::Foundation::WPARAM(1)), Some(windows::Win32::Foundation::LPARAM(position as isize)));
+        }
+        if let Ok(label) = GetDlgItem(Some(hwnd), label_id) {
+            let wide = framework::to_wide(&pan_text(position));
+            let _ = SetWindowTextW(label, PCWSTR(wide.as_ptr()));
+        }
+    }
+}
+
+/// The labels beside the sliders follow the sliders as they are moved.
+fn refresh_slider_labels(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW};
+    let pairs: [(i32, i32, bool); 7] = [
+        (SS_ID_RATE_SLIDER, SS_ID_RATE_LABEL, false),
+        (SS_ID_VOLUME_SLIDER, SS_ID_VOLUME_LABEL, false),
+        (SS_ID_PAN_SLIDER, SS_ID_PAN_LABEL, true),
+        (SS_ID_ELEM_RATE_SLIDER, SS_ID_ELEM_RATE_LABEL, false),
+        (SS_ID_ELEM_VOL_SLIDER, SS_ID_ELEM_VOL_LABEL, false),
+        (SS_ID_ELEM_PITCH_SLIDER, SS_ID_ELEM_PITCH_LABEL, false),
+        (SS_ID_ELEM_PAN_SLIDER, SS_ID_ELEM_PAN_LABEL, true),
+    ];
+    for (slider, label, is_pan) in pairs {
+        let value = slider_get(hwnd, slider);
+        let text = if is_pan { pan_text(value) } else { value.to_string() };
+        unsafe {
+            if let Ok(l) = GetDlgItem(Some(hwnd), label) {
+                let wide = framework::to_wide(&text);
+                let _ = SetWindowTextW(l, PCWSTR(wide.as_ptr()));
+            }
+        }
+    }
+}
+
 fn slider_set(hwnd: HWND, id: i32, value: i32, label_id: i32) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, SetWindowTextW};
@@ -1061,6 +1152,7 @@ fn reset_elem_controls(hwnd: HWND) {
     slider_set(hwnd, SS_ID_ELEM_RATE_SLIDER, 0, SS_ID_ELEM_RATE_LABEL);
     slider_set(hwnd, SS_ID_ELEM_VOL_SLIDER, 100, SS_ID_ELEM_VOL_LABEL);
     slider_set(hwnd, SS_ID_ELEM_PITCH_SLIDER, 0, SS_ID_ELEM_PITCH_LABEL);
+    pan_slider_set(hwnd, SS_ID_ELEM_PAN_SLIDER, SS_ID_ELEM_PAN_LABEL, 0.0);
     set_control_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE, "0");
     set_control_text(hwnd, SS_ID_ELEM_PAUSE_AFTER, "0");
     CURRENT_ELEM_EFFECTS.with(|c| *c.borrow_mut() = Default::default());
@@ -1078,6 +1170,7 @@ fn load_elem_controls_for(hwnd: HWND, element: &str) {
             slider_set(hwnd, SS_ID_ELEM_RATE_SLIDER, s.rate, SS_ID_ELEM_RATE_LABEL);
             slider_set(hwnd, SS_ID_ELEM_VOL_SLIDER, s.volume, SS_ID_ELEM_VOL_LABEL);
             slider_set(hwnd, SS_ID_ELEM_PITCH_SLIDER, s.pitch, SS_ID_ELEM_PITCH_LABEL);
+            pan_slider_set(hwnd, SS_ID_ELEM_PAN_SLIDER, SS_ID_ELEM_PAN_LABEL, s.pan);
             set_control_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE, &s.pause_before_ms.to_string());
             set_control_text(hwnd, SS_ID_ELEM_PAUSE_AFTER, &s.pause_after_ms.to_string());
             CURRENT_ELEM_EFFECTS.with(|c| *c.borrow_mut() = s.effects);
@@ -1108,7 +1201,8 @@ fn do_elem_save(hwnd: HWND) {
     let pause_before = get_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE).trim().parse::<i32>().unwrap_or(0).max(0);
     let pause_after = get_text(hwnd, SS_ID_ELEM_PAUSE_AFTER).trim().parse::<i32>().unwrap_or(0).max(0);
     let effects = CURRENT_ELEM_EFFECTS.with(|c| *c.borrow());
-    if let Err(e) = db.upsert_element_speech_style(profile_id, &element, &voice_id, rate, volume, pitch, 0.0, &effects, pause_before, pause_after) {
+    let pan = pan_of_position(slider_get(hwnd, SS_ID_ELEM_PAN_SLIDER));
+    if let Err(e) = db.upsert_element_speech_style(profile_id, &element, &voice_id, rate, volume, pitch, pan, &effects, pause_before, pause_after) {
         message_box_ok(hwnd, &e, "Save Element Style");
         return;
     }
@@ -1165,6 +1259,7 @@ fn apply_profile(hwnd: HWND, p: &crate::preferences_db::SpeechProfile) {
     CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = p.effects);
     slider_set(hwnd, SS_ID_RATE_SLIDER, p.rate.clamp(-10, 10), SS_ID_RATE_LABEL);
     slider_set(hwnd, SS_ID_VOLUME_SLIDER, p.volume.clamp(0, 100), SS_ID_VOLUME_LABEL);
+    pan_slider_set(hwnd, SS_ID_PAN_SLIDER, SS_ID_PAN_LABEL, p.pan);
     if let Ok(combo) = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_OUTPUT_COMBO) } {
         super::output_device::fill(combo, p.output_device_id.as_deref());
     }
@@ -1331,6 +1426,7 @@ fn do_new_profile(hwnd: HWND) {
     set_control_text(hwnd, SS_ID_SELECTED_LABEL, "No voice selected");
     slider_set(hwnd, SS_ID_RATE_SLIDER, 0, SS_ID_RATE_LABEL);
     slider_set(hwnd, SS_ID_VOLUME_SLIDER, 100, SS_ID_VOLUME_LABEL);
+    pan_slider_set(hwnd, SS_ID_PAN_SLIDER, SS_ID_PAN_LABEL, 0.0);
     reset_elem_controls(hwnd);
     refresh_elem_list(hwnd);
     framework::focus_first_control(hwnd);
@@ -1414,15 +1510,9 @@ fn selected_output_device(hwnd: HWND) -> Option<String> {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_OUTPUT_COMBO) }.ok().and_then(super::output_device::selected)
 }
 
-/// The pan of the profile being edited (there's no pan control here; saving
-/// used to reset it to centre).
+/// The pan of the profile being edited, from its slider.
 fn saved_pan(hwnd: HWND) -> f32 {
-    let _ = hwnd;
-    let id = CURRENT_PROFILE_ID.with(|c| c.get());
-    crate::preferences_db_for_dialogs()
-        .and_then(|db| db.get_speech_profiles().ok())
-        .and_then(|ps| ps.into_iter().find(|p| Some(p.id) == id))
-        .map_or(0.0, |p| p.pan)
+    pan_of_position(slider_get(hwnd, SS_ID_PAN_SLIDER))
 }
 
 fn persist_active_profile_from_ui(hwnd: HWND) {
@@ -1550,6 +1640,10 @@ unsafe extern "system" fn speech_wndproc(
     match msg {
         WM_CLOSE => { framework::hide_dialog(hwnd); windows::Win32::Foundation::LRESULT(0) }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { framework::hide_dialog(hwnd); windows::Win32::Foundation::LRESULT(0) }
+        0x0114 /* WM_HSCROLL: a slider moved */ => {
+            refresh_slider_labels(hwnd);
+            windows::Win32::Foundation::LRESULT(0)
+        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;

@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.26.0] - 2026-10-21
+
+### Added
+
+- **Pan each voice between the left and right speakers.** Speech Settings has a new *Pan (left to right)* slider for the profile's voice (the narrator) on the Voice section and for each document element (Speaker 1-4, headings, your own styles) on the Document Elements section, from Left 100% through Centre to Right 100% in steps of 10%. The position is heard when the document is read aloud (each voice in its own place, with any engine) and in Save as Audio, which is made in stereo when any voice is off-centre and stays mono otherwise. The element list shows each element's pan. The values beside the Rate, Volume, Pitch and Pan sliders now follow the sliders as they are moved (they only showed the saved value before).
+
+---
+
 ## [2.25.0] - 2026-10-21
 
 ### Added

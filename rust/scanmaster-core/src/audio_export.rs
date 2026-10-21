@@ -155,9 +155,35 @@ pub fn resample(src: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
 
 /// Encodes 16-bit mono PCM WAV (RIFF) bytes - direct port of `WavCodec.Write`.
 pub fn write_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
-    const CHANNELS: u32 = 1;
+    write_wav_channels(samples, sample_rate, 1)
+}
+
+/// Gives each stretch of `mono` its own place between the left and right speakers: `ranges` are
+/// (start sample, end sample, pan from -1.0 left to 1.0 right) and what lies outside them (or is not panned,
+/// pan 0) is the same in both. The answer is interleaved stereo, twice as long.
+pub fn pan_ranges_to_stereo(mono: &[f32], ranges: &[(usize, usize, f32)]) -> Vec<f32> {
+    let mut out = vec![0.0f32; mono.len() * 2];
+    for (i, &s) in mono.iter().enumerate() {
+        out[i * 2] = s;
+        out[i * 2 + 1] = s;
+    }
+    for &(start, end, pan) in ranges {
+        let (start, end) = (start.min(mono.len()), end.min(mono.len()));
+        if pan == 0.0 || end <= start {
+            continue;
+        }
+        let panned = crate::audio_resample::pan_mono_to_stereo(&mono[start..end], pan);
+        out[start * 2..end * 2].copy_from_slice(&panned);
+    }
+    out
+}
+
+/// Encodes 16-bit PCM WAV bytes from interleaved samples with `channels` channels.
+pub fn write_wav_channels(samples: &[f32], sample_rate: u32, channels: usize) -> Vec<u8> {
+    let channels = channels.max(1);
+    let ch = channels as u32;
     const BITS_PER_SAMPLE: u32 = 16;
-    let byte_rate = sample_rate * CHANNELS * BITS_PER_SAMPLE / 8;
+    let byte_rate = sample_rate * ch * BITS_PER_SAMPLE / 8;
     let data_size = (samples.len() as u32) * BITS_PER_SAMPLE / 8;
 
     let mut out = Vec::with_capacity(44 + data_size as usize);
@@ -167,10 +193,10 @@ pub fn write_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&(CHANNELS as u16).to_le_bytes());
+    out.extend_from_slice(&(ch as u16).to_le_bytes());
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&((CHANNELS * BITS_PER_SAMPLE / 8) as u16).to_le_bytes());
+    out.extend_from_slice(&((ch * BITS_PER_SAMPLE / 8) as u16).to_le_bytes());
     out.extend_from_slice(&(BITS_PER_SAMPLE as u16).to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_size.to_le_bytes());
@@ -731,5 +757,32 @@ mod tests {
         let low: Vec<f32> = (0..9600).map(|i| (2.0 * std::f32::consts::PI * 500.0 * i as f32 / rate as f32).sin()).collect();
         let kept = crate::audio_resample::try_resample(&low, 1, rate, 16_000).unwrap();
         assert!(rms(&kept) > 0.9 * rms(&low));
+    }
+
+    #[test]
+    fn panned_stretches_get_their_own_place_between_the_speakers() {
+        let mono = vec![0.5f32; 8];
+        let stereo = pan_ranges_to_stereo(&mono, &[(2, 4, -1.0), (4, 6, 1.0), (6, 8, 0.0)]);
+        assert_eq!(stereo.len(), 16);
+        // Not panned: the same in both.
+        assert_eq!((stereo[0], stereo[1]), (0.5, 0.5));
+        // All left: nothing in the right.
+        assert!(stereo[4] > 0.49 && stereo[5].abs() < 1e-6, "{:?}", &stereo[4..6]);
+        // All right: nothing in the left.
+        assert!(stereo[8].abs() < 1e-6 && stereo[9] > 0.49, "{:?}", &stereo[8..10]);
+        // Pan 0 inside a range keeps both equal.
+        assert_eq!((stereo[12], stereo[13]), (0.5, 0.5));
+        // A range past the end is ignored, not a crash.
+        assert_eq!(pan_ranges_to_stereo(&mono, &[(6, 100, 1.0)]).len(), 16);
+    }
+
+    #[test]
+    fn a_stereo_wav_has_two_channels_and_reads_back() {
+        let stereo = vec![0.25f32, -0.25, 0.5, -0.5];
+        let wav = write_wav_channels(&stereo, 22050, 2);
+        let read = read_wav_interleaved(&wav).unwrap();
+        assert_eq!((read.channels, read.sample_rate, read.samples.len()), (2, 22050, 4));
+        assert!((read.samples[2] - 0.5).abs() < 0.001 && (read.samples[3] + 0.5).abs() < 0.001);
+        assert_eq!(read_wav_interleaved(&write_wav(&[0.1, 0.2], 8000)).unwrap().channels, 1);
     }
 }

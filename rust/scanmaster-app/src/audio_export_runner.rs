@@ -126,6 +126,8 @@ struct BlockStyle {
     volume: Option<i32>,
     pause_before_ms: i32,
     pause_after_ms: i32,
+    /// Where the voice sits between the speakers, -1.0 (left) to 1.0 (right); 0 = the profile's.
+    pan: f32,
 }
 
 /// Shared rendering state for one export run - one `RenderContext` is
@@ -156,6 +158,11 @@ struct RenderContext {
     /// paragraph", in ms, as live reading uses them.
     pause_sentence_ms: i32,
     pause_paragraph_ms: i32,
+    /// The profile's own place between the speakers (the narrator's).
+    profile_pan: f32,
+    /// Whether the export is stereo: some voice (the profile's, or a style's) is not in the centre. Decided once
+    /// for the whole export, so every chapter's file has the same channels.
+    stereo: bool,
 }
 
 impl RenderContext {
@@ -170,6 +177,7 @@ impl RenderContext {
                 .and_then(|profiles| profiles.into_iter().find(|p| p.id == id))
         });
         let profile_effects = profile.as_ref().map(|p| p.effects).unwrap_or_default();
+        let profile_pan = profile.as_ref().map_or(0.0, |p| p.pan);
         let styles: std::collections::HashMap<String, crate::preferences_db::ElementSpeechStyle> = match (settings.use_per_style, settings.profile_id, db.as_ref()) {
             (true, Some(id), Some(db)) => db
                 .get_element_speech_styles(id)
@@ -186,9 +194,10 @@ impl RenderContext {
         };
         let (pause_sentence_ms, pause_paragraph_ms) = crate::speech_manager::read_pause_prefs();
         let profile_id = settings.profile_id;
+        let stereo = profile_pan != 0.0 || styles.values().any(|s| s.pan != 0.0);
         Self {
             settings, home_dir, neural: Mutex::new(Default::default()), profile_id, styles, engine_voices,
-            profile_effects, pause_sentence_ms, pause_paragraph_ms,
+            profile_effects, pause_sentence_ms, pause_paragraph_ms, profile_pan, stereo,
         }
     }
 
@@ -206,6 +215,7 @@ impl RenderContext {
             volume: Some(elem.volume).filter(|&v| v > 0),
             pause_before_ms: elem.pause_before_ms.max(0),
             pause_after_ms: elem.pause_after_ms.max(0),
+            pan: elem.pan,
         })
     }
 
@@ -304,8 +314,10 @@ impl RenderContext {
     /// Between blocks goes the style's pause after, else Preferences'
     /// paragraph pause (0.3 s when that is 0), and between the sentences of
     /// a block Preferences' sentence pause, as in live reading.
-    fn render_chapter(&self, chapter: &AudioChapter, cancel: &AtomicBool) -> Result<(Vec<f32>, u32), String> {
+    fn render_chapter(&self, chapter: &AudioChapter, cancel: &AtomicBool) -> Result<(Vec<f32>, u32, usize), String> {
         let mut samples: Vec<f32> = Vec::new();
+        // Where each stretch of `samples` sits between the speakers: (start, end, pan).
+        let mut pans: Vec<(usize, usize, f32)> = Vec::new();
         let mut sample_rate = 24000u32;
         let mut got_any = false;
         // SAPI speech tags still open (a tag can span pieces).
@@ -327,6 +339,7 @@ impl RenderContext {
             // that style's voice, rate, volume, pauses and effects; the rest
             // in the paragraph's.
             let mut pcm = Vec::new();
+            let mut pcm_pans: Vec<(usize, usize, f32)> = Vec::new();
             for (segment, char_style) in self.char_segments(block) {
                 let seg_text = segment.trim();
                 if seg_text.is_empty() {
@@ -373,6 +386,9 @@ impl RenderContext {
                     let mut chain = scanmaster_core::audio_effects::build_chain(sample_rate, 1, &effects);
                     scanmaster_core::audio_effects::apply_chain(&mut chain, &mut seg_pcm, 1);
                 }
+                // The stretch sits where its style puts it, else where the profile does.
+                let pan = if seg_style.pan != 0.0 { seg_style.pan } else { self.profile_pan };
+                pcm_pans.push((pcm.len(), pcm.len() + seg_pcm.len(), pan));
                 pcm.extend(seg_pcm);
                 if let Some(i) = &inline {
                     if i.pause_after_ms > 0 {
@@ -380,6 +396,8 @@ impl RenderContext {
                     }
                 }
             }
+            let base = samples.len();
+            pans.extend(pcm_pans.into_iter().map(|(s, e, p)| (base + s, base + e, p)));
             samples.extend_from_slice(&pcm);
             got_any = true;
             let after_ms = if style.pause_after_ms > 0 {
@@ -392,9 +410,12 @@ impl RenderContext {
             samples.extend(silence(sample_rate, after_ms as f64 / 1000.0));
         }
         if !got_any {
-            return Ok((Vec::new(), sample_rate));
+            return Ok((Vec::new(), sample_rate, if self.stereo { 2 } else { 1 }));
         }
-        Ok((samples, sample_rate))
+        if self.stereo {
+            return Ok((scanmaster_core::audio_export::pan_ranges_to_stereo(&samples, &pans), sample_rate, 2));
+        }
+        Ok((samples, sample_rate, 1))
     }
 }
 
@@ -441,10 +462,10 @@ fn render_chapters_parallel(
                     let i = next_index.fetch_add(1, Ordering::Relaxed);
                     if i >= total { break; }
                     let chapter = &chapters[i];
-                    let result = ctx.render_chapter(chapter, cancel).and_then(|(samples, sample_rate)| {
-                        let duration_secs = samples.len() as f64 / sample_rate.max(1) as f64;
+                    let result = ctx.render_chapter(chapter, cancel).and_then(|(samples, sample_rate, channels)| {
+                        let duration_secs = samples.len() as f64 / (sample_rate.max(1) as f64 * channels as f64);
                         let temp_wav = temp_dir.join(format!("chapter_{i:04}.wav"));
-                        std::fs::write(&temp_wav, write_wav(&samples, sample_rate)).map_err(|e| e.to_string())?;
+                        std::fs::write(&temp_wav, scanmaster_core::audio_export::write_wav_channels(&samples, sample_rate, channels)).map_err(|e| e.to_string())?;
                         Ok(RenderedChapter { title: chapter.title.clone(), temp_wav, duration_secs, sample_rate })
                     });
                     *results[i].lock().unwrap() = Some(result);
@@ -665,19 +686,21 @@ fn join_parts(parts: Vec<RenderedChapter>, owners: &[usize], chapters: &[AudioCh
         }
         let mut samples: Vec<f32> = Vec::new();
         let mut sample_rate = 0u32;
+        let mut channels = 1usize;
         for part in &group {
             let bytes = std::fs::read(&part.temp_wav).map_err(|e| e.to_string())?;
-            let audio = scanmaster_core::audio_export::read_wav(&bytes)?;
+            let audio = scanmaster_core::audio_export::read_wav_interleaved(&bytes)?;
             if sample_rate == 0 {
                 sample_rate = audio.sample_rate;
+                channels = audio.channels.max(1);
             }
             samples.extend_from_slice(&audio.samples);
             let _ = std::fs::remove_file(&part.temp_wav);
         }
         let sample_rate = sample_rate.max(1);
         let temp_wav = temp_dir.join(format!("joined_{c:04}.wav"));
-        std::fs::write(&temp_wav, write_wav(&samples, sample_rate)).map_err(|e| e.to_string())?;
-        out.push(RenderedChapter { title, temp_wav, duration_secs: samples.len() as f64 / sample_rate as f64, sample_rate });
+        std::fs::write(&temp_wav, scanmaster_core::audio_export::write_wav_channels(&samples, sample_rate, channels)).map_err(|e| e.to_string())?;
+        out.push(RenderedChapter { title, temp_wav, duration_secs: samples.len() as f64 / (sample_rate as f64 * channels as f64), sample_rate });
     }
     Ok(out)
 }
@@ -749,13 +772,15 @@ fn write_output(
     // any other format without ffmpeg can't be produced at all).
     let mut all_samples: Vec<f32> = Vec::new();
     let mut sample_rate = 24000u32;
+    let mut channels = 1usize;
     for chapter in &real_chapters {
         let bytes = std::fs::read(&chapter.temp_wav).map_err(|e| e.to_string())?;
-        let audio = scanmaster_core::audio_export::read_wav(&bytes)?;
+        let audio = scanmaster_core::audio_export::read_wav_interleaved(&bytes)?;
         sample_rate = audio.sample_rate;
+        channels = audio.channels.max(1);
         all_samples.extend_from_slice(&audio.samples);
     }
-    let combined_wav = write_wav(&all_samples, sample_rate);
+    let combined_wav = scanmaster_core::audio_export::write_wav_channels(&all_samples, sample_rate, channels);
     if settings.format == Fmt::Wav {
         std::fs::write(path, &combined_wav).map_err(|e| e.to_string())?;
         Ok(())
@@ -980,12 +1005,14 @@ pub(crate) fn render_talking_book(
             } else {
                 let mut samples = Vec::new();
                 let mut rate = 22050;
+                let mut channels = 1usize;
                 for wav in wavs {
-                    let audio = scanmaster_core::audio_export::read_wav(&std::fs::read(wav).map_err(|e| e.to_string())?)?;
+                    let audio = scanmaster_core::audio_export::read_wav_interleaved(&std::fs::read(wav).map_err(|e| e.to_string())?)?;
                     rate = audio.sample_rate;
+                    channels = audio.channels.max(1);
                     samples.extend_from_slice(&audio.samples);
                 }
-                std::fs::write(&dest, write_wav(&samples, rate)).map_err(|e| e.to_string())?;
+                std::fs::write(&dest, scanmaster_core::audio_export::write_wav_channels(&samples, rate, channels)).map_err(|e| e.to_string())?;
             }
             audio_files.push((section.audio.clone(), dest));
         }
@@ -1214,5 +1241,95 @@ mod online_retry_tests {
         });
         assert_eq!(r, Ok(7));
         assert_eq!(tries.get(), 2);
+    }
+}
+
+#[cfg(test)]
+mod pan_tests {
+    use super::*;
+
+    fn style(name: &str, pan: f32) -> crate::preferences_db::ElementSpeechStyle {
+        crate::preferences_db::ElementSpeechStyle {
+            id: 0,
+            profile_id: 1,
+            element: name.into(),
+            voice_id: String::new(),
+            rate: 0,
+            volume: 100,
+            pitch: 0,
+            pan,
+            effects: Default::default(),
+            pause_before_ms: 0,
+            pause_after_ms: 0,
+        }
+    }
+
+    fn block(text: &str, char_style: &str) -> Block {
+        Block { runs: vec![scanmaster_core::Run { text: text.into(), char_style: Some(char_style.into()), ..Default::default() }], ..Default::default() }
+    }
+
+    fn context(pans: &[(&str, f32)]) -> RenderContext {
+        use scanmaster_core::audio_export::{AudioExportPriority, AudioFormat, AudioSplitMode};
+        let settings = AudioRenderSettings {
+            format: AudioFormat::Wav,
+            split_mode: AudioSplitMode::SingleFile,
+            heading_level: 1,
+            pages_per_file: 10,
+            engine: "sapi5".into(),
+            voice_id: None,
+            rate: 0,
+            volume: 100,
+            bitrate: String::new(),
+            priority: AudioExportPriority::Normal,
+            use_per_style: true,
+            profile_id: Some(1),
+        };
+        let mut ctx = RenderContext::new(settings);
+        ctx.styles = pans.iter().map(|(n, p)| (n.to_string(), style(n, *p))).collect();
+        ctx.profile_id = Some(1);
+        ctx.stereo = pans.iter().any(|(_, p)| *p != 0.0);
+        ctx
+    }
+
+    /// Energy in the left and right channel of interleaved stereo samples in `range` (of frames).
+    fn energy(samples: &[f32], frames: std::ops::Range<usize>) -> (f32, f32) {
+        let (mut l, mut r) = (0.0, 0.0);
+        for f in frames {
+            l += samples[f * 2].abs();
+            r += samples[f * 2 + 1].abs();
+        }
+        (l, r)
+    }
+
+    /// With the real Windows voice: two speakers, one all left, one all right, come out in different channels.
+    #[test]
+    #[ignore = "speaks with the Windows voice"]
+    fn speakers_with_different_pans_come_out_in_different_channels() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let ctx = context(&[("Speaker 1", -1.0), ("Speaker 2", 1.0)]);
+        let chapter = AudioChapter { title: "T".into(), blocks: vec![block("The first speaker is on the left.", "Speaker 1"), block("The second speaker is on the right.", "Speaker 2")] };
+        let (samples, rate, channels) = ctx.render_chapter(&chapter, &AtomicBool::new(false)).unwrap();
+        assert_eq!(channels, 2);
+        let frames = samples.len() / 2;
+        assert!(frames as u32 > rate, "some speech: {frames} frames");
+        let (l1, r1) = energy(&samples, 0..frames / 3);
+        let (l2, r2) = energy(&samples, 2 * frames / 3..frames);
+        assert!(l1 > 10.0 * r1.max(0.001), "the first speaker is on the left: left {l1}, right {r1}");
+        assert!(r2 > 10.0 * l2.max(0.001), "the second speaker is on the right: left {l2}, right {r2}");
+    }
+
+    #[test]
+    #[ignore = "speaks with the Windows voice"]
+    fn without_any_pan_the_export_stays_mono() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let ctx = context(&[("Speaker 1", 0.0)]);
+        let chapter = AudioChapter { title: "T".into(), blocks: vec![block("Just one voice.", "Speaker 1")] };
+        let (samples, _, channels) = ctx.render_chapter(&chapter, &AtomicBool::new(false)).unwrap();
+        assert_eq!(channels, 1);
+        assert!(!samples.is_empty());
     }
 }
