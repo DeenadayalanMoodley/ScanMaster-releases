@@ -112,6 +112,51 @@ try {
   $sb = New-Object System.Text.StringBuilder ($titleLen + 2)
   [LB]::SendMessage($main, 0x000D, [IntPtr]($titleLen + 1), $sb) | Out-Null
   Write-Host ('[main window title] ' + $sb.ToString())
+
+  # ---- Internet Archive: the second library
+  [LB]::PostMessage($main, 0x0111, [IntPtr]1023, [IntPtr]::Zero) | Out-Null
+  $dlg = Find-Window $real.Id 'ScanMasterLibraryDialogClass' 20
+  [LB]::SendMessage((Item $dlg 7502), 0x014E, [IntPtr]1, [IntPtr]::Zero) | Out-Null       # CB_SETCURSEL: Internet Archive
+  [LB]::PostMessage($dlg, 0x0111, [IntPtr](7502 + 0x10000), (Item $dlg 7502)) | Out-Null
+  Start-Sleep -Seconds 2
+  Write-Host ('[archive popular] ' + (Wait-Status $dlg 'item\(s\)|nothing found|Could not|HTTP'))
+  $list = Item $dlg 7509
+  Write-Host ('[archive rows] ' + ((0..([Math]::Min([LB]::ListCount($list), 4) - 1) | ForEach-Object { [LB]::ListText($list, $_) }) -join ' || '))
+  [LB]::SendMessage((Item $dlg 7506), 0x000C, [IntPtr]::Zero, 'adventures of tom sawyer') | Out-Null
+  Command $dlg 7507
+  Start-Sleep -Seconds 2
+  Write-Host ('[archive search] ' + (Wait-Status $dlg 'found|nothing found|Could not|HTTP'))
+  [LB]::SendMessage($list, 0x0186, [IntPtr]0, [IntPtr]::Zero) | Out-Null
+  [LB]::PostMessage($dlg, 0x0111, [IntPtr](7509 + 0x10000), $list) | Out-Null
+  for ($i = 0; $i -lt 60; $i++) { $d = [LB]::EditText((Item $dlg 7513)); if ($d -match 'Formats:|cannot be downloaded') { break }; Start-Sleep -Milliseconds 500 }
+  Write-Host ('[archive book] ' + (Cut ($d -replace "`r`n", ' | ') 400))
+  Command $dlg 7517
+  Write-Host ('[archive download] ' + (Wait-Status $dlg 'Saved|Already|HTTP|failed|could not|cannot' 180))
+  $txt = Get-ChildItem "$dst" -Recurse -Include *.txt,*.epub -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like '*Library*' -and $_.FullName -notlike '*Twain, Mark\The Adventures of Tom Sawyer, Complete.epub' }
+  Write-Host ('[archive files] ' + (($txt | ForEach-Object { $_.FullName.Substring($dst.Length) + ' ' + $_.Length }) -join '; '))
+
+  # ---- A library added by the user (Gutenberg's own catalogue address, to prove the flow)
+  [LB]::PostMessage($dlg, 0x0111, [IntPtr]7519, (Item $dlg 7519)) | Out-Null               # Add library...
+  $add = Find-Window $real.Id 'ScanMasterLibraryAddDialogClass' 10
+  if ($add -eq [IntPtr]::Zero) { throw 'the add-library dialog did not open' }
+  [LB]::SendMessage((Item $add 7603), 0x000C, [IntPtr]::Zero, 'My test catalogue') | Out-Null
+  [LB]::SendMessage((Item $add 7605), 0x000C, [IntPtr]::Zero, 'https://www.gutenberg.org/ebooks.opds/') | Out-Null
+  [LB]::PostMessage($add, 0x0111, [IntPtr]7610, (Item $add 7610)) | Out-Null               # Save
+  Start-Sleep -Seconds 3
+  Write-Host ('[custom added] ' + (Wait-Status $dlg 'item\(s\)|nothing found|Could not|HTTP'))
+  $lib = Item $dlg 7502
+  $count = [LB]::SendMessage($lib, 0x0146, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+  Write-Host "[libraries] $count in the library box (3 expected)"
+  Write-Host ('[custom rows] ' + ((0..([Math]::Min([LB]::ListCount($list), 4) - 1) | ForEach-Object { [LB]::ListText($list, $_) }) -join ' || '))
+  Start-Sleep -Seconds 3   # the search address is learned from the page just loaded
+  [LB]::SendMessage((Item $dlg 7506), 0x000C, [IntPtr]::Zero, 'huckleberry') | Out-Null
+  Command $dlg 7507
+  Start-Sleep -Seconds 2
+  Write-Host ('[custom search] ' + (Wait-Status $dlg 'item\(s\)|nothing found|Could not|HTTP|not said'))
+  Write-Host ('[custom search rows] ' + ((0..([Math]::Min([LB]::ListCount($list), 3) - 1) | ForEach-Object { [LB]::ListText($list, $_) }) -join ' || '))
+  # Remove it again (answer the question box by closing it with Yes)
+  $sign = [LB]::IsWindowVisible((Item $dlg 7520))
+  Write-Host "[sign-in and remove buttons shown] $sign"
 } catch {
   Write-Host ('ERROR: ' + $_.Exception.Message)
   throw

@@ -3195,6 +3195,7 @@ fn run_app(
                 || dialogs::scan::route_scan_is_dialog_message(&msg)
                 || dialogs::split_convert::route_split_convert_is_dialog_message(&msg)
                 || dialogs::speaker_detect::route_speaker_detect_is_dialog_message(&msg)
+                || dialogs::library_add::route_library_add_is_dialog_message(&msg)
                 || dialogs::library::route_library_is_dialog_message(&msg)
                 || dialogs::batch_document_convert::route_batch_document_convert_is_dialog_message(&msg)
                 || dialogs::print_preview::route_print_preview_is_dialog_message(&msg)

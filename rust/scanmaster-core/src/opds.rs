@@ -34,6 +34,9 @@ pub struct Feed {
     pub entries: Vec<Entry>,
     /// The next page of results, if there is one.
     pub next: Option<String>,
+    /// How to search this catalogue, as the feed offers it: an OpenSearch description or a search address with
+    /// `{searchTerms}` in it.
+    pub search: Option<String>,
 }
 
 const ACQUISITION: &str = "http://opds-spec.org/acquisition";
@@ -204,8 +207,10 @@ pub fn parse_feed(xml: &[u8], base: &str) -> Result<Feed, String> {
     };
     let mut feed = Feed { title: text_of(&root, "title"), ..Default::default() };
     for link in root.children_named("link") {
-        if link.attr("rel") == Some("next") {
-            feed.next = link_of(link).map(|l| l.href);
+        match link.attr("rel") {
+            Some("next") => feed.next = link_of(link).map(|l| l.href),
+            Some("search") if feed.search.is_none() => feed.search = link_of(link).map(|l| l.href),
+            _ => {}
         }
     }
     for e in root.children_named("entry") {
@@ -227,9 +232,30 @@ pub fn parse_feed(xml: &[u8], base: &str) -> Result<Feed, String> {
     Ok(feed)
 }
 
+/// The address template of a search from an OpenSearch description (`<Url template="...{searchTerms}...">`),
+/// preferring the one that gives an Atom/OPDS answer.
+pub fn parse_opensearch(xml: &[u8], base: &str) -> Option<String> {
+    let root = xmltree::parse(xml).ok()?;
+    let urls: Vec<&XmlNode> = root.children_named("Url").filter(|u| u.attr("template").is_some_and(|t| t.contains("{searchTerms"))).collect();
+    let best = urls
+        .iter()
+        .find(|u| u.attr("type").is_some_and(|t| t.contains("opds") || t.contains("atom")))
+        .or_else(|| urls.first())?;
+    Some(resolve(base, best.attr("template")?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_opensearch_description_gives_the_search_template() {
+        let xml = r#"<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/"><ShortName>x</ShortName>
+          <Url type="text/html" template="/find?q={searchTerms}"/>
+          <Url type="application/atom+xml" template="/opds/search?query={searchTerms}&amp;page={startPage?}"/></OpenSearchDescription>"#;
+        assert_eq!(parse_opensearch(xml.as_bytes(), "https://x.org/opds/").unwrap(), "https://x.org/opds/search?query={searchTerms}&page={startPage?}");
+        assert_eq!(parse_opensearch(b"<a/>", "https://x.org/"), None);
+    }
 
     const LIST: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog">

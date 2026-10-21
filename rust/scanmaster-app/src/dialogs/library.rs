@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::framework;
 use crate::job_mailbox::{JobGate, Mailbox};
-use crate::library::{self, Catalog};
+use crate::library::{self, Auth, Catalog};
 
 pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterLibraryDialogClass";
 const WINDOW_TITLE: &str = "Library";
@@ -47,6 +47,9 @@ const ID_PRIMARY: i32 = 7515;
 const ID_PREVIEW: i32 = 7516;
 const ID_DOWNLOAD: i32 = 7517;
 const ID_FOLDER: i32 = 7518;
+const ID_ADD: i32 = 7519;
+const ID_SIGNIN: i32 = 7520;
+const ID_REMOVE: i32 = 7521;
 const ID_CLOSE: i32 = 2;
 
 const WM_LIST_DONE: u32 = 0x80C0;
@@ -56,6 +59,9 @@ const WM_DETAIL_DONE: u32 = 0x80C3;
 
 /// What was loaded: a page of a catalogue.
 struct PageResult {
+    /// Which library it is from, and (for a library added by the user) how it says to search.
+    catalog: usize,
+    search: Option<String>,
     url: String,
     /// Whether the page we were on goes on the Back list.
     push_back: bool,
@@ -216,7 +222,7 @@ fn ensure_dialog() -> (HWND, bool) {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             610,
-            580,
+            620,
             OWNER.with(Cell::get),
             None,
             Some(instance),
@@ -252,12 +258,15 @@ fn ensure_dialog() -> (HWND, bool) {
     framework::control(hwnd, instance, &button_class, "&Preview", framework::PUSHBUTTON_STYLE, 130, 506, 100, 26, ID_PREVIEW);
     framework::control(hwnd, instance, &button_class, "&Download", framework::PUSHBUTTON_STYLE, 238, 506, 100, 26, ID_DOWNLOAD);
     framework::control(hwnd, instance, &button_class, "Library &folder", framework::PUSHBUTTON_STYLE, 346, 506, 130, 26, ID_FOLDER);
+    framework::control(hwnd, instance, &button_class, "Add libra&ry…", framework::PUSHBUTTON_STYLE, 12, 540, 130, 26, ID_ADD);
+    framework::control(hwnd, instance, &button_class, "Sign &in…", framework::PUSHBUTTON_STYLE, 150, 540, 110, 26, ID_SIGNIN);
+    framework::control(hwnd, instance, &button_class, "Remo&ve library", framework::PUSHBUTTON_STYLE, 268, 540, 130, 26, ID_REMOVE);
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 490, 506, 100, 26, ID_CLOSE);
 
     // The libraries, and the first one's categories.
     CATALOGS.with(|c| {
         for cat in c.borrow().iter() {
-            add_string(item(hwnd, ID_LIB), CB_ADDSTRING, cat.name);
+            add_string(item(hwnd, ID_LIB), CB_ADDSTRING, &cat.name);
         }
     });
     unsafe {
@@ -265,7 +274,65 @@ fn ensure_dialog() -> (HWND, bool) {
     }
     fill_categories(hwnd);
     DIALOG.with(|c| c.set(Some(hwnd)));
+    update_library_buttons(hwnd);
     (hwnd, true)
+}
+
+/// The name of the chosen library if the user added it.
+fn custom_name(hwnd: HWND) -> Option<String> {
+    CATALOGS.with(|c| c.borrow().get(current_catalog_index(hwnd)).filter(|c| c.custom).map(|c| c.name.clone()))
+}
+
+/// Sign in and Remove are for the libraries the user added.
+fn update_library_buttons(hwnd: HWND) {
+    let custom = custom_name(hwnd).is_some();
+    framework::set_enabled(hwnd, ID_SIGNIN, custom);
+    framework::set_enabled(hwnd, ID_REMOVE, custom);
+}
+
+/// The list of libraries changed (one was added or signed in to): show it again, on `select` if given.
+fn reload_catalogs(owner: HWND, select: &str) {
+    let _ = owner;
+    let Some(hwnd) = DIALOG.with(Cell::get) else { return };
+    CATALOGS.with(|c| *c.borrow_mut() = library::catalogs());
+    let lib = item(hwnd, ID_LIB);
+    unsafe {
+        SendMessageW(lib, windows::Win32::UI::WindowsAndMessaging::CB_RESETCONTENT, None, None);
+    }
+    let mut at = 0;
+    CATALOGS.with(|c| {
+        for (i, cat) in c.borrow().iter().enumerate() {
+            add_string(lib, CB_ADDSTRING, &cat.name);
+            if cat.name == select {
+                at = i;
+            }
+        }
+    });
+    unsafe {
+        SendMessageW(lib, CB_SETCURSEL, Some(WPARAM(at)), None);
+    }
+    fill_categories(hwnd);
+    update_library_buttons(hwnd);
+    load_category(hwnd);
+    framework::focus_control(hwnd, ID_LIST);
+}
+
+fn remove_library(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO};
+    let Some(name) = custom_name(hwnd) else { return };
+    let text = framework::to_wide(&format!("Remove the library \u{201C}{name}\u{201D} from the list? The books you downloaded from it stay in your library folder."));
+    let title = framework::to_wide(WINDOW_TITLE);
+    let answer = unsafe { MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONQUESTION) };
+    if answer != IDYES {
+        return;
+    }
+    match library::remove_custom(&name) {
+        Ok(()) => {
+            reload_catalogs(hwnd, "");
+            tell(hwnd, &format!("Removed {name}."));
+        }
+        Err(e) => message(hwnd, &e),
+    }
 }
 
 fn fill_categories(hwnd: HWND) {
@@ -302,9 +369,18 @@ fn browse(hwnd: HWND, url: String, push_back: bool) {
     status(hwnd, "Loading…");
     let job = PAGE_JOB.begin();
     let raw = hwnd.0 as usize;
+    let index = current_catalog_index(hwnd);
+    let catalog = CATALOGS.with(|c| c.borrow().get(index).cloned());
+    let auth = catalog.as_ref().and_then(|c| c.auth_for(&url));
+    let wants_search = catalog.as_ref().is_some_and(|c| c.custom && c.search.is_empty());
     std::thread::spawn(move || {
-        let feed = library::fetch_feed(&url);
-        PAGE_OUT.post((job, PageResult { url, push_back, feed }));
+        let feed = library::fetch_feed(&url, auth.as_ref());
+        // A library the user added says how to search it on its pages.
+        let search = match (&feed, wants_search) {
+            (Ok(f), true) => library::search_template(f, auth.as_ref()),
+            _ => None,
+        };
+        PAGE_OUT.post((job, PageResult { catalog: index, search, url, push_back, feed }));
         unsafe {
             let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_LIST_DONE, WPARAM(0), LPARAM(0));
         }
@@ -315,6 +391,13 @@ fn on_page_loaded(hwnd: HWND) {
     while let Some((job, page)) = PAGE_OUT.take() {
         if !PAGE_JOB.is_current(job) {
             continue;
+        }
+        if let Some(template) = page.search {
+            CATALOGS.with(|c| {
+                if let Some(cat) = c.borrow_mut().get_mut(page.catalog) {
+                    cat.search = template;
+                }
+            });
         }
         match page.feed {
             Err(e) => {
@@ -421,8 +504,9 @@ fn on_selected(hwnd: HWND) {
         if let Some(url) = it.nav.clone() {
             let job = DETAIL_JOB.begin();
             let raw = hwnd.0 as usize;
+            let auth = CATALOGS.with(|c| c.borrow().get(current_catalog_index(hwnd)).and_then(|cat| cat.auth_for(&url)));
             std::thread::spawn(move || {
-                let result = library::fetch_feed(&url).and_then(|f| f.entries.into_iter().next().ok_or_else(|| "The library has no page for this book.".to_string()));
+                let result = library::fetch_feed(&url, auth.as_ref()).and_then(|f| f.entries.into_iter().next().ok_or_else(|| "The library has no page for this book.".to_string()));
                 DETAIL_OUT.post((job, url, result));
                 unsafe {
                     let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_DETAIL_DONE, WPARAM(0), LPARAM(0));
@@ -472,11 +556,14 @@ fn search(hwnd: HWND) {
         return;
     }
     let index = current_catalog_index(hwnd);
-    let url = CATALOGS.with(|c| c.borrow().get(index).map(|c| c.search.replace("{q}", &scanmaster_core::opds::encode_query(text))));
-    if let Some(url) = url {
-        BACK.with(|b| b.borrow_mut().clear());
-        browse(hwnd, url, false);
-        framework::focus_control(hwnd, ID_LIST);
+    let url = CATALOGS.with(|c| c.borrow().get(index).and_then(|c| c.search_url(text)));
+    match url {
+        Some(url) => {
+            BACK.with(|b| b.borrow_mut().clear());
+            browse(hwnd, url, false);
+            framework::focus_control(hwnd, ID_LIST);
+        }
+        None => status(hwnd, "This library has not said how to search it yet. Open its home page first (choose Home page in Category), or look through its categories."),
     }
 }
 
@@ -499,6 +586,7 @@ fn start_transfer(hwnd: HWND, it: Item, kind: Transfer) {
     set(hwnd, ID_CLOSE, "&Stop");
     status(hwnd, &format!("Getting “{}”…", it.title));
     let known = book_entry(&it);
+    let catalog = CATALOGS.with(|c| c.borrow().get(current_catalog_index(hwnd)).cloned());
     let folder = library::library_folder();
     let cache = crate::app_paths_for_dialogs().map(|p| p.cache_directory()).unwrap_or_else(|_| std::env::temp_dir());
     let job = XFER_JOB.begin();
@@ -507,7 +595,7 @@ fn start_transfer(hwnd: HWND, it: Item, kind: Transfer) {
         let post_progress = || unsafe {
             let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_XFER_PROGRESS, WPARAM(0), LPARAM(0));
         };
-        let outcome = run_transfer(&it, known, kind, &folder, &cache, &cancel, &mut |p| {
+        let outcome = run_transfer(&it, known, kind, catalog.as_ref(), &folder, &cache, &cancel, &mut |p| {
             PROGRESS.store((p * 1000.0) as usize, Ordering::SeqCst);
             post_progress();
         });
@@ -519,14 +607,15 @@ fn start_transfer(hwnd: HWND, it: Item, kind: Transfer) {
 }
 
 /// Finds the book's formats (fetching its page if need be), then saves it or fetches a sample.
-fn run_transfer(it: &Item, known: Option<Entry>, kind: Transfer, folder: &std::path::Path, cache: &std::path::Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Xfer {
+#[allow(clippy::too_many_arguments)]
+fn run_transfer(it: &Item, known: Option<Entry>, kind: Transfer, catalog: Option<&Catalog>, folder: &std::path::Path, cache: &std::path::Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Xfer {
     let fail = |kind: &Transfer, msg: String| match kind {
         Transfer::Save { open } => Xfer::Saved { path: PathBuf::new(), open: *open, result: Err(msg), already: false },
         Transfer::Preview => Xfer::Preview { title: it.title.clone(), result: Err(msg) },
     };
     let entry = match known {
         Some(e) => e,
-        None => match it.nav.as_deref().map(library::fetch_feed) {
+        None => match it.nav.as_deref().map(|u| library::fetch_feed(u, catalog.and_then(|c| c.auth_for(u)).as_ref())) {
             Some(Ok(feed)) => match feed.entries.into_iter().next() {
                 Some(e) => e,
                 None => return fail(&kind, "The library has no page for this book.".into()),
@@ -536,7 +625,15 @@ fn run_transfer(it: &Item, known: Option<Entry>, kind: Transfer, folder: &std::p
         },
     };
     let acquisitions = entry.acquisitions();
-    let Some(link) = acquisitions.first() else { return fail(&kind, "The library offers no file for this book.".into()) };
+    let chosen = match kind {
+        Transfer::Preview => library::preview_link(&entry),
+        Transfer::Save { .. } => acquisitions.first().copied(),
+    };
+    let Some(link) = chosen else {
+        let why = if entry.summary.contains("only be borrowed") { "This book can only be borrowed on archive.org; it cannot be downloaded here." } else { "The library offers no file for this book." };
+        return fail(&kind, why.into());
+    };
+    let auth: Option<Auth> = catalog.and_then(|c| c.auth_for(&link.href));
     let ext = scanmaster_core::opds::extension_for(&link.kind, &link.href);
     let mut named = entry.clone();
     if named.title.is_empty() {
@@ -551,13 +648,13 @@ fn run_transfer(it: &Item, known: Option<Entry>, kind: Transfer, folder: &std::p
             if path.exists() {
                 return Xfer::Saved { path, open, result: Ok(0), already: true };
             }
-            let result = library::download(&link.href, &path, cancel, |p| progress(p));
+            let result = library::download(&link.href, &path, cancel, auth.as_ref(), |p| progress(p));
             Xfer::Saved { path, open, result, already: false }
         }
         Transfer::Preview => {
             let dir = cache.join("library-preview");
             let path = dir.join(format!("{}.{ext}", library::safe_name(&named.title)));
-            let result = library::download(&link.href, &path, cancel, |p| progress(p)).and_then(|_| {
+            let result = library::download(&link.href, &path, cancel, auth.as_ref(), |p| progress(p)).and_then(|_| {
                 let doc = crate::import_document_from_path(&path);
                 let _ = std::fs::remove_file(&path);
                 let mut doc = doc?;
@@ -662,6 +759,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ID_GO => search(hwnd),
                 ID_LIB if notify == SELCHANGE => {
                     fill_categories(hwnd);
+                    update_library_buttons(hwnd);
                     load_category(hwnd);
                 }
                 ID_CAT if notify == SELCHANGE => load_category(hwnd),
@@ -689,6 +787,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 }
                 ID_FOLDER => open_library_folder(),
+                ID_ADD => super::library_add::show_add_library_dialog(hwnd, None, reload_catalogs),
+                ID_SIGNIN => {
+                    if let Some(name) = custom_name(hwnd) {
+                        if let Some(existing) = library::custom_catalogs().into_iter().find(|c| c.name == name) {
+                            super::library_add::show_add_library_dialog(hwnd, Some(existing), reload_catalogs);
+                        }
+                    }
+                }
+                ID_REMOVE => remove_library(hwnd),
                 ID_CLOSE => close(hwnd),
                 _ => {}
             }
@@ -780,7 +887,7 @@ mod tests {
     fn the_control_ids_are_all_different() {
         let ids = [
             ID_LIB_LABEL, ID_LIB, ID_CAT_LABEL, ID_CAT, ID_SEARCH_LABEL, ID_SEARCH, ID_GO, ID_LIST_LABEL, ID_LIST, ID_BACK, ID_NEXT, ID_DESC_LABEL, ID_DESC, ID_STATUS,
-            ID_PRIMARY, ID_PREVIEW, ID_DOWNLOAD, ID_FOLDER, ID_CLOSE,
+            ID_PRIMARY, ID_PREVIEW, ID_DOWNLOAD, ID_FOLDER, ID_ADD, ID_SIGNIN, ID_REMOVE, ID_CLOSE,
         ];
         let mut sorted = ids.to_vec();
         sorted.sort();

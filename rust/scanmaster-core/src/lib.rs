@@ -41,6 +41,7 @@ pub mod text;
 pub mod update_swap;
 pub mod update_trust;
 pub mod wordnet;
+pub mod archive;
 pub mod opds;
 pub mod xmltree;
 
