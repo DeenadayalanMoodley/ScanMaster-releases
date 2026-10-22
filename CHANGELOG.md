@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.27.4] - 2026-10-22
+
+### Changed
+
+- **ScanMaster now lives on a new GitHub account.** The project's repositories moved from `DeenadayalanMoodley` to `DeenadayalanMoodley` (`DeenadayalanMoodley/ScanMaster-releases` holds the releases and the issues). The update check, the release-notes refresh, the downloads of the optional voice and Docling add-ons, Help > Report a Bug and the web addresses in the installer and the About box now use the new address directly. Copies installed before this version keep updating through GitHub's redirect, so they will find this release. Also fixed: Release Notes > Refresh from GitHub always came back empty, because the changelog was never published where it looks (the releases repository held only a README); the changelog is now published there with every release.
+
+---
+
 ## [2.27.3] - 2026-10-22
 
 ### Added
