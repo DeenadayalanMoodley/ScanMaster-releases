@@ -4493,7 +4493,7 @@ not need to say that this is a rust port... the copyright should be
 replaced to match C#'s own `ShowAbout()` wording exactly (`MainWindow.
 xaml.cs` - "Accessible word processor for Windows." /
 "Copyright © 2026 Deenadayalan Moodley.") in place of the old "(Rust
-rewrite)" tagline and a stale "DeenadayalanMoodley" copyright. Live-verified via
+rewrite)" tagline and a stale old-author-name copyright. Live-verified via
 `WM_COMMAND`-triggered `ID_HELP_ABOUT` + `EnumChildWindows`/
 `GetWindowText` on control 3401 against the real compiled binary - the
 text renders exactly as written, no "Rust" mention anywhere in it.
