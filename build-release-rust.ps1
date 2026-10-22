@@ -4,7 +4,7 @@
     Builds the Rust rewrite's ScanMaster portable distribution.
 
 .DESCRIPTION
-    Rust equivalent of build-release.ps1 - produces the SAME layout under
+    Rust equivalent of legacy\build-release.ps1 - produces the SAME layout under
     dist\ScanMaster-rust\ that installer\ScanMaster.iss and AppPaths already
     expect (dist\ScanMaster\ for the C# build), so the installer script needs
     no path/name changes to target either build:
@@ -21,7 +21,7 @@
         `-- tools\                    <- reused from an existing dist\ScanMaster\
                                           (C# build) if present, else scaffolded
                                           from tools-src\/tools\ same as
-                                          build-release.ps1
+                                          legacy\build-release.ps1
 
     Deliberately targets a SEPARATE directory (dist\ScanMaster-rust\ by default)
     rather than dist\ScanMaster\ itself, so a developer's existing real C# build
@@ -138,7 +138,7 @@ foreach ($b in $binaries) {
 }
 
 # ---------------------------------------------------------------------------
-# 3. Copy help pages (unchanged logic from build-release.ps1 - format-
+# 3. Copy help pages (unchanged logic from legacy\build-release.ps1 - format-
 #    agnostic content, not C#- or Rust-specific)
 # ---------------------------------------------------------------------------
 Write-Host ""
@@ -175,7 +175,7 @@ Write-Host "  Wrote LICENSE.txt and THIRD-PARTY-NOTICES.txt"
 #    present - re-downloading ~1 GB of language packs for every Rust build
 #    would be wasteful and these assets are entirely format-agnostic (plain
 #    data files, not C#- or Rust-specific). Falls back to the same
-#    tools-src\/tools\ scaffolding build-release.ps1 uses otherwise.
+#    tools-src\/tools\ scaffolding legacy\build-release.ps1 uses otherwise.
 # ---------------------------------------------------------------------------
 Write-Host ""
 Write-Host "--- [4/4] Staging tools\ ---" -ForegroundColor Yellow

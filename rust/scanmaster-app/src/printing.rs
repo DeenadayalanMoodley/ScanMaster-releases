@@ -3,7 +3,7 @@
 //! ("Print preview is not yet available in the Rust port." / "Print
 //! dialog accepted. Rendering to printer..." with no actual rendering).
 //!
-//! Real port of `ScanMaster.App/Dialogs/PrintPreviewDialog.xaml.cs` +
+//! Real port of `legacy/ScanMaster.App/Dialogs/PrintPreviewDialog.xaml.cs` +
 //! `DocumentPrinter.cs`'s printing half. C# builds a WPF `FlowDocument`,
 //! paginates it via `XpsDocument`, and displays/prints through WPF's
 //! document pipeline. This native Win32 port has no WPF/XPS equivalent,

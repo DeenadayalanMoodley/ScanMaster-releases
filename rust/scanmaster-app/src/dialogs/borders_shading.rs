@@ -1,7 +1,7 @@
 //! Borders and Shading dialog (Tier 3 item 18 of
 //! `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/BordersShadingDialog.xaml` —
+//! Mirrors `legacy/ScanMaster.App/Dialogs/BordersShadingDialog.xaml` —
 //! border style/width/colour combos, side checkboxes, shading fill
 //! combo. Uses a TabControl with Borders and Shading tabs.
 

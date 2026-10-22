@@ -1,5 +1,5 @@
 //! Pure logic for the atomic portable-install update swap - direct port of
-//! the non-OS-touching parts of `ScanMaster.UpdateHelper/Program.cs`:
+//! the non-OS-touching parts of `legacy/ScanMaster.UpdateHelper/Program.cs`:
 //! manifest parsing, the user-data-preservation path rule, and the
 //! required-free-space calculation. The actual directory rename/zip
 //! extraction/process-waiting/restart are real OS operations and live in

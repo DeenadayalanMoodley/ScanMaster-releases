@@ -1,5 +1,5 @@
 //! Shared, device-selectable audio playback via WASAPI - Rust port of
-//! `ScanMaster.Core/Speech/AudioOutputManager.cs`, via direct `windows-rs`
+//! `legacy/ScanMaster.Core/Speech/AudioOutputManager.cs`, via direct `windows-rs`
 //! COM bindings to `IMMDeviceEnumerator`/`IAudioClient`/`IAudioRenderClient`
 //! instead of NAudio's managed wrapper. Real per-device selection (falling
 //! back to the system default if the configured device is gone) plus pan/

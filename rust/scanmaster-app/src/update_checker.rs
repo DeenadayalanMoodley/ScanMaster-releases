@@ -1,5 +1,5 @@
 //! Checks the project's GitHub Releases for a newer version of ScanMaster -
-//! Rust port of `ScanMaster.Core/Updates/UpdateChecker.cs`, via `ureq`
+//! Rust port of `legacy/ScanMaster.Core/Updates/UpdateChecker.cs`, via `ureq`
 //! (already a dependency, used the same way by `scan_escl.rs`) instead of
 //! `System.Net.Http.HttpClient`.
 

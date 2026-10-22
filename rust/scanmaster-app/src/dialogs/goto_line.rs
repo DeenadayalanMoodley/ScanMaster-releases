@@ -1,6 +1,6 @@
 //! Go to Line dialog (Tier 3 item 28 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/GoToLineDialog.xaml` — a simple
+//! Mirrors `legacy/ScanMaster.App/Dialogs/GoToLineDialog.xaml` — a simple
 //! one-field dialog that moves the caret to the given line number.
 
 use windows::core::PCWSTR;

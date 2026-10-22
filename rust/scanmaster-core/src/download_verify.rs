@@ -1,5 +1,5 @@
 //! Integrity verification for downloaded model/language-pack files - Rust
-//! port of `ScanMaster.Core/Net/DownloadVerifier.cs`, via the `sha2` crate
+//! port of `legacy/ScanMaster.Core/Net/DownloadVerifier.cs`, via the `sha2` crate
 //! instead of `System.Security.Cryptography.SHA256`. Pure hashing/string
 //! logic, no OS-specific dependency, so this lives in `scanmaster-core`
 //! (the actual HTTP download that produces the bytes to verify is

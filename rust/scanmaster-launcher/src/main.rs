@@ -1,5 +1,5 @@
 //! Thin native launcher: sits at the distribution root and starts
-//! `app\ScanMaster.exe` - direct port of `ScanMaster.Launcher/Program.cs`.
+//! `app\ScanMaster.exe` - direct port of `legacy/ScanMaster.Launcher/Program.cs`.
 //! Unlike the C# original (a NativeAOT single-file publish, needed because
 //! plain-.NET single-file self-extracts to a temp folder), a Rust binary
 //! IS already a true single native executable with no extraction step -

@@ -1,5 +1,5 @@
 //! Generic model for the Plugin/Addon Manager - direct port of
-//! `ScanMaster.Core/Addons/AddonModels.cs`. Pure data, no OS dependency;
+//! `legacy/ScanMaster.Core/Addons/AddonModels.cs`. Pure data, no OS dependency;
 //! the actual download/install logic lives in
 //! `scanmaster-app::addon_manager`.
 

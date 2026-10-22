@@ -3,7 +3,7 @@
 //   step 1 - a minimal Win32 window, menu, and message loop using windows-rs,
 //            equivalent to what ScanMaster.RichEditSpike proved for C#.
 //   step 2 - host a WebView2 control in that window and load the *unmodified*
-//            ProseMirror editor assets from ScanMaster.App/Editor/ProseMirror/web
+//            ProseMirror editor assets from legacy/ScanMaster.App/Editor/ProseMirror/web
 //            (same editor-host.html / editor-api.js the C# app already ships),
 //            via SetVirtualHostNameToFolderMapping just like
 //            ScanMasterProseMirrorEditor.InitializeAsync does in C#.
@@ -16,7 +16,7 @@
 //            the way docs/plan-rust-rewrite-feasibility.md's Phase 0 step 5
 //            calls for, without any custom UIA provider code - unlike the C#
 //            app's WPF StatusBarAutomationPeer workaround
-//            (ScanMaster.Accessibility/StatusBarAutomationPeer.cs).
+//            (legacy/ScanMaster.Accessibility/StatusBarAutomationPeer.cs).
 //
 // The editor is the patched Qt widget (see `qt_editor`); the older WebView2 and
 // RichEdit bridges are gone or kept only as a fallback.
@@ -146,7 +146,7 @@ const ID_FILE_EXIT: usize = 1001;
 const ID_TB_OPEN: usize = 2001;
 const ID_TB_SAVE: usize = 2002;
 
-// File menu (matches ScanMaster.App/MainWindow.xaml's File menu, structural
+// File menu (matches legacy/ScanMaster.App/MainWindow.xaml's File menu, structural
 // items only - most have no handler yet since they need document I/O
 // (SmdxReader/Writer, dialogs) this spike doesn't have. Exit is the one
 // already-working exception, wired since Phase 0 step 1.
@@ -2128,7 +2128,7 @@ unsafe fn append_popup(
 }
 
 /// Builds the Win32 menu bar. File and Edit are now real, structural ports of
-/// `ScanMaster.App/MainWindow.xaml`'s own File/Edit menus (same items, same
+/// `legacy/ScanMaster.App/MainWindow.xaml`'s own File/Edit menus (same items, same
 /// mnemonics, same accelerator text) - Undo/Redo/Cut/Copy/Paste/Select All
 /// are wired to genuine `EditorBridge` calls via `handle_command`, the rest
 /// are honest placeholders (see that function's doc comment). View/Insert/
@@ -2982,22 +2982,6 @@ pub(crate) fn accelerator_command_for(vk: u32, ctrl: bool, shift: bool, alt: boo
     LIVE_BINDINGS.with(|c| {
         c.borrow().iter().find(|&&(c, s, a, v, _)| v as u32 == vk && c == ctrl && s == shift && a == alt).map(|&(.., cmd)| cmd)
     })
-}
-
-/// Folder containing the existing, unmodified ProseMirror web assets that the
-/// C# ScanMasterProseMirrorEditor control already serves. Resolved relative to
-/// this crate's manifest dir at compile time -- this is a Phase 0 spike, not a
-/// packaged app, so there is no install-time asset staging yet (that is a
-/// Phase 1+ concern, mirroring how the C# app resolves it under
-/// AppContext.BaseDirectory).
-fn prose_mirror_web_root() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("ScanMaster.App")
-        .join("Editor")
-        .join("ProseMirror")
-        .join("web")
 }
 
 /// Creates the RichEdit editor control, sets up the TOM bridge, and runs

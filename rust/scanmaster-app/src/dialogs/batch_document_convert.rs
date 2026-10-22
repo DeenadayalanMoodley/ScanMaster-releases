@@ -1,5 +1,5 @@
 //! Batch Document Convert dialog - real port of
-//! `ScanMaster.App/Dialogs/BatchDocumentConvertDialog.xaml(.cs)`.
+//! `legacy/ScanMaster.App/Dialogs/BatchDocumentConvertDialog.xaml(.cs)`.
 //!
 //! **Real gap fixed**: the old `do_batch_convert` in `main.rs` already had
 //! genuine working conversion logic (`import_document_from_path` +

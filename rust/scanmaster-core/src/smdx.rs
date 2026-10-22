@@ -1,5 +1,5 @@
-//! Rust port of `ScanMaster.Core/Format/SmdxWriter.cs` /
-//! `ScanMaster.Core/Format/SmdxReader.cs`: reads/writes .smdx archives (a ZIP
+//! Rust port of `legacy/ScanMaster.Core/Format/SmdxWriter.cs` /
+//! `legacy/ScanMaster.Core/Format/SmdxReader.cs`: reads/writes .smdx archives (a ZIP
 //! containing `document.xml` plus an `images/` folder).
 //!
 //! Element/attribute names and structure mirror the C# writer exactly

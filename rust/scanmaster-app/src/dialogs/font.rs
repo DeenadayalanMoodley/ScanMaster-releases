@@ -1,6 +1,6 @@
 //! Font dialog (Tier 2 item 6 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/FontDialog.xaml` — font face list,
+//! Mirrors `legacy/ScanMaster.App/Dialogs/FontDialog.xaml` — font face list,
 //! size, bold/italic/underline/strikethrough/superscript/subscript
 //! checkboxes, text color + highlight color, preview area. All
 //! inputs map to existing `richedit_bridge` methods.

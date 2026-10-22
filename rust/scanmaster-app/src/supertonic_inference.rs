@@ -1,7 +1,7 @@
 //! Runs the actual Supertonic ONNX pipeline (4 chained models: duration
 //! predictor, text encoder, iterative-denoising vector estimator,
 //! vocoder) - Rust port of the ONNX-`Session`-driving half of
-//! `ScanMaster.Core/Speech/SupertonicInference.cs` (itself a port of
+//! `legacy/ScanMaster.Core/Speech/SupertonicInference.cs` (itself a port of
 //! Supertone Inc.'s MIT-licensed reference implementation). Text
 //! preprocessing/chunking/voice-style parsing is pure and lives in
 //! `scanmaster_core::supertonic` instead; this module only holds the 4

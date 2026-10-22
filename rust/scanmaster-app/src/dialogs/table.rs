@@ -2,7 +2,7 @@
 //!
 //! Real gap fixed: this used to be two sequential `show_input_dialog`
 //! prompts (main.rs's old `show_table_dialog`) instead of a single
-//! combined dialog. Direct port of `ScanMaster.App/Dialogs/
+//! combined dialog. Direct port of `legacy/ScanMaster.App/Dialogs/
 //! TableDialog.xaml(.cs)` — one window with Rows and Columns fields side
 //! by side, OK/Cancel. Matches C#'s own forgiving behavior: an invalid
 //! or empty field falls back to 3 (not a cancelled insert) — only the

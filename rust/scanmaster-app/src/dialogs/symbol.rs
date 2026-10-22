@@ -1,6 +1,6 @@
 //! Symbol dialog (Tier 3 item 22 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/SymbolDialog.xaml` — a font picker
+//! Mirrors `legacy/ScanMaster.App/Dialogs/SymbolDialog.xaml` — a font picker
 //! and a grid of Unicode symbols. Selecting a symbol and clicking Insert
 //! inserts it at the caret via `richedit_bridge::insert_text_at_caret`.
 

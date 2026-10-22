@@ -1,5 +1,5 @@
 //! Downloads and applies an `UpdateInfo` from `update_checker.rs` - direct
-//! port of `ScanMaster.Core/Updates/UpdateInstaller.cs`.
+//! port of `legacy/ScanMaster.Core/Updates/UpdateInstaller.cs`.
 //!
 //! Installed mode -> grab the Setup-*.exe and launch Inno Setup silently
 //! with `/CLOSEAPPLICATIONS /RESTARTAPPLICATIONS` so it shuts the running

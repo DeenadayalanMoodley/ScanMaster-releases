@@ -2,7 +2,7 @@
 //! text preprocessing/normalization, sentence/paragraph chunking, voice
 //! style + config JSON parsing, and the unicode-codepoint text indexer.
 //! Direct port of the non-ONNX-Session parts of
-//! `ScanMaster.Core/Speech/SupertonicInference.cs` (itself a port of
+//! `legacy/ScanMaster.Core/Speech/SupertonicInference.cs` (itself a port of
 //! Supertone Inc.'s MIT-licensed `csharp` reference implementation at
 //! <https://github.com/supertone-inc/supertonic/tree/main/csharp>). ONNX
 //! inference (4 chained `Session`s + iterative denoising) is

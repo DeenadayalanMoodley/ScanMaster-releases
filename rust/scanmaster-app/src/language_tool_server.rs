@@ -1,6 +1,6 @@
 //! Manages a bundled, offline LanguageTool HTTP server (the engine
 //! LibreOffice uses) - direct port of
-//! `ScanMaster.Core/Grammar/LanguageToolServer.cs`. Launches
+//! `legacy/ScanMaster.Core/Grammar/LanguageToolServer.cs`. Launches
 //! `tools/jre/bin/java.exe` on `tools/languagetool/languagetool-server.jar`,
 //! waits for readiness, reuses the running instance, and kills it on
 //! shutdown. Degrades gracefully (`ensure_started` returns `false`) when

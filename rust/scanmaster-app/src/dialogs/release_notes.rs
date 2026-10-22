@@ -1,7 +1,7 @@
 //! Release Notes dialog (Tier 2 item 9 extension of
 //! `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/ReleaseNotesDialog.xaml.cs` —
+//! Mirrors `legacy/ScanMaster.App/Dialogs/ReleaseNotesDialog.xaml.cs` —
 //! renders the bundled CHANGELOG.md as a scrollable read-only text
 //! view. The C# version uses a FlowDocument; this Rust port uses a
 //! read-only multiline EDIT control.

@@ -1,6 +1,6 @@
 //! Paragraph dialog (Tier 2 item 7 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/ParagraphDialog.xaml` — alignment
+//! Mirrors `legacy/ScanMaster.App/Dialogs/ParagraphDialog.xaml` — alignment
 //! group (4 radio buttons), indent group (left/right/first-line in
 //! twips), spacing group (before/after in twips, line spacing).
 

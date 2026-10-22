@@ -1,5 +1,5 @@
 //! Split and Convert dialog - real port of
-//! `ScanMaster.App/Dialogs/SplitAndConvertDialog.xaml.cs`, backed by
+//! `legacy/ScanMaster.App/Dialogs/SplitAndConvertDialog.xaml.cs`, backed by
 //! `scanmaster_core::document_splitter` (already fully ported and unit-
 //! tested - all 6 C# `SplitMode` variants, see that module's own tests).
 //!

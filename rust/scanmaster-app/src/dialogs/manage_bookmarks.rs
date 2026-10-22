@@ -1,7 +1,7 @@
 //! Manage Bookmarks dialog - real fix for a confirmed parity gap:
 //! `main.rs`'s old `do_bookmark_manage` was a read-only `MessageBoxW` dump
 //! of bookmark names, with no way to delete one - unlike
-//! `ScanMaster.App/Dialogs/ManageBookmarksDialog.xaml.cs`, which has a real
+//! `legacy/ScanMaster.App/Dialogs/ManageBookmarksDialog.xaml.cs`, which has a real
 //! bound list, per-item Delete, and Delete All (with confirmation).
 
 use windows::core::PCWSTR;

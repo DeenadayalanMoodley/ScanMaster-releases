@@ -1,5 +1,5 @@
 //! Runs the actual Kokoro ONNX model - Rust port of
-//! `ScanMaster.Core/Speech/Kokoro/KokoroInference.cs`, via the `ort` crate
+//! `legacy/ScanMaster.Core/Speech/Kokoro/KokoroInference.cs`, via the `ort` crate
 //! (already a dependency for PaddleOCR/Piper) instead of
 //! `Microsoft.ML.OnnxRuntime`. Input/output tensor names and shapes
 //! confirmed against the real `kokoro-v1.0.onnx` model's own reported

@@ -1,5 +1,5 @@
 //! Tesseract OCR engine - Rust port of
-//! `ScanMaster.Core/Ocr/TesseractOcrEngine.cs`.
+//! `legacy/ScanMaster.Core/Ocr/TesseractOcrEngine.cs`.
 //!
 //! **A real architecture choice, not the C# original's approach**: the C#
 //! engine FFI-links `libtesseract`/leptonica via the `Tesseract` NuGet

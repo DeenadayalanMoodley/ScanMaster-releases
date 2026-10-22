@@ -1,6 +1,6 @@
 //! Clips dialog (Tier 3 item 26 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/ClipsDialog.xaml.cs` — a clip
+//! Mirrors `legacy/ScanMaster.App/Dialogs/ClipsDialog.xaml.cs` — a clip
 //! manager with search, category combo, clip list, name/category/
 //! content edit fields, New/Save/Delete/Insert buttons. Uses
 //! `clip_store::ClipStore` for the back end.

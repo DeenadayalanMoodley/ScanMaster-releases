@@ -9,7 +9,7 @@
 //! proven via the editor's "Recognize Only" command) that PDF import never
 //! reached.
 //!
-//! Mirrors `ScanMaster.App/Dialogs/PdfImportDialog.xaml.cs` in shape (page
+//! Mirrors `legacy/ScanMaster.App/Dialogs/PdfImportDialog.xaml.cs` in shape (page
 //! info line, method choice, language, DPI, AI assistance group, Import
 //! button).
 //!

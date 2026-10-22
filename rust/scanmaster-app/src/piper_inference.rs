@@ -1,5 +1,5 @@
 //! Runs a Piper voice's ONNX (VITS) model - Rust port of
-//! `ScanMaster.Core/Speech/Piper/PiperInference.cs`, via the `ort` crate
+//! `legacy/ScanMaster.Core/Speech/Piper/PiperInference.cs`, via the `ort` crate
 //! (already a dependency for PaddleOCR) instead of
 //! `Microsoft.ML.OnnxRuntime`. Input/output names and shapes confirmed
 //! against the real `en_US-lessac-high.onnx` model's own reported

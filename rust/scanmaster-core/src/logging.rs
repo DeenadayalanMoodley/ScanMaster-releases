@@ -1,5 +1,5 @@
 //! Thread-safe rotating file logger - Rust port of
-//! `ScanMaster.Core/Logging/AppLogger.cs`. Pure/portable (plain `std::fs`
+//! `legacy/ScanMaster.Core/Logging/AppLogger.cs`. Pure/portable (plain `std::fs`
 //! file I/O + a background writer thread, no Windows-specific API), so
 //! unlike most of this session's OS-touching modules this one lives in
 //! `scanmaster-core` directly - the same reasoning `lexicon_data.rs`'s own

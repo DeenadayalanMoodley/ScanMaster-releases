@@ -1,4 +1,4 @@
-//! Scan dialog - real port of `ScanMaster.App/Dialogs/ScanDialog.xaml.cs`.
+//! Scan dialog - real port of `legacy/ScanMaster.App/Dialogs/ScanDialog.xaml.cs`.
 //!
 //! Native Win32 dialog: device picker (WIA/TWAIN/eSCL), operation mode
 //! (Scan Only / Scan + OCR / OCR Only), DPI, color mode, OCR engine +

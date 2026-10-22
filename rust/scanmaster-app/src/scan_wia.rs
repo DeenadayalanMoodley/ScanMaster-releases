@@ -1,5 +1,5 @@
 //! WIA scanner device enumeration - Rust port of the enumeration half of
-//! `ScanMaster.Core/Scanning/Wia2Scanner.cs`.
+//! `legacy/ScanMaster.Core/Scanning/Wia2Scanner.cs`.
 //!
 //! **A real architecture difference from the C# original, not a shortcut**:
 //! `Wia2Scanner.cs` uses C#'s `dynamic`/late-bound COM (`Type.GetTypeFromProgID`

@@ -1,6 +1,6 @@
 //! Tabs dialog (Tier 3 item 16 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/TabsDialog.xaml` — tab stop position
+//! Mirrors `legacy/ScanMaster.App/Dialogs/TabsDialog.xaml` — tab stop position
 //! input, alignment radio buttons, current tab stops list, Set/Clear/
 //! Clear All buttons, OK/Cancel.
 

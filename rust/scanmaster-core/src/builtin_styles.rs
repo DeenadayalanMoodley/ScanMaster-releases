@@ -1,4 +1,4 @@
-//! Rust port of `ScanMaster.Core/Dom/BuiltinStyles.cs`.
+//! Rust port of `legacy/ScanMaster.Core/Dom/BuiltinStyles.cs`.
 
 use std::collections::HashMap;
 

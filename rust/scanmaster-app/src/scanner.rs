@@ -1,4 +1,4 @@
-//! Scanner abstraction layer - Rust port of `ScanMaster.Core/Scanning/IScannerDevice.cs`
+//! Scanner abstraction layer - Rust port of `legacy/ScanMaster.Core/Scanning/IScannerDevice.cs`
 //!
 //! Provides a protocol-agnostic interface (WIA 1, WIA 2, TWAIN, eSCL) for scanner
 //! operations. All UI code talks to `IScannerDevice`; concrete implementations handle

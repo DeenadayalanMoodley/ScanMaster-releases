@@ -8,7 +8,7 @@ tools, and it works with **NVDA, JAWS and Narrator**. It is written in **Rust**,
 full UI Automation text, table and comment support to screen readers.
 
 The Rust version in [`rust/`](rust) is the only version of ScanMaster. (The earlier Python and C#/WPF versions are
-kept in the repository for history only and are no longer developed.)
+kept in [`legacy/`](legacy) for history only and are no longer developed.)
 
 - **What it does, in detail:** [docs/ScanMaster-Overview.md](docs/ScanMaster-Overview.md)
 - **What changed in each release:** [CHANGELOG.md](CHANGELOG.md)
@@ -103,10 +103,11 @@ installer/                   Inno Setup installer script
 nvda-addon/                  The NVDA add-on
 scripts/                     Build, signing and end-to-end test scripts
 docs/                        Design notes, requirements and the product overview
+legacy/                      Retired C# and Python versions (history only)
 ```
 
-The folders `ScanMaster.*`, `python/` and related files at the repository root belong to the retired C# and Python
-versions and are not part of the current program.
+`legacy/` holds the retired C#, spike and Python versions and their build scripts, for history only (see
+[legacy/README.md](legacy/README.md)). Nothing in it is built, tested or released.
 
 ---
 

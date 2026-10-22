@@ -1,5 +1,5 @@
 //! SQLite-backed preferences store - Rust port of
-//! `ScanMaster.Core/Preferences/PreferencesDb.cs`, via `rusqlite` (bundled
+//! `legacy/ScanMaster.Core/Preferences/PreferencesDb.cs`, via `rusqlite` (bundled
 //! SQLite) instead of `Microsoft.Data.Sqlite`, and direct `windows-rs`
 //! DPAPI bindings (`CryptProtectData`/`CryptUnprotectData`) instead of
 //! `System.Security.Cryptography.ProtectedData` - both verified for real

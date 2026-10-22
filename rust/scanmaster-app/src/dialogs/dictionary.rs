@@ -1,7 +1,7 @@
 //! Dictionary Lookup dialog (Tier 2 item 10 of
 //! `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/DictionaryDialog.xaml.cs` — WordNet-
+//! Mirrors `legacy/ScanMaster.App/Dialogs/DictionaryDialog.xaml.cs` — WordNet-
 //! backed definitions, synonyms, antonyms, examples, and related terms.
 //! Uses `scanmaster_core::wordnet::WordNetLookup` for the back end.
 

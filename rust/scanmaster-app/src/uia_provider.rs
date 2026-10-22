@@ -15,7 +15,7 @@
 //! `get_style_name_for_uia_range`, `get_lcid_for_uia`, `get_document_length_for_uia`)
 //! - no new TOM/COM interop needed, this was purely a missing-wiring gap.
 //!
-//! C# reference: ScanMaster.App/Editor/RichEdit/Uia/, NVDA-validated v2.19.1.
+//! C# reference: legacy/ScanMaster.App/Editor/RichEdit/Uia/, NVDA-validated v2.19.1.
 
 use std::sync::Arc;
 

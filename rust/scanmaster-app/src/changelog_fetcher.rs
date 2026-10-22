@@ -1,5 +1,5 @@
 //! Fetches the latest `CHANGELOG.md` from GitHub - Rust port of
-//! `ScanMaster.Core/Updates/ChangelogFetcher.cs`, via `ureq` instead of
+//! `legacy/ScanMaster.Core/Updates/ChangelogFetcher.cs`, via `ureq` instead of
 //! `HttpClient`.
 //!
 //! **Real, deliberate URL correction, not a straight port**: the C#

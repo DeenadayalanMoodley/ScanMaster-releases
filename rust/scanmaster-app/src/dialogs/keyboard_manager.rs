@@ -1,7 +1,7 @@
 //! Keyboard Manager dialog (Tier 3 item 27 of
 //! `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/KeyboardManagerDialog.xaml.cs` —
+//! Mirrors `legacy/ScanMaster.App/Dialogs/KeyboardManagerDialog.xaml.cs` —
 //! a TreeView of features grouped by category, a profile combo,
 //! current binding display, Add/Reset/Clear buttons. Uses
 //! `preferences_db::PreferencesDb` for keyboard profile CRUD.

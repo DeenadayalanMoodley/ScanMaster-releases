@@ -1,6 +1,6 @@
 //! Hyperlink dialog (Tier 3 item 21 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/HyperlinkDialog.xaml` — a simple
+//! Mirrors `legacy/ScanMaster.App/Dialogs/HyperlinkDialog.xaml` — a simple
 //! two-field dialog (display text + URL) that inserts a hyperlink at
 //! the caret via `richedit_bridge::insert_text_at_caret`.
 

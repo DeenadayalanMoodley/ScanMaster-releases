@@ -1,5 +1,5 @@
 //! Text -> per-sentence phoneme lists via `libespeak-ng.dll`, Rust port of
-//! `ScanMaster.Core/Speech/Piper/PiperEspeakNg.cs` +
+//! `legacy/ScanMaster.Core/Speech/Piper/PiperEspeakNg.cs` +
 //! `PiperPhonemizer.cs`. Uses `libloading` (already established for the
 //! Phase 0 DTWAIN spike) instead of .NET's `[DllImport]` +
 //! `NativeLibrary.SetDllImportResolver`, calling

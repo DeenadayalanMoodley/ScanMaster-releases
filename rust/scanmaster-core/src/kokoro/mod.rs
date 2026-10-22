@@ -1,7 +1,7 @@
 //! Kokoro (neural TTS) - pure, OS-independent halves: the from-scratch
 //! port of misaki's English G2P phonemizer (number words, vocab,
 //! tokenizer, POS tagger, lexicon, G2P orchestration) plus the NPZ/`.npy`
-//! voice-pack parser. Direct port of `ScanMaster.Core/Speech/Kokoro/*.cs`
+//! voice-pack parser. Direct port of `legacy/ScanMaster.Core/Speech/Kokoro/*.cs`
 //! (excluding `KokoroEngine.cs`'s playback/chunking orchestration and
 //! `KokoroInference.cs`'s ONNX Session call, both of which are
 //! runtime-dependent and live in `scanmaster-app` instead, matching this
@@ -60,7 +60,7 @@ pub fn load_g2p(gold_path: &Path, silver_path: &Path) -> Result<KokoroG2P, Strin
 /// Kokoro ONNX model/voice pack use (`scanmaster_core::addon_catalog::
 /// build_kokoro`) - they're small, universally required by ANY Kokoro
 /// usage (not a per-voice or per-model choice), and the C# original
-/// bundles them the same way (`ScanMaster.Core/Speech/Kokoro/data/`,
+/// bundles them the same way (`legacy/ScanMaster.Core/Speech/Kokoro/data/`,
 /// staged to `data/kokoro/` in its own build output) rather than
 /// downloading them. Embedding here guarantees phonemization can never
 /// fail with "lexicon file not found" regardless of what a user has or

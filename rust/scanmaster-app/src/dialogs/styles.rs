@@ -1,6 +1,6 @@
 //! Styles dialog (Tier 3 item 19 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/StylesDialog.xaml` — style list on
+//! Mirrors `legacy/ScanMaster.App/Dialogs/StylesDialog.xaml` — style list on
 //! the left, style editor on the right (name, based-on, font, size,
 //! colour, bold/italic/underline, alignment, spacing, preview).
 

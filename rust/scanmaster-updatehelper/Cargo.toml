@@ -3,7 +3,7 @@ name = "scanmaster-updatehelper"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "ScanMaster Rust rewrite - atomic file-swap updater, port of ScanMaster.UpdateHelper/Program.cs"
+description = "ScanMaster Rust rewrite - atomic file-swap updater, port of legacy/ScanMaster.UpdateHelper/Program.cs"
 
 [[bin]]
 name = "scanmaster-updatehelper"

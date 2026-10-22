@@ -17,7 +17,7 @@ use crate::editor_backend::EditorHandle;
 use crate::richedit_bridge::RichEditBridge;
 
 /// A document annotation, anchored to a caret position - real Rust port of
-/// `ScanMaster.Core/Dom/Comment.cs`'s `Comment` record. Kept per-tab (not
+/// `legacy/ScanMaster.Core/Dom/Comment.cs`'s `Comment` record. Kept per-tab (not
 /// persisted to the DOM/.smdx, matching the C# original's own design -
 /// comments live in an in-memory `CommentStore` alongside the document, not
 /// inside it), the same "session state, not document state" treatment this

@@ -1,5 +1,5 @@
-//! HTML export/import - Rust port of `ScanMaster.Core/Export/HtmlExporter.cs`
-//! and `ScanMaster.Core/Import/HtmlImporter.cs`. Both are real, but
+//! HTML export/import - Rust port of `legacy/ScanMaster.Core/Export/HtmlExporter.cs`
+//! and `legacy/ScanMaster.Core/Import/HtmlImporter.cs`. Both are real, but
 //! deliberately lossy formats, matching the C# originals exactly: export
 //! only emits a handful of `Run`/`Block` fields (bold/italic/underline/
 //! strikethrough/superscript/subscript/colour; no font face/size, no

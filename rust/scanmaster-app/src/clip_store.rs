@@ -1,6 +1,6 @@
 //! Clip Store - reusable text snippets (boilerplate, frequently-used
 //! phrases), DPAPI-encrypted on disk - direct port of
-//! `ScanMaster.Core/Clips/ClipStore.cs`. Real DPAPI (`CryptProtectData`/
+//! `legacy/ScanMaster.Core/Clips/ClipStore.cs`. Real DPAPI (`CryptProtectData`/
 //! `CryptUnprotectData`) + real file I/O, so this lives in
 //! `scanmaster-app` alongside `preferences_db.rs`, which already
 //! established this exact DPAPI-blob-with-a-prefix-tag pattern for its own

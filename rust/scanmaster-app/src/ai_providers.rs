@@ -1,5 +1,5 @@
 //! AI provider abstraction for chat-completion LLMs - direct port of
-//! `ScanMaster.Core/Ai/IAiProvider.cs` + `AiProviderRegistry.cs` + the 8
+//! `legacy/ScanMaster.Core/Ai/IAiProvider.cs` + `AiProviderRegistry.cs` + the 8
 //! concrete provider classes. Real HTTP dispatch via `ureq` (matching this
 //! session's non-async `ureq`-module convention), so this lives in
 //! `scanmaster-app`; the pure JSON body/response shape logic each provider

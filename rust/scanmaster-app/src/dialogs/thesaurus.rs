@@ -1,6 +1,6 @@
 //! Thesaurus dialog (Tier 2 item 11 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/DictionaryDialog.xaml.cs` (the C#
+//! Mirrors `legacy/ScanMaster.App/Dialogs/DictionaryDialog.xaml.cs` (the C#
 //! Thesaurus menu item opens the same Dictionary dialog, which has
 //! Synonyms/Antonyms/Related tabs). This Rust port provides a dedicated
 //! thesaurus dialog using WordNet's synonym/antonym data.

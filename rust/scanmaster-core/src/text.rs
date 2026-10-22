@@ -1,5 +1,5 @@
-//! Plain-text import/export - Rust port of `ScanMaster.Core/Import/
-//! PlainTextImporter.cs` / `ScanMaster.Core/Export/PlainTextExporter.cs`.
+//! Plain-text import/export - Rust port of `legacy/ScanMaster.Core/Import/
+//! PlainTextImporter.cs` / `legacy/ScanMaster.Core/Export/PlainTextExporter.cs`.
 
 use crate::dom::{Block, BlockType, Document, DocumentMetadata, Page, Run};
 

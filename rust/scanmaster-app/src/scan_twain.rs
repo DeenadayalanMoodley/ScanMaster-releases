@@ -1,4 +1,4 @@
-//! TWAIN scanner - Rust port of `ScanMaster.Core/Scanning/ScannerStubs.cs#TwainScanner`
+//! TWAIN scanner - Rust port of `legacy/ScanMaster.Core/Scanning/ScannerStubs.cs#TwainScanner`
 //!
 //! Uses DTWAIN (Dynarithmic TWAIN Library, github.com/dynarithmic/twain_library)
 //! via runtime DLL loading with `libloading`, matching the same pattern the

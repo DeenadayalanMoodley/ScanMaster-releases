@@ -1,4 +1,4 @@
-//! Batch Audio dialog — mirrors `ScanMaster.App/Dialogs/BatchAudioDialog.xaml.cs`.
+//! Batch Audio dialog — mirrors `legacy/ScanMaster.App/Dialogs/BatchAudioDialog.xaml.cs`.
 //! Real rewrite (user-reported gap: "batch convert audio is not fully
 //! implemented, does not follow the pattern of the C# application"):
 //! previously this flattened each document to one giant string via

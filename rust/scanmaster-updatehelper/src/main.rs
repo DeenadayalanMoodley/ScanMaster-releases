@@ -1,5 +1,5 @@
 //! Atomic file-swap updater for portable installs - direct port of
-//! `ScanMaster.UpdateHelper/Program.cs`. Invoked with a single argument (a
+//! `legacy/ScanMaster.UpdateHelper/Program.cs`. Invoked with a single argument (a
 //! JSON manifest path) by the running app's own updater. Real subprocess
 //! wait, real directory rename, real zip extraction, real free-space
 //! check, real restart - all via `std`/`windows`-rs, no async runtime

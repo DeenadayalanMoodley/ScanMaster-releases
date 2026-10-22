@@ -2,7 +2,7 @@
 ; Requires Inno Setup 7+
 ;
 ; Build:  iscc installer\ScanMaster.iss
-; Input:  dist\ScanMaster\  (produced by build-release.ps1 [C#] or
+; Input:  dist\ScanMaster\  (produced by legacy\build-release.ps1 [C#] or
 ;         build-release-rust.ps1 -DistDir dist\ScanMaster [Rust rewrite])
 ; Output: installer\Output\ScanMasterSetup-2.15.9.exe
 ;
@@ -11,10 +11,10 @@
 ;   installer\stage-paddle-models.ps1   - downloads all PaddleOCR language models
 ; Both stage into dist\ScanMaster\tools\... so the [Files] section below can
 ; bundle them. Only eng.traineddata + osd.traineddata ship with the default
-; build-release.ps1 output; PaddleOCR ships no models by default.
+; legacy\build-release.ps1 output; PaddleOCR ships no models by default.
 ;
 ; C#-vs-Rust build note: this script is deliberately build-agnostic. Both
-; build-release.ps1 (C#, dotnet publish) and build-release-rust.ps1 (Rust
+; legacy\build-release.ps1 (C#, dotnet publish) and build-release-rust.ps1 (Rust
 ; rewrite, cargo build --release) produce byte-identical dist\ScanMaster\
 ; layouts and file names (ScanMaster.exe at root and under app\,
 ; ScanMaster.UpdateHelper.exe at root, help\, tools\) - see

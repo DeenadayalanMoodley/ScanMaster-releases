@@ -1,5 +1,5 @@
 //! Language pack management business logic - real port of
-//! `ScanMaster.Core/Ocr/LanguagePackManager.cs`. Lives in `scanmaster-app`
+//! `legacy/ScanMaster.Core/Ocr/LanguagePackManager.cs`. Lives in `scanmaster-app`
 //! (not `scanmaster-core`) since it needs `ureq` (an app-only dependency,
 //! matching `update_checker.rs`/`addon_manager.rs`'s own placement) and
 //! the real WinRT `Windows.Media.Ocr` binding for installed-language

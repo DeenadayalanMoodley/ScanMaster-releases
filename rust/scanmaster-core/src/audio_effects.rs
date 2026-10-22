@@ -1,6 +1,6 @@
 //! Real, from-scratch DSP for the 8 voice effects offered in Speech
-//! Settings - direct port of `ScanMaster.Core/Speech/Effects/EffectsChain.cs`
-//! and `ScanMaster.Core/Speech/VoiceEffects.cs`. Pure sample-buffer
+//! Settings - direct port of `legacy/ScanMaster.Core/Speech/Effects/EffectsChain.cs`
+//! and `legacy/ScanMaster.Core/Speech/VoiceEffects.cs`. Pure sample-buffer
 //! processing, no OS/audio-API dependency - the WASAPI playback that feeds
 //! these buffers lives in `scanmaster-app::wasapi_output` instead, matching
 //! this project's established split.

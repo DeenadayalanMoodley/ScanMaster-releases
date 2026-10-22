@@ -1,4 +1,4 @@
-//! Windows OCR engine - Rust port of `ScanMaster.Core/Ocr/WindowsOcrEngine.cs`
+//! Windows OCR engine - Rust port of `legacy/ScanMaster.Core/Ocr/WindowsOcrEngine.cs`
 //! via the `windows-rs` WinRT projection for `Windows.Media.Ocr`.
 //!
 //! Deliberately the first OCR engine ported (ahead of PaddleOCR/Tesseract):

@@ -10,7 +10,7 @@
 //! complete" after one second and has no idea why their typo wasn't
 //! flagged.
 //!
-//! The C# reference (`ScanMaster.App.Dialogs.SpellCheckDialog.SplitWords`
+//! The C# reference (`legacy ScanMaster.App.Dialogs.SpellCheckDialog.SplitWords`
 //! + `ExtractParagraphText`) treats:
 //! - "don't" as ONE word (apostrophes inside letters stay together)
 //! - "I'm here." as `["I'm", "here"]` (words, no trailing `.`)

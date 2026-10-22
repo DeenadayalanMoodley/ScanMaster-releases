@@ -1,4 +1,4 @@
-//! OCR result data shapes - Rust port of `ScanMaster.Core/Ocr/IOcrEngine.cs`'s
+//! OCR result data shapes - Rust port of `legacy/ScanMaster.Core/Ocr/IOcrEngine.cs`'s
 //! `OcrResult`/`OcrWord` records.
 //!
 //! Only the DATA SHAPE lives here. Every actual OCR engine (Windows OCR via

@@ -1,6 +1,6 @@
 //! Pure request-body construction and response parsing for the AI provider
 //! integrations - direct port of the JSON-shape logic in
-//! `ScanMaster.Core/Ai/*.cs` (`AiTypes.cs`, and the body/response-shape
+//! `legacy/ScanMaster.Core/Ai/*.cs` (`AiTypes.cs`, and the body/response-shape
 //! halves of `OpenAiCompatibleProvider.cs`/`AnthropicProvider.cs`/
 //! `GeminiProvider.cs`/`OllamaProvider.cs`/`OllamaCloudProvider.cs`/
 //! `HuggingFaceProvider.cs`). Pure `serde_json` construction/parsing, no

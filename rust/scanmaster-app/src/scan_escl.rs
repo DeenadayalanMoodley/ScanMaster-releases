@@ -1,6 +1,6 @@
 //! eSCL (AirPrint Scan / Mopria) network scanner discovery + capabilities -
 //! Rust port of the discovery/capability-query half of
-//! `ScanMaster.Core/Scanning/EsclScanner.cs`.
+//! `legacy/ScanMaster.Core/Scanning/EsclScanner.cs`.
 //!
 //! eSCL is a plain REST protocol over HTTP(S): `GET /eSCL/ScannerCapabilities`
 //! returns supported resolutions/color modes, `GET /eSCL/ScannerStatus`

@@ -1,5 +1,5 @@
 //! Print Preview dialog - real port of
-//! `ScanMaster.App/Dialogs/PrintPreviewDialog.xaml.cs`.
+//! `legacy/ScanMaster.App/Dialogs/PrintPreviewDialog.xaml.cs`.
 //!
 //! **Real gap fixed**: `File > Print Preview` used to be a literal
 //! message box - `"Print preview is not yet available in the Rust

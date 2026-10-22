@@ -1,4 +1,4 @@
-//! RTF export - Rust port of `ScanMaster.Core/Export/RtfExporter.cs`'s
+//! RTF export - Rust port of `legacy/ScanMaster.Core/Export/RtfExporter.cs`'s
 //! `BuildRtf` (a hand-built string writer, not RichEdit-based - despite
 //! that C# file's own stale header comment claiming `EM_STREAMOUT`, the
 //! actual `Export()` method never touches a RichEdit control at all).

@@ -1,7 +1,7 @@
 //! Bullets and Numbering dialog (Tier 3 item 17 of
 //! `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! Mirrors `ScanMaster.App/Dialogs/BulletsNumberingDialog.xaml` —
+//! Mirrors `legacy/ScanMaster.App/Dialogs/BulletsNumberingDialog.xaml` —
 //! list type (None/Bullet/Numbered), bullet style (Disc/Circle/Square),
 //! number style (Arabic/Lowercase/Uppercase).
 

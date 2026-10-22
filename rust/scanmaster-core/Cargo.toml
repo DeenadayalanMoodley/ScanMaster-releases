@@ -3,7 +3,7 @@ name = "scanmaster-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "ScanMaster Rust rewrite - document model (port of ScanMaster.Core/Dom), no UI/WebView2 dependency"
+description = "ScanMaster Rust rewrite - document model (port of legacy/ScanMaster.Core/Dom), no UI/WebView2 dependency"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

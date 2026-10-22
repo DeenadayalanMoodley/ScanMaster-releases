@@ -1,5 +1,5 @@
 //! Maps ScanMaster's document/spell language tags to the codes external
-//! engines expect - direct port of `ScanMaster.Core/Lang/LangTags.cs`.
+//! engines expect - direct port of `legacy/ScanMaster.Core/Lang/LangTags.cs`.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

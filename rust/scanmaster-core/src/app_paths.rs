@@ -1,5 +1,5 @@
 //! Central path resolver for ScanMaster - direct port of the pure/portable
-//! half of `ScanMaster.Core/AppPaths.cs`. Two install shapes are
+//! half of `legacy/ScanMaster.Core/AppPaths.cs`. Two install shapes are
 //! supported: Portable (`{HomeDirectory}\portable.marker` present, all
 //! user data lives alongside the app) and Installed (no marker;
 //! user-writable data lives under a separate, UAC-unprotected data

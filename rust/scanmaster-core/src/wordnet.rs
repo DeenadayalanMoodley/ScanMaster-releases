@@ -1,5 +1,5 @@
 //! Full WordNet 3.x query service for the Dictionary tool - direct port of
-//! `ScanMaster.Core/Spelling/WordNetLookup.cs`. Pure `std::fs` file parsing
+//! `legacy/ScanMaster.Core/Spelling/WordNetLookup.cs`. Pure `std::fs` file parsing
 //! (index/data file lookups, byte-offset seeks), no OS/runtime dependency
 //! beyond portable file I/O, matching the precedent already established by
 //! `logging.rs`/`preferences_db.rs`/`lexicon_data.rs` for this class of

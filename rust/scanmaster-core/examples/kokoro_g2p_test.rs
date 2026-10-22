@@ -1,6 +1,6 @@
 //! Real end-to-end verification of the Kokoro G2P pipeline against the
 //! actual bundled misaki lexicons (us_gold.json/us_silver.json, copied
-//! from ScanMaster.Core/Speech/Kokoro/data/ - not a mock).
+//! from legacy/ScanMaster.Core/Speech/Kokoro/data/ - not a mock).
 //!
 //! Usage: cargo run --example kokoro_g2p_test
 

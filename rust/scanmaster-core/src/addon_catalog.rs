@@ -1,5 +1,5 @@
 //! Static catalog of known addons for the Plugin Manager - direct port of
-//! `ScanMaster.Core/Addons/AddonCatalog.cs`. Pure declarative data (real
+//! `legacy/ScanMaster.Core/Addons/AddonCatalog.cs`. Pure declarative data (real
 //! URLs/pinned SHA-256 hashes, transcribed verbatim from the C# source,
 //! not re-derived), so this lives in `scanmaster-core` alongside
 //! `addon_models`; the actual download/verify/install logic that consumes

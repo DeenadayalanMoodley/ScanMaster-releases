@@ -1,7 +1,7 @@
 //! Shared speech-engine data types - pure, OS-independent shapes used by
 //! every TTS engine module in `scanmaster-app` (SAPI5, WinRT, and future
 //! Piper/Kokoro/Supertonic engines), mirroring
-//! `ScanMaster.Core/Speech/ISpeechEngine.cs`'s `VoiceInfo` record. Kept
+//! `legacy/ScanMaster.Core/Speech/ISpeechEngine.cs`'s `VoiceInfo` record. Kept
 //! here (not per-engine) so a future unified voice list - matching the C#
 //! original's `SpeechManager.GetAllVoices()`, which merges every engine's
 //! `GetVoices()` into one list - has one shape to work with rather than a

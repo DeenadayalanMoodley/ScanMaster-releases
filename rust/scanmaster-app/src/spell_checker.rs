@@ -1,5 +1,5 @@
 //! Spell checker using the `zspell` crate (Rust, Hunspell-format-compatible).
-//! Rust port of `ScanMaster.Core/Spelling/SpellChecker.cs`, which used
+//! Rust port of `legacy/ScanMaster.Core/Spelling/SpellChecker.cs`, which used
 //! `WeCantSpell.Hunspell`. Requires the same real `.aff`/`.dic` Hunspell
 //! dictionary files already checked into `tools/dictionaries/<lang>/`;
 //! degrades gracefully (like the C# original) when a dictionary isn't

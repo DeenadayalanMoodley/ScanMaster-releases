@@ -1,4 +1,4 @@
-//! Real port of `ScanMaster.Core/Ai/OcrProofreader.cs` - the AI step that
+//! Real port of `legacy/ScanMaster.Core/Ai/OcrProofreader.cs` - the AI step that
 //! runs after OCR to fix recognition errors, optionally reflow into real
 //! structured DOM blocks (headings/lists/tables/quotes), and generate
 //! alt-text for a page's image. Was entirely missing from this port - a

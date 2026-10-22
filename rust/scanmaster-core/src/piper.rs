@@ -1,6 +1,6 @@
 //! Piper (VITS neural TTS) - pure, OS-independent halves: voice config
 //! parsing and phoneme-to-ONNX-input-id tokenization. Direct ports of
-//! `ScanMaster.Core/Speech/Piper/PiperVoiceConfig.cs` and
+//! `legacy/ScanMaster.Core/Speech/Piper/PiperVoiceConfig.cs` and
 //! `PiperTokenizer.cs`. The espeak-ng phonemizer and ONNX inference are
 //! runtime/OS-dependent (dynamic library loading, ONNX Runtime) and live in
 //! `scanmaster-app` instead, per this project's established split.

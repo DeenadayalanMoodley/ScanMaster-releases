@@ -1,5 +1,5 @@
 //! Scanned-image preprocessing - Rust port of a real subset of
-//! `ScanMaster.Core/Scanning/ImageProcessor.cs`.
+//! `legacy/ScanMaster.Core/Scanning/ImageProcessor.cs`.
 //!
 //! **Real, deliberate scope cut, not silently incomplete**: `ImageProcessor.cs`
 //! has 13 operations built on OpenCV (Hough probabilistic line segments,

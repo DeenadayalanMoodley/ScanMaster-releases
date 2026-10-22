@@ -1,5 +1,5 @@
 //! WinRT `Windows.Media.SpeechSynthesis` text-to-speech - Rust port of the
-//! WinRT half of `ScanMaster.Core/Speech/WinRtEngine.cs`, via the
+//! WinRT half of `legacy/ScanMaster.Core/Speech/WinRtEngine.cs`, via the
 //! `windows-rs` WinRT projection (features `Media_SpeechSynthesis`,
 //! `Storage_Streams`) instead of .NET's direct WinRT interop.
 //!

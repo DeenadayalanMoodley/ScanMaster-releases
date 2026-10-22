@@ -1,5 +1,5 @@
 //! PaddleOCR engine via `oar-ocr` (ONNX Runtime) - Rust port of
-//! `ScanMaster.Core/Ocr/OcrEngines.cs`'s `PaddleOcrEngine`.
+//! `legacy/ScanMaster.Core/Ocr/OcrEngines.cs`'s `PaddleOcrEngine`.
 //!
 //! Promoted from the Phase 0 spike (`scanmaster-core/examples/paddle_ocr_spike.rs`)
 //! to a real second OCR engine, now that Windows OCR proved the

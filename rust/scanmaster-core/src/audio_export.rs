@@ -1,6 +1,6 @@
 //! Audio export - pure, OS-independent halves: WAV (RIFF/PCM) read/write,
 //! linear resampling/downmixing, chapter planning, and export option/
-//! progress data types. Direct port of `ScanMaster.Core/Audio/WavCodec.cs`,
+//! progress data types. Direct port of `legacy/ScanMaster.Core/Audio/WavCodec.cs`,
 //! `ChapterPlanner.cs`, and `AudioExportOptions.cs`. The ffmpeg subprocess
 //! encoder is runtime-dependent (external process) and lives in
 //! `scanmaster-app::ffmpeg` instead, matching this project's established

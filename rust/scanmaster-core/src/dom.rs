@@ -1,5 +1,5 @@
 //! ScanMaster document object model - Rust port of
-//! `ScanMaster.Core/Dom/DomModel.cs`.
+//! `legacy/ScanMaster.Core/Dom/DomModel.cs`.
 //!
 //! Mirrors the C# hierarchy field-for-field: `Document > Page > Block > Run`.
 //! The C# side uses immutable `record`s with `init`-only properties and

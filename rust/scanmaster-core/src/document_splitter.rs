@@ -1,5 +1,5 @@
 //! DocumentSplitter - Rust port of
-//! `ScanMaster.Core/Documents/DocumentSplitter.cs`.
+//! `legacy/ScanMaster.Core/Documents/DocumentSplitter.cs`.
 //!
 //! Slices a `Document` into smaller `Document`s according to a `SplitStrategy`.
 //! Backs the **File > Split and Convert** dialog so a user can break one long

@@ -1,5 +1,5 @@
 //! Downloads/verifies/removes addon files (speech engines, voices) declared
-//! by an `AddonDescriptor` - Rust port of `ScanMaster.Core/Addons/AddonManager.cs`,
+//! by an `AddonDescriptor` - Rust port of `legacy/ScanMaster.Core/Addons/AddonManager.cs`,
 //! via `ureq` (streamed download, matching the pattern already established
 //! by `update_checker.rs`/`changelog_fetcher.rs`/`scan_escl.rs`) instead of
 //! `HttpClient`, and the `zip` crate (already used by `scanmaster-core` for

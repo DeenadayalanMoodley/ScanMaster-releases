@@ -3,7 +3,7 @@ name = "scanmaster-launcher"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "ScanMaster Rust rewrite - thin native launcher, port of ScanMaster.Launcher/Program.cs"
+description = "ScanMaster Rust rewrite - thin native launcher, port of legacy/ScanMaster.Launcher/Program.cs"
 
 [[bin]]
 name = "scanmaster-launcher"

@@ -4,7 +4,7 @@
 //! **Real gap closed**: paper-size-as-a-named-preset and gutter/facing-
 //! pages were flagged as blocked on parsing `DEVMODEW`, on the premise
 //! that extending the native dialog to expose them required it. Reading
-//! `ScanMaster.App/Dialogs/PageSetupDialog.xaml.cs` directly showed that
+//! `legacy/ScanMaster.App/Dialogs/PageSetupDialog.xaml.cs` directly showed that
 //! premise was wrong: **C# doesn't use the native page setup dialog
 //! either** - it's a fully custom WPF window with its own hardcoded
 //! `PaperSizes` name table, a plain numeric Gutter box, and a Facing

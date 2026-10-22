@@ -1,5 +1,5 @@
-//! PDF import/export - Rust port of `ScanMaster.Core/Import/PdfImporter.cs`
-//! and `ScanMaster.Core/Export/PdfExporter.cs`.
+//! PDF import/export - Rust port of `legacy/ScanMaster.Core/Import/PdfImporter.cs`
+//! and `legacy/ScanMaster.Core/Export/PdfExporter.cs`.
 //!
 //! ## Import
 //!

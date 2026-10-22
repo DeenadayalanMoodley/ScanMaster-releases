@@ -312,7 +312,7 @@ fn speak_queued(
 
 
 /// Real, verified Stop - direct port of C#'s `RobustSpeechStopper`
-/// (`ScanMaster.Core/Speech/RobustSpeechStopper.cs`), which exists
+/// (`legacy/ScanMaster.Core/Speech/RobustSpeechStopper.cs`), which exists
 /// because a plain single `Stop()` call has a real, documented race:
 /// "Stop arrives between 'buffer queued for the audio device' and
 /// 'buffer accepted by the audio device'... the user hears the rest of

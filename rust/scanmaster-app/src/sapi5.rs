@@ -1,5 +1,5 @@
 //! SAPI5 text-to-speech - Rust port of the SAPI5 half of
-//! `ScanMaster.Core/Speech/SpeechEngines.cs`'s `Sapi5Engine`, via direct
+//! `legacy/ScanMaster.Core/Speech/SpeechEngines.cs`'s `Sapi5Engine`, via direct
 //! `windows-rs` COM bindings to `ISpVoice`/`ISpObjectTokenCategory`
 //! (`windows::Win32::Media::Speech`, feature `Win32_Media_Speech`) instead
 //! of .NET's `System.Speech.Synthesis` wrapper.
