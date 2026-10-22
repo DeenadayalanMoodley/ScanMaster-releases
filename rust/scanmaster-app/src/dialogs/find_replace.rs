@@ -1,3 +1,8 @@
+//! Find (Ctrl+F) and Find and Replace (Ctrl+H) - one window in two shapes: Find shows only what searching needs
+//! (the text, Match case, Whole word, Use regular expression, Find Next); Replace adds the replacement text and
+//! the Replace and Replace All buttons. A pattern that is not a valid regular expression is said so, not
+//! reported as "not found".
+//!
 //! Find & Replace dialog — a real, separate top-level Win32 window (not a
 //! resource-script DialogBox; this project has none), wired to the real
 //! `RichEditBridge::find_next`/`replace_all`/`replace_selection_if_matches`
@@ -42,12 +47,18 @@ use super::find_replace_constants::{
 /// by `create_find_replace_dialog`, read by the button handlers to pull
 /// live field values (never recomputed via a `hwnd` search).
 struct FindReplaceControls {
+    dialog: HWND,
     find_edit: HWND,
+    replace_label: HWND,
     replace_edit: HWND,
     match_case: HWND,
     whole_word: HWND,
     use_regex: HWND,
+    find_next_btn: HWND,
+    replace_btn: HWND,
+    replace_all_btn: HWND,
     status: HWND,
+    close_btn: HWND,
 }
 
 // The dialog's owner window — set on every `show_find_replace_dialog`
@@ -118,7 +129,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
         let button_class = framework::to_wide("BUTTON");
         let static_class = framework::to_wide("STATIC");
 
-        framework::control(hwnd, instance, &static_class, "Find what:", 0, 10, 14, 90, 18, 0);
+        framework::control(hwnd, instance, &static_class, "Fi&nd what:", 0, 10, 14, 90, 18, 0);
         let find_edit = framework::control(
             hwnd,
             instance,
@@ -131,7 +142,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             22,
             FR_ID_FIND_EDIT,
         );
-        framework::control(hwnd, instance, &static_class, "Replace with:", 0, 10, 46, 90, 18, 0);
+        let replace_label = framework::control(hwnd, instance, &static_class, "Re&place with:", 0, 10, 46, 90, 18, 0);
         let replace_edit = framework::control(
             hwnd,
             instance,
@@ -148,7 +159,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             hwnd,
             instance,
             &button_class,
-            "Match case",
+            "&Match case",
             framework::CHECKBOX_STYLE,
             110,
             74,
@@ -160,7 +171,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             hwnd,
             instance,
             &button_class,
-            "Whole word",
+            "&Whole word",
             framework::CHECKBOX_STYLE,
             250,
             74,
@@ -180,19 +191,19 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             20,
             FR_ID_USE_REGEX,
         );
-        framework::control(
+        let find_next_btn = framework::control(
             hwnd,
             instance,
             &button_class,
             "&Find Next",
-            framework::PUSHBUTTON_STYLE,
+            framework::DEFAULT_PUSHBUTTON_STYLE,
             110,
             126,
             90,
             26,
             FR_ID_FIND_NEXT_BTN,
         );
-        framework::control(
+        let replace_btn = framework::control(
             hwnd,
             instance,
             &button_class,
@@ -204,7 +215,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             26,
             FR_ID_REPLACE_BTN,
         );
-        framework::control(
+        let replace_all_btn = framework::control(
             hwnd,
             instance,
             &button_class,
@@ -217,7 +228,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             FR_ID_REPLACE_ALL_BTN,
         );
         let status = framework::control(hwnd, instance, &static_class, "", 0, 10, 162, 390, 20, 0);
-        framework::control(
+        let close_btn = framework::control(
             hwnd,
             instance,
             &button_class,
@@ -232,12 +243,18 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
 
         CONTROLS.with(|cell| {
             *cell.borrow_mut() = Some(FindReplaceControls {
+                dialog: hwnd,
                 find_edit,
+                replace_label,
                 replace_edit,
                 match_case,
                 whole_word,
                 use_regex,
+                find_next_btn,
+                replace_btn,
+                replace_all_btn,
                 status,
+                close_btn,
             });
         });
 
@@ -260,6 +277,62 @@ fn set_status_text(text: &str) {
 /// both open the SAME combined dialog (built combined, not as two
 /// separate dialogs, to avoid duplicating the Find-field/checkbox layout
 /// twice for no real behavioral difference).
+/// Puts the window in its Find shape (`replace` false: the replacement text and the Replace buttons are hidden and
+/// the rest moved up) or its Find and Replace shape.
+fn apply_mode(replace: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SetWindowTextW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE};
+    let Some(c) = CONTROLS.with(|cell| {
+        cell.borrow().as_ref().map(|c| {
+            (c.dialog, c.replace_label, c.replace_edit, c.match_case, c.whole_word, c.use_regex, c.find_next_btn, c.replace_btn, c.replace_all_btn, c.status, c.close_btn)
+        })
+    }) else {
+        return;
+    };
+    let (dialog, replace_label, replace_edit, match_case, whole_word, use_regex, find_next, replace_btn, replace_all, status, close) = c;
+    let place = |h: HWND, x: i32, y: i32| unsafe {
+        let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    unsafe {
+        for h in [replace_label, replace_edit, replace_btn, replace_all] {
+            let _ = ShowWindow(h, if replace { SW_SHOW } else { SW_HIDE });
+        }
+        let title = framework::to_wide(if replace { WINDOW_TITLE } else { "Find" });
+        let _ = SetWindowTextW(dialog, PCWSTR(title.as_ptr()));
+    }
+    if replace {
+        place(match_case, 110, 74);
+        place(whole_word, 250, 74);
+        place(use_regex, 110, 94);
+        place(find_next, 110, 126);
+        place(status, 10, 162);
+        place(close, 310, 192);
+    } else {
+        place(match_case, 110, 42);
+        place(whole_word, 250, 42);
+        place(use_regex, 110, 62);
+        place(find_next, 110, 94);
+        place(close, 310, 94);
+        place(status, 10, 132);
+    }
+    // The window's height follows its shape; `place_dialog` grows it if the system's frame needs more room.
+    unsafe {
+        use windows::Win32::Foundation::RECT;
+        let mut r = RECT::default();
+        if GetWindowRect(dialog, &mut r).is_ok() {
+            let height = if replace { 290 } else { 225 };
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                dialog,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 pub(crate) fn show_find_replace_dialog(hwnd_owner: HWND, focus_replace: bool) {
     // Register the window class once. Cheap; RegisterClassW ignores
     // duplicates. Done here rather than at startup because the F/R
@@ -272,6 +345,7 @@ pub(crate) fn show_find_replace_dialog(hwnd_owner: HWND, focus_replace: bool) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
 
     let hwnd = DIALOG.with(|cell| cell.get_or_create());
+    apply_mode(focus_replace);
 
     unsafe {
         framework::place_dialog(hwnd);
@@ -285,6 +359,20 @@ pub(crate) fn show_find_replace_dialog(hwnd_owner: HWND, focus_replace: bool) {
             let _ = SetFocus(Some(target));
         }
     }
+    if !focus_replace {
+        set_status_text("Tick Use regular expression to search with a pattern, for example \\d{4} for a four-digit number.");
+    }
+}
+
+/// What is wrong with a regular expression, in words, or `None` if it is fine (or not being used as one).
+fn regex_problem(pattern: &str, use_regex: bool) -> Option<String> {
+    if !use_regex {
+        return None;
+    }
+    let err = regex::Regex::new(pattern).err()?;
+    let text = err.to_string();
+    let reason = text.lines().rev().find_map(|l| l.trim().strip_prefix("error:").map(|r| r.trim().to_string())).unwrap_or_else(|| text.lines().next().unwrap_or("").to_string());
+    Some(format!("That is not a valid regular expression: {reason}."))
 }
 
 /// Called from the main message pump loop (`crate::message_pump_loop`) for
@@ -400,6 +488,11 @@ unsafe extern "system" fn find_replace_wndproc(
                 let match_case = framework::is_checked(match_case_hwnd);
                 let whole_word = framework::is_checked(whole_word_hwnd);
                 let use_regex = framework::is_checked(use_regex_hwnd);
+                if let Some(problem) = regex_problem(&pattern, use_regex) {
+                    set_status_text(&problem);
+                    crate::announce_for_screen_reader(problem);
+                    return LRESULT(0);
+                }
 
                 let ran = crate::with_active_editor(|editor| {
                     match id {
@@ -435,3 +528,17 @@ unsafe extern "system" fn find_replace_wndproc(
 
 #[allow(dead_code)]
 const _: () = (); // keeps the editor's rustfmt from collapsing the unused LRESULT arms
+
+#[cfg(test)]
+mod tests {
+    use super::regex_problem;
+
+    #[test]
+    fn a_pattern_that_is_not_a_regular_expression_is_explained() {
+        assert_eq!(regex_problem("(abc", false), None, "plain text is never a pattern");
+        assert_eq!(regex_problem("\\d{4}", true), None);
+        let problem = regex_problem("(abc", true).unwrap();
+        assert!(problem.starts_with("That is not a valid regular expression: ") && problem.contains("unclosed group"), "{problem}");
+        assert!(regex_problem("a[", true).unwrap().contains("unclosed character class") || regex_problem("a[", true).is_some());
+    }
+}

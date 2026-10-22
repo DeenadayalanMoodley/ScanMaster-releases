@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.27.2] - 2026-10-22
+
+### Changed
+
+- **Find (Ctrl+F) is now only a Find window.** It used to show the replacement text and the Replace and Replace All buttons as well. It now has just the text to find, Match case, Whole word, Use regular expression, and Find Next (Enter presses it); Find and Replace (Ctrl+H) still has the replacement text and the Replace buttons. A pattern that is not a valid regular expression is now reported as such, with the reason ("unclosed group", say), instead of "not found". The labels have access keys (Alt+N for the text, Alt+M, Alt+W, Alt+X).
+
+---
+
 ## [2.27.1] - 2026-10-22
 
 ### Fixed

@@ -418,12 +418,20 @@ filled in for you. To turn AutoCorrect off, clear <strong>Enable autocorrect</st
 
 <h2 id="find-and-replace">Find and replace</h2>
 <ol>
-  <li>Press <kbd>Ctrl+F</kbd> to find, or <kbd>Ctrl+H</kbd> to find and replace.</li>
-  <li>Type what to look for (and, for replace, what to change it to).</li>
-  <li>Use <strong>Find Next</strong>, <strong>Replace</strong>, or <strong>Replace All</strong>.</li>
+  <li>Press <kbd>Ctrl+F</kbd> to <strong>find</strong>. The Find window has only what searching needs: the text to
+      look for, <strong>Match case</strong>, <strong>Whole word</strong>, <strong>Use regular expression</strong>, and
+      <strong>Find Next</strong> (which <kbd>Enter</kbd> also presses).</li>
+  <li>Press <kbd>Ctrl+H</kbd> to <strong>find and replace</strong>. That window adds <strong>Replace with</strong> and
+      the <strong>Replace</strong> and <strong>Replace All</strong> buttons.</li>
+  <li>Each press of Find Next goes to the next match, from the end of the current selection, and wraps round to the
+      top of the document at the end. The line at the bottom of the window says what happened.</li>
 </ol>
-<p>For advanced searches, tick <em>Regular expressions</em> to use pattern matching, where
-<code>$1</code>, <code>$2</code> and so on insert captured pieces in the replacement.</p>
+<p>For advanced searches, tick <em>Use regular expression</em> to search with a pattern. For example
+<code>\d{4}</code> finds a four-digit number, <code>colou?r</code> finds both spellings, and
+<code>^Chapter</code> finds a paragraph that starts with &ldquo;Chapter&rdquo;. In a replacement,
+<code>$1</code>, <code>$2</code> and so on insert the pieces your pattern captured in brackets. If the pattern is not
+a valid regular expression, the window says so and why (for example &ldquo;unclosed group&rdquo;) instead of
+reporting that nothing was found. With the box unticked, the characters are searched for exactly as typed.</p>
 
 <h2 id="check-your-spelling-grammar-and-word-choice">Check your spelling, grammar, and word choice</h2>
 <ul>
