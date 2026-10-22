@@ -69,6 +69,7 @@ pub mod speech_settings;
 pub mod spell_check;
 pub mod spell_check_constants;
 pub mod spell_check_logic;
+pub mod bug_report;
 pub mod library;
 pub mod library_add;
 pub mod speaker_detect;

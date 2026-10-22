@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.27.0] - 2026-10-22
+
+### Added
+
+- **Help > Report a Bug or Suggest a Feature…** A form (type of report, short summary, what happened, steps to reproduce, what you expected) that becomes an issue on GitHub (`DeenadayalanMoodley/ScanMaster-releases`), labelled bug, enhancement or question, so reports are tracked. System information (ScanMaster and Windows version, screen reader, speech engine, update channel) is added by default and shown in a box first; the end of the log can be added too (off by default, with your user name hidden). **Submit to GitHub** opens GitHub in the browser with the report filled in (and copied to the clipboard), or, if you give a GitHub access token, makes the issue itself and opens it; the token is kept protected on this computer only if you ask, and only after it has worked. **Copy to clipboard** copies the report without sending it.
+
+---
+
 ## [2.26.1] - 2026-10-21
 
 ### Fixed

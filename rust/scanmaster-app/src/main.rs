@@ -22,6 +22,7 @@
 // RichEdit bridges are gone or kept only as a fallback.
 
 mod escl_trust;
+mod bug_report;
 mod job_mailbox;
 mod library;
 mod menu_bar_check;
@@ -434,6 +435,7 @@ const ID_HELP_KEYBOARD_SHORTCUTS: usize = 1702;
 const ID_HELP_RELEASE_NOTES: usize = 1703;
 const ID_HELP_CHECK_UPDATES: usize = 1704;
 const ID_HELP_ABOUT: usize = 1705;
+const ID_HELP_REPORT_BUG: usize = 1706;
 
 // Pages menu. All placeholders - this spike has no multi-page document
 // model (`Document::pages` exists in `scanmaster-core`, but nothing here
@@ -2442,6 +2444,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(help_menu);
         append_str(help_menu, ID_HELP_RELEASE_NOTES, "&Release Notes…");
         append_str(help_menu, ID_HELP_CHECK_UPDATES, "&Check for updates…");
+        append_str(help_menu, ID_HELP_REPORT_BUG, "Report a &Bug or Suggest a Feature…");
         append_sep(help_menu);
         append_str(help_menu, ID_HELP_ABOUT, "&About ScanMaster…");
 
@@ -2663,7 +2666,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
 
     ("help.manual", ID_HELP_USER_MANUAL), ("help.keyboard", ID_HELP_KEYBOARD_SHORTCUTS),
     ("help.release_notes", ID_HELP_RELEASE_NOTES), ("help.check_for_updates", ID_HELP_CHECK_UPDATES),
-    ("help.about", ID_HELP_ABOUT), ("help.quick_start", ID_HELP_QUICK_START),
+    ("help.about", ID_HELP_ABOUT), ("help.quick_start", ID_HELP_QUICK_START), ("help.report_bug", ID_HELP_REPORT_BUG),
 
     ("navigate.heading_1_next", ID_PAGES_HEADING1_NEXT), ("navigate.heading_2_next", ID_PAGES_HEADING2_NEXT),
     ("navigate.heading_3_next", ID_PAGES_HEADING3_NEXT), ("navigate.heading_4_next", ID_PAGES_HEADING4_NEXT),
@@ -3200,6 +3203,7 @@ fn run_app(
                 || dialogs::speaker_detect::route_speaker_detect_is_dialog_message(&msg)
                 || dialogs::library_add::route_library_add_is_dialog_message(&msg)
                 || dialogs::library::route_library_is_dialog_message(&msg)
+                || dialogs::bug_report::route_bug_report_is_dialog_message(&msg)
                 || dialogs::batch_document_convert::route_batch_document_convert_is_dialog_message(&msg)
                 || dialogs::print_preview::route_print_preview_is_dialog_message(&msg)
                 || dialogs::batch_audio::route_batch_audio_is_dialog_message(&msg)
@@ -8968,6 +8972,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TOOLS_SCANNER_DIAGNOSTICS => dialogs::scanner_diagnostics::show_scanner_diagnostics_dialog(hwnd),
 
         ID_HELP_ABOUT => dialogs::about::show_about_dialog(hwnd),
+        ID_HELP_REPORT_BUG => dialogs::bug_report::show_bug_report_dialog(hwnd),
         ID_FORMAT_FONT_DIALOG => dialogs::font::show_font_dialog(hwnd),
         ID_FORMAT_PARAGRAPH_DIALOG => dialogs::paragraph::show_paragraph_dialog(hwnd),
         ID_TOOLS_GRAMMAR => dialogs::grammar::show_grammar_dialog(hwnd),

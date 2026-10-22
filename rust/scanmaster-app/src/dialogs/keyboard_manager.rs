@@ -274,6 +274,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("file.upload_to_ai", "", "Upload to AI", "File"),
     ("file.properties", "", "Document properties", "File"),
     ("help.quick_start", "", "Quick start guide", "Help"),
+    ("help.report_bug", "", "Report a bug or suggest a feature", "Help"),
     ("speech.next_page", "", "Read next page (speech)", "Speech"),
     ("speech.prev_page", "", "Read previous page (speech)", "Speech"),
     ("navigate.heading_1_next", "Alt+D1", "Next heading 1", "Pages"),
