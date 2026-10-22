@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.27.1] - 2026-10-22
+
+### Fixed
+
+- **Save as Audio failed with "ffmpeg did not complete within the timeout."** The encoder was given a fixed five minutes. It is now judged by progress instead: it is stopped only if the audio file stops growing for ten minutes (or after 24 hours in all), however long the book is. What ffmpeg says is also read while it runs, so a full message pipe cannot stop it. If an encode is still given up on, the message says how long the file went without growing, and the log (AudioExport) records the ffmpeg arguments so the cause can be found; please send that line with a bug report (Help > Report a Bug).
+
+---
+
 ## [2.27.0] - 2026-10-22
 
 ### Added

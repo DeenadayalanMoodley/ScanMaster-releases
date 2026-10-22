@@ -19,7 +19,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const ENCODE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long the encoder may go without making the output file any bigger before it is taken to be stuck. A long
+/// book takes a long time to encode (a fixed limit of five minutes stopped Save as Audio on long ones), so the
+/// time is not limited as long as the file keeps growing.
+const STALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// The most any one encode may take, however it goes.
+const MAX_ENCODE: Duration = Duration::from_secs(24 * 3600);
+/// For runs with no output file to watch.
+const UNWATCHED_TIMEOUT: Duration = Duration::from_secs(1800);
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Real bug fixed here: same class of bug as `ocr_tesseract.rs::
@@ -228,15 +235,23 @@ fn run_ffmpeg(ffmpeg: &Path, args: &[String], expected_output: Option<&Path>) ->
         .spawn()
         .map_err(|e| format!("failed to start ffmpeg: {e}"))?;
 
+    // Read what ffmpeg says as it says it: a full pipe would stop it.
+    let stderr_reader = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        })
+    });
     let start = Instant::now();
+    let mut last_size = 0u64;
+    let mut last_growth = Instant::now();
+    let mut last_check = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let mut stderr_text = String::new();
-                if let Some(mut stderr) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = stderr.read_to_string(&mut stderr_text);
-                }
+                let stderr_text = stderr_reader.and_then(|h| h.join().ok()).unwrap_or_default();
                 if !status.success() {
                     return Err(format!("ffmpeg exited with code {}: {}", status.code().unwrap_or(-1), stderr_text.trim()));
                 }
@@ -248,10 +263,33 @@ fn run_ffmpeg(ffmpeg: &Path, args: &[String], expected_output: Option<&Path>) ->
                 return Ok(());
             }
             Ok(None) => {
-                if start.elapsed() > ENCODE_TIMEOUT {
+                // Stuck is when the file has stopped growing, not when the encode is long.
+                if expected_output.is_some() && last_check.elapsed() >= Duration::from_secs(1) {
+                    last_check = Instant::now();
+                    let size = expected_output.and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
+                    if size != last_size {
+                        last_size = size;
+                        last_growth = Instant::now();
+                    }
+                }
+                let stalled = expected_output.is_some() && last_growth.elapsed() > STALL_TIMEOUT;
+                let too_long = start.elapsed() > if expected_output.is_some() { MAX_ENCODE } else { UNWATCHED_TIMEOUT };
+                if stalled || too_long {
+                    scanmaster_core::logging::log_error(
+                        "AudioExport",
+                        &format!("ffmpeg given up on after {} s ({}); output {} bytes; arguments: {}", start.elapsed().as_secs(), if stalled { "no growth" } else { "too long" }, last_size, args.join(" ")),
+                    );
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("ffmpeg did not complete within the timeout.".to_string());
+                    return Err(if stalled {
+                        format!(
+                            "ffmpeg stopped making progress (the audio file did not grow for {} minutes, after {} minutes in all).",
+                            STALL_TIMEOUT.as_secs() / 60,
+                            start.elapsed().as_secs() / 60
+                        )
+                    } else {
+                        "ffmpeg did not complete within the time allowed.".to_string()
+                    });
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -279,5 +317,34 @@ mod tests {
     #[test]
     fn escape_ffmetadata_escapes_special_characters() {
         assert_eq!(escape_ffmetadata("a=b;c#d\\e"), "a\\=b\\;c\\#d\\\\e");
+    }
+}
+
+#[cfg(test)]
+mod encode_tests {
+    use super::*;
+
+    /// Encodes two hours of tone to MP3 with the real ffmpeg: a long encode must be allowed to finish.
+    #[test]
+    #[ignore = "needs ffmpeg and takes a while"]
+    fn a_long_encode_is_not_cut_off_while_it_makes_progress() {
+        // The bundled copy in the distribution folder (the test program has no tools folder of its own).
+        let ffmpeg = PathBuf::from(r"D:\Projects\ScanMaster\dist\ScanMaster-rust\tools\ffmpeg\ffmpeg.exe");
+        if !ffmpeg.exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("sm_ffmpeg_long_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rate = 24000u32;
+        let seconds = 2 * 3600;
+        let samples: Vec<f32> = (0..rate as usize * seconds).map(|i| ((i as f32) * 0.05).sin() * 0.3).collect();
+        let wav = dir.join("in.wav");
+        std::fs::write(&wav, scanmaster_core::audio_export::write_wav(&samples, rate)).unwrap();
+        let out = dir.join("out.mp3");
+        let started = Instant::now();
+        encode(&ffmpeg, &wav, &out, AudioFormat::Mp3, "64k", &EncodeOptions::default()).unwrap();
+        eprintln!("encoded {seconds} s in {:.1} s", started.elapsed().as_secs_f32());
+        assert!(std::fs::metadata(&out).unwrap().len() > 1_000_000);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
