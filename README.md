@@ -1,215 +1,115 @@
-# Scan Master
+# ScanMaster
 
-**Accessible Scanning & Word Processor for Windows**
+**The accessible word processor, scanner, reader and audiobook studio for Windows.**
 
-Current stable version: **V2.18.2**
+ScanMaster is a desktop application for people who use screen readers and keyboards. It combines a word processor,
+a scanner and OCR studio, a reading and listening environment, an audiobook maker, an online library and optional AI
+tools, and it works with **NVDA, JAWS and Narrator**. It is written in **Rust**, with a Qt-based editor that exposes
+full UI Automation text, table and comment support to screen readers.
 
-Scan Master is a full-featured, accessible desktop word processor and document scanner. The application has been rewritten in C# (.NET 8) with WPF for true WYSIWYG editing and native UIA accessibility. It is designed for users who rely on assistive technologies (screen readers, keyboard-only navigation) and provides WPF FlowDocument editing, WIA/eSCL/TWAIN scanner integration, OCR, and SAPI5/WinRT speech.
+The Rust version in [`rust/`](rust) is the only version of ScanMaster. (The earlier Python and C#/WPF versions are
+kept in the repository for history only and are no longer developed.)
+
+- **What it does, in detail:** [docs/ScanMaster-Overview.md](docs/ScanMaster-Overview.md)
+- **What changed in each release:** [CHANGELOG.md](CHANGELOG.md)
+- **User guides (also built into the program, press F1):** [help/](help)
+- **Report a bug or suggest a feature:** Help > Report a Bug or Suggest a Feature in the program, or open an issue at
+  <https://github.com/DeenadayalanMoodley/ScanMaster-releases/issues>
+- **Downloads:** <https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases>
 
 ---
 
-## Features
+## Features at a glance
 
-### Document Editing
-- WPF FlowDocument editor with full UIA Text Pattern 2.0 support for Narrator, NVDA, and JAWS
-- Microsoft Word-style screen-reader experience: inline images announce as a graphic with their description (no visible caption), and a paragraph's heading level / style is announced *before* its text
-- Continuous (flowing) or paged document views; live line and column position in the status bar (huge documents auto-open in paged mode so WPF text layout stays responsive)
-- Complete character and paragraph formatting (bold, italic, underline, strikethrough, font, colour, alignment, indentation, spacing, bullets, numbered lists, superscript, subscript)
-- Named styles (Normal, Heading 1-6, Quote, Code) plus user-creatable custom styles via Styles Manager
-- Tables, footnotes, endnotes, hyperlinks, inline images, symbols, tab stops
-- Borders and shading on paragraphs
-- Language assignment per text selection
-- Unlimited undo/redo
-- Bookmarks, comments with resolve/navigate/manage
-- Change case, sort lines, clip list with categories, paste special, date/time insertion, equation symbols
-- Insert Object dialog (files, horizontal rules, fields)
-
-### Document Formats
-- **Native format:** `.smdx` -- ZIP container with `document.xml` (DOM-based), images, and XSLT templates
-- **Legacy format:** `.smf` -- original Scan Master ZIP format (fully supported for read and write)
-- **Import:** EPUB, DOCX, DOC (via Pandoc), ODT, RTF, HTML, Markdown, plain text, PDF (text or OCR), CHM, ZIP archives
-- **Export/Save As:** SMDX, EPUB 3, DOCX, ODT, HTML5, RTF, Markdown, plain text, PDF
-
-### Scanning and OCR
-- WIA scanner integration -- single page, ADF multi-page, manual multi-page, timed countdown
-- eSCL (AirPrint Scan / Mopria) -- direct HTTP scanning for network scanners, HTTPS/HTTP fallback
-- **Scanner Diagnostics** (Tools menu) -- actively probes WIA, TWAIN, and eSCL backends; browses the LAN via mDNS (`_uscan._tcp`, `_uscans._tcp`, `_ipp._tcp`, `_privet._tcp`) using Zeroconf; falls back to a subnet HTTP sweep when mDNS is blocked. Saves discovered network scanners into preferences so the normal Scan dialog picks them up. Also probes document cameras / webcams via WinRT MediaCapture and reports their supported modes.
-- TWAIN support via NTwain
-- Background scanning (non-blocking; main window remains usable during scan)
-- Camera capture via Windows MediaCapture API
-- OCR engines: **Tesseract** (bundled in `tools/`), **Windows OCR** (WinRT, no install required), **PaddleOCR** (optional)
-- OCR Language Manager for Tesseract traineddata files
-- Image preprocessing: deskew, despeckle, contrast enhancement, auto-rotate, rotation, watermark removal
-
-### Speech (SAPI5 + WinRT)
-- SAPI5 TTS -- reads by character, word, line, sentence, paragraph, page, or all
-- WinRT OneCore TTS -- access to modern neural voices (Aria, Jenny, Guy) on Windows 10+
-- Speech Rate, Volume, and Pitch submenus (with absolute-set dialogs)
-- SSML tag insertion (prosody, voice, emphasis, break, phoneme, say-as, lang, mark)
-- Supertonic on-device neural TTS (ONNX) -- private, offline neural voices
-- Element-based speech styling -- assign a distinct voice/rate/volume/pitch per document style
-- Pronunciation dictionary (global, engine, language, and voice scopes)
-- **Save book as audio** -- export the current document to MP3, M4A, M4B, FLAC, WAV, or OGG; split into separate files by heading level or one file with embedded chapter markers; uses per-style profiles or a single chosen voice
-- **Batch convert to audio** -- queue many books (any importable format) and convert them all with one set of audio settings
-
-### Built-in Help
-- Topic-tree help system with full-text search and FlowDocument content; remembers the selected node when focus returns to the tree
-- Context-sensitive F1 in every dialog — press F1 to jump to the relevant topic
-- **Release Notes** dialog (Help menu) — browse the full CHANGELOG inside the app, with a Refresh-from-GitHub button for the latest entries
-- **Check for updates** — daily background check on launch; in-app updater installs the new version (Inno Setup silent install for system installs, atomic file-swap helper for portable) and preserves all settings
-- All help content is built into the application; no browser or internet required
-
-### Tools
-- Spell checker with Hunspell dictionaries -- 17 locales bundled, dialog + Word-style red squiggle (UIA spelling-error annotation NVDA reads as "misspelled"), right-click / Apps-key context menu shows suggestions paired with offline WordNet meanings ("word -- meaning")
-- Grammar checker -- bundled LanguageTool server with bundled Temurin 17 JRE (offline, no internet), the same engine LibreOffice uses; selecting an issue moves focus to its span in the document, falls back to public LanguageTool / built-in checks if the local server can't start
-- AI Assistant -- OpenAI-compatible API with quick actions (summarise, simplify, formalise, expand, translate)
-- Clips -- reusable text snippets with categories and search, persistent JSON storage
-- Autocorrect with configurable rules
-- Offline dictionary (Ctrl+Shift+D) — bundled WordNet 3.x: definitions per part of speech, synonyms, antonyms, examples, broader / narrower terms; Insert replaces the editor selection. Falls back to Merriam-Webster online if WordNet is not installed.
-
-### Accessible navigation (v2.15.24+)
-- **Page sidebar** uses a native Win32 ListView (the same HWND class File Explorer uses) so screen readers announce per-row page numbers when you arrow through it.
-- **Heading-level shortcuts** — Alt+1…Alt+6 jumps forward to the next heading at that level; Alt+Shift+1…Alt+Shift+6 jumps backward. Also exposed under **Pages → Navigate by Heading**.
-- **Browse mode** (Ctrl+Shift+\`) — toggles read-only single-letter Quick Nav over the document: **H** heading, **1–6** heading at that level, **T** table, **L** list, **Q** quote, **G** graphic. Add Shift to reverse direction. Status-bar live region announces entry/exit so screen readers confirm the mode change.
-- **Review → Check Heading Structure…** — accessibility linter that flags skipped heading levels (e.g. H1 → H3 with no H2), documents starting above H1, and empty headings. Enter on any row jumps to that heading.
-
-### Accessibility Templates
-- Screen Reader -- linearises tables, adds image captions, removes decorative elements
-- Low Vision -- large font (18pt+), high contrast, 2x line spacing
-- Dyslexia Friendly -- extra letter spacing, pastel background
-- High Contrast -- black background, white text
-
-### Keyboard Manager
-- Every feature registered by name with a default chord
-- User-assignable key bindings, stored in SQLite profiles
-- Conflict detection, profile management, per-profile activation
-
-### Installation & Portability
-- **Inno Setup installer** — installs ScanMaster as a system application or portable app, with optional components (Supertonic TTS, Tesseract OCR, PaddleOCR, language packs, Pandoc, ffmpeg, dictionaries, WordNet, LanguageTool + JRE)
-- Self-contained .NET 8 publish — no .NET runtime install required
-- No registry writes; portable installs keep `scan_master.db` next to the executable, system installs store it under `%LocalAppData%\ScanMaster\` so standard users can write to it without UAC elevation
-- Clips stored in `clips.json` next to the executable
-
-### Security
-- eSCL accepts self-signed scanner certificates only on private / link-local / `.local` hosts, over TLS 1.2+
-- Downloaded neural models and OCR language packs are integrity-checked (SHA-256) and reject truncated transfers
-- CHM import is guarded against Zip-Slip path traversal
-- Document hyperlinks open `http`/`https`/`mailto` directly and prompt before any other URI scheme
-- Preferences settings are encrypted at rest (DPAPI CurrentUser) with transparent legacy plaintext migration
-- Clips storage (`clips.json`) is encrypted at rest with transparent legacy plaintext migration
-- OCR debug artifacts are written as encrypted files (`ocr_debug.log.enc`, `debug_page_1.png.enc`)
+- **Write:** a full editor with character and paragraph formatting, named styles and headings, tables, footnotes,
+  comments, headers and footers, equations (spoken as mathematics and readable in braille), hyperlinks, bookmarks,
+  character styles for dialogue, spelling, grammar, dictionary and thesaurus.
+- **Scan and OCR:** WIA, eSCL (AirPrint Scan / Mopria) and TWAIN scanners, cameras, scanner discovery, image clean-up,
+  and OCR with Tesseract (100+ languages), Windows OCR, PaddleOCR, cloud OCR (Mistral, Mathpix, Datalab), AI vision and
+  the optional Docling add-on for structured PDFs, PowerPoint and Excel.
+- **Listen:** read aloud by character, word, line, sentence, paragraph, page or document with SAPI 5 / Windows voices,
+  online natural voices and on-device neural voices (Piper, Kokoro, Supertonic); a voice, speed, effects and
+  left-right pan for every style; a pronunciation dictionary; earcons.
+- **Make audiobooks:** MP3, M4A, M4B, FLAC, WAV, OGG, DAISY 2.02 / 3 and EPUB 3 talking books, with chapters, batch
+  conversion and stereo placement of voices.
+- **AI (optional, your choice of service):** OpenAI, Anthropic, Gemini, Mistral, OpenRouter, Hugging Face, Ollama
+  (local and cloud) for an assistant, OCR proofreading, picture descriptions and *Detect Speakers*.
+- **Library:** find, preview and download books from Project Gutenberg, the Internet Archive and any OPDS catalogue.
+- **Formats:** open and save SMDX (native), DOCX, DOC, ODT, EPUB, PDF (including accessible tagged PDF), RTF, HTML,
+  Markdown, plain text, CHM, Kindle formats and more.
+- **Accessibility everywhere:** browse mode, heading shortcuts, a heading-structure checker, a Keyboard Manager with
+  profiles, accessibility page templates, and keyboard-operable, labelled dialogs.
+- **Private and dependable:** offline-first, settings and keys encrypted, signed updates with stable / candidate /
+  beta channels, autosave and recovery, installer or portable copy.
 
 ---
 
 ## Requirements
 
-- Windows 10 or Windows 11
-- .NET 8 Runtime (not required for the self-contained release package)
+- Windows 10 (version 2004 or later) or Windows 11, 64-bit.
+- 8 GB of memory (16 GB or more recommended for on-device neural voices); no graphics card needed.
+- The installer download is about 700 MB (about 2 GB installed); the portable ZIP about 880 MB.
 
 ---
 
-## Building
+## Building from source
 
-### Release build (recommended)
-
-```powershell
-.\build-release.ps1
-```
-
-This produces the full distribution layout under `dist\ScanMaster\` with a native launcher, the self-contained app in `app\`, and all tools.
-
-### Development build
+Prerequisites: a recent stable Rust toolchain (MSVC target, Rust 1.96 or later), the Windows SDK, Python 3 (for the
+help builder), and Inno Setup 7 for the installer. The Qt editor is a native shim in [`native/qt_host`](native/qt_host)
+built against a patched Qt 6; the release script stages it and the Qt runtime into the distribution.
 
 ```powershell
-dotnet build ScanMaster.sln
+# From the repository root, in PowerShell (not Git Bash)
+
+# Release build: the launcher, the app, the shim and the tools, laid out under dist\ScanMaster-rust\
+.\build-release-rust.ps1            # installed layout
+.\build-release-rust.ps1 -Portable  # portable layout (writes portable.marker)
+
+# Day-to-day development
+cd rust
+cargo build --release -p scanmaster-app
+cargo test -p scanmaster-core -p scanmaster-app -p scanmaster-updatehelper -p scanmaster-launcher
+
+# Help pages (regenerates navigation, ids and contents)
+python scripts\build-help.py
+
+# Installer
+& "C:\Program Files\Inno Setup 7\ISCC.exe" /DDistDir=..\dist\ScanMaster-rust /DMyAppVersion=<version> /DMyAppVersionInfo=<version>.0 installer\ScanMaster.iss
 ```
 
-### Installer
+Releases are signed so the in-app updater can verify them (`scripts\sign-release.ps1`); see
+[docs/](docs) for the release procedure and design notes.
 
-```powershell
-# Requires Inno Setup 6 (iscc.exe on PATH)
-iscc installer\ScanMaster.iss
-```
+### Tools directory
+
+Optional programs live in `tools/` next to the executable (not checked in): Tesseract and its language data, Pandoc
+(DOC and ODT import), ffmpeg (audio export), Hunspell dictionaries, WordNet, LanguageTool with a Java runtime
+(offline grammar). `tools-src/fetch-tools.ps1` downloads the ones that can be fetched.
 
 ---
 
-## Tools Directory
-
-Place optional binaries in `tools/` to enable features without a system-wide install:
-
-| Tool | Path | Feature |
-|------|------|---------|
-| Tesseract | `tools/tesseract/tesseract.exe` | OCR |
-| Tesseract Languages | `tools/tesseract/tessdata/*.traineddata` | OCR language packs |
-| Pandoc | `tools/pandoc.exe` | DOC/ODT import via Pandoc |
-| ffmpeg | `tools/ffmpeg/ffmpeg.exe` | Audio export (MP3/M4A/M4B/FLAC/OGG); run `scripts/download-ffmpeg.ps1` |
-| Hunspell dictionaries | `tools/dictionaries/<lang>/<stem>.aff` + `.dic` | Spell check |
-| WordNet 3.1 | `tools/wordnet/dict/` | Offline meanings in spell-suggestion menu |
-| LanguageTool | `tools/languagetool/languagetool-server.jar` | Offline grammar engine |
-| Temurin 17 JRE | `tools/jre/bin/java.exe` | Runs the LanguageTool server |
-| TWAIN DSM | `twaindsm.dll` (next to exe) | TWAIN scanner support |
-
-Run `tools-src/fetch-tools.ps1` to download dictionaries, WordNet, LanguageTool, and the JRE into `tools/` (gitignored, ~500 MB).
-
----
-
-## Project Structure
+## Repository layout
 
 ```
-ScanMaster.sln
-ScanMaster.Core/            Core library (DOM, import/export, scanning, OCR, speech, preferences)
-  Dom/                      Document object model (Document/Page/Block/Run/Style/Comment)
-  Import/                   Format importers (SMDX, DOCX, EPUB, HTML, RTF, MD, PDF, CHM, etc.)
-  Export/                   Format exporters (SMDX, DOCX, EPUB, HTML, RTF, MD, PDF, ODT)
-  Scanning/                 Scanner backends (WIA, eSCL, TWAIN)
-  Ocr/                      OCR engines (Windows OCR, Tesseract, PaddleOCR, cloud engines)
-  Ai/                       AI providers (OpenAI, Anthropic, Gemini, Mistral, OpenRouter, Ollama, Ollama Cloud, HuggingFace Inference)
-  Speech/                   TTS engines (SAPI5, WinRT, Supertonic)
-  Audio/                    Audio export (renderers, chapter planner, ffmpeg encoder)
-  Clips/                    Reusable text snippets store
-  Preferences/              SQLite preferences database
-  Spelling/                 Hunspell spell checker
-  Logging/                  Application logger
-ScanMaster.App/             WPF application
-  MainWindow.xaml/.cs       Main window with menus, toolbar, status bar, multi-tab
-  Views/                    DocumentView, OutlinePanel
-  Editor/                   ScanMasterRichTextBox (FlowDocument editor)
-  Dialogs/                  All dialog windows (30+ dialogs, including HelpDialog)
-  Themes/                   DocumentStyles.xaml (named WPF styles for WYSIWYG)
-ScanMaster.Accessibility/   Custom AutomationPeer for heading level announcement
-ScanMaster.Launcher/        Native launcher exe for the distribution root
-ScanMaster.Tests/           xUnit tests
-installer/                  Inno Setup installer script
+rust/                        The ScanMaster workspace
+  scanmaster-app/            The application (windows, dialogs, speech, scanning, OCR, AI, library)
+  scanmaster-core/           Document model, importers and exporters, audio export, OPDS, talking books, signing
+  scanmaster-launcher/       The small launcher at the root of the distribution
+  scanmaster-qt-host/        Rust bindings to the Qt editor shim
+  scanmaster-updatehelper/   The helper that swaps files when an update is installed
+native/qt_host/              The Qt 6 editor shim (C++) and the patch that gives it UI Automation support
+help/                        The user guides (HTML) and their builder's inputs
+installer/                   Inno Setup installer script
+nvda-addon/                  The NVDA add-on
+scripts/                     Build, signing and end-to-end test scripts
+docs/                        Design notes, requirements and the product overview
 ```
 
----
-
-## Installer
-
-An Inno Setup installer script is included at `installer/ScanMaster.iss`. It supports:
-
-- **System installation** to Program Files with Start Menu shortcuts, file associations, and uninstaller
-- **Portable installation** to any folder with no registry writes or shortcuts
-- **Optional components** via checkboxes:
-  - Supertonic Neural TTS (offline neural voices, ~394 MB)
-  - PaddleOCR engine (models download on first use)
-  - Tesseract OCR Engine with 100+ language packs (grouped by region)
-  - ffmpeg for audio export (~195 MB)
-  - Pandoc for DOC/ODT import
-  - Spell check dictionaries (17 locales, ~37 MB)
-  - WordNet offline definitions (~53 MB)
-  - LanguageTool + JRE for offline grammar checking (~511 MB)
-
-Build the installer with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
-
-```powershell
-iscc installer\ScanMaster.iss
-```
+The folders `ScanMaster.*`, `python/` and related files at the repository root belong to the retired C# and Python
+versions and are not part of the current program.
 
 ---
 
 ## Licence
 
-Copyright 2026 Deenadayalan Moodley. All rights reserved.
-
-See [LICENSE](LICENSE) for details.
+MIT, copyright 2026 Deenadayalan Moodley. See [LICENSE](LICENSE).
