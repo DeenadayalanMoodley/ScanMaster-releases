@@ -131,6 +131,18 @@ try {
   Click $dlg 3005
   Write-Host ('[regex again] selected: ' + (Selected-Text $editor))
 
+  Write-Host ('[find previous visible] ' + (Visible $dlg 3009))
+  Click $dlg 3009
+  Write-Host ('[previous from 678] selected: ' + (Selected-Text $editor))
+  Click $dlg 3009
+  Write-Host ('[previous again, wraps to the end] selected: ' + (Selected-Text $editor))
+  [SP]::PostMessage($main, 0x0111, [IntPtr]1123, [IntPtr]::Zero) | Out-Null   # Edit > Find Next, without the window
+  Start-Sleep -Seconds 1
+  Write-Host ('[Edit > Find Next, wraps to the start] selected: ' + (Selected-Text $editor))
+  [SP]::PostMessage($main, 0x0111, [IntPtr]1124, [IntPtr]::Zero) | Out-Null   # Edit > Find Previous
+  Start-Sleep -Seconds 1
+  Write-Host ('[Edit > Find Previous] selected: ' + (Selected-Text $editor))
+
   # A pattern that is not valid
   SetText $dlg 3001 '(abc'
   Click $dlg 3005

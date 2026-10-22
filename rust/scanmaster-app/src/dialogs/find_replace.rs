@@ -38,7 +38,7 @@ use super::framework;
 // constants (which have no `crate::main` dependency) without dragging
 // in the rest of `find_replace.rs`.
 use super::find_replace_constants::{
-    FR_ID_CLOSE_BTN, FR_ID_FIND_EDIT, FR_ID_FIND_NEXT_BTN, FR_ID_MATCH_CASE,
+    FR_ID_CLOSE_BTN, FR_ID_FIND_EDIT, FR_ID_FIND_NEXT_BTN, FR_ID_FIND_PREV_BTN, FR_ID_MATCH_CASE,
     FR_ID_REPLACE_ALL_BTN, FR_ID_REPLACE_BTN, FR_ID_REPLACE_EDIT, FR_ID_USE_REGEX,
     FR_ID_WHOLE_WORD, WINDOW_CLASS_NAME, WINDOW_TITLE,
 };
@@ -55,6 +55,7 @@ struct FindReplaceControls {
     whole_word: HWND,
     use_regex: HWND,
     find_next_btn: HWND,
+    find_prev_btn: HWND,
     replace_btn: HWND,
     replace_all_btn: HWND,
     status: HWND,
@@ -142,7 +143,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             22,
             FR_ID_FIND_EDIT,
         );
-        let replace_label = framework::control(hwnd, instance, &static_class, "Re&place with:", 0, 10, 46, 90, 18, 0);
+        let replace_label = framework::control(hwnd, instance, &static_class, "Replace wit&h:", 0, 10, 46, 90, 18, 0);
         let replace_edit = framework::control(
             hwnd,
             instance,
@@ -203,6 +204,18 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             26,
             FR_ID_FIND_NEXT_BTN,
         );
+        let find_prev_btn = framework::control(
+            hwnd,
+            instance,
+            &button_class,
+            "Find &Previous",
+            framework::PUSHBUTTON_STYLE,
+            210,
+            126,
+            90,
+            26,
+            FR_ID_FIND_PREV_BTN,
+        );
         let replace_btn = framework::control(
             hwnd,
             instance,
@@ -251,6 +264,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
                 whole_word,
                 use_regex,
                 find_next_btn,
+                find_prev_btn,
                 replace_btn,
                 replace_all_btn,
                 status,
@@ -283,12 +297,12 @@ fn apply_mode(replace: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SetWindowTextW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE};
     let Some(c) = CONTROLS.with(|cell| {
         cell.borrow().as_ref().map(|c| {
-            (c.dialog, c.replace_label, c.replace_edit, c.match_case, c.whole_word, c.use_regex, c.find_next_btn, c.replace_btn, c.replace_all_btn, c.status, c.close_btn)
+            (c.dialog, c.replace_label, c.replace_edit, c.match_case, c.whole_word, c.use_regex, c.find_next_btn, c.find_prev_btn, c.replace_btn, c.replace_all_btn, c.status, c.close_btn)
         })
     }) else {
         return;
     };
-    let (dialog, replace_label, replace_edit, match_case, whole_word, use_regex, find_next, replace_btn, replace_all, status, close) = c;
+    let (dialog, replace_label, replace_edit, match_case, whole_word, use_regex, find_next, find_prev, replace_btn, replace_all, status, close) = c;
     let place = |h: HWND, x: i32, y: i32| unsafe {
         let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     };
@@ -304,13 +318,17 @@ fn apply_mode(replace: bool) {
         place(whole_word, 250, 74);
         place(use_regex, 110, 94);
         place(find_next, 110, 126);
-        place(status, 10, 162);
-        place(close, 310, 192);
+        place(find_prev, 210, 126);
+        place(replace_btn, 110, 158);
+        place(replace_all, 210, 158);
+        place(status, 10, 194);
+        place(close, 310, 224);
     } else {
         place(match_case, 110, 42);
         place(whole_word, 250, 42);
         place(use_regex, 110, 62);
         place(find_next, 110, 94);
+        place(find_prev, 210, 94);
         place(close, 310, 94);
         place(status, 10, 132);
     }
@@ -319,7 +337,7 @@ fn apply_mode(replace: bool) {
         use windows::Win32::Foundation::RECT;
         let mut r = RECT::default();
         if GetWindowRect(dialog, &mut r).is_ok() {
-            let height = if replace { 290 } else { 225 };
+            let height = if replace { 322 } else { 225 };
             let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
                 dialog,
                 None,
@@ -420,6 +438,66 @@ fn do_find_next(
     }
 }
 
+/// Find Previous: the match before the current selection, going backwards, wrapping to the end of the document.
+fn do_find_previous(
+    editor: &dyn crate::editor_backend::EditorBackend,
+    pattern: String,
+    match_case: bool,
+    whole_word: bool,
+    use_regex: bool,
+) {
+    if pattern.is_empty() {
+        set_status_text("Type something to find.");
+        return;
+    }
+    use crate::editor_backend::SelectionRange;
+    let from = editor.selection().start;
+    match editor.find_previous(&pattern, match_case, whole_word, use_regex, from, true) {
+        Some(m) => {
+            editor.set_selection(SelectionRange { start: m.start, end: m.end });
+            set_status_text(&format!("Found at {}-{}.", m.start, m.end));
+        }
+        None => set_status_text(&format!("\"{pattern}\" not found.")),
+    }
+}
+
+thread_local! {
+    /// What was last searched for (text, match case, whole word, regular expression), so Find Next and Find
+    /// Previous can go on without the window.
+    static LAST_SEARCH: RefCell<Option<(String, bool, bool, bool)>> = const { RefCell::new(None) };
+}
+
+/// Find Next / Find Previous from the Edit menu or a shortcut: repeats the last search without opening the window
+/// and says what it found. With no search yet, opens the Find window instead.
+pub(crate) fn find_again(hwnd_owner: HWND, forward: bool) {
+    let Some((pattern, match_case, whole_word, use_regex)) = LAST_SEARCH.with(|l| l.borrow().clone()) else {
+        show_find_replace_dialog(hwnd_owner, false);
+        return;
+    };
+    if let Some(problem) = regex_problem(&pattern, use_regex) {
+        crate::announce_for_screen_reader(problem);
+        return;
+    }
+    use crate::editor_backend::SelectionRange;
+    let said = crate::with_active_editor(|editor| {
+        let found = if forward {
+            editor.find_next(&pattern, match_case, whole_word, use_regex, editor.selection().end, true)
+        } else {
+            editor.find_previous(&pattern, match_case, whole_word, use_regex, editor.selection().start, true)
+        };
+        match found {
+            Some(m) => {
+                editor.set_selection(SelectionRange { start: m.start, end: m.end });
+                editor.text_range(SelectionRange { start: m.start, end: m.end })
+            }
+            None => format!("\"{pattern}\" not found."),
+        }
+    });
+    if let Some(text) = said {
+        crate::announce_for_screen_reader(text);
+    }
+}
+
 fn do_replace(
     editor: &dyn crate::editor_backend::EditorBackend,
     pattern: String,
@@ -477,6 +555,7 @@ unsafe extern "system" fn find_replace_wndproc(
                     return LRESULT(0);
                 }
                 if id != FR_ID_FIND_NEXT_BTN
+                    && id != FR_ID_FIND_PREV_BTN
                     && id != FR_ID_REPLACE_BTN
                     && id != FR_ID_REPLACE_ALL_BTN
                 {
@@ -493,10 +572,14 @@ unsafe extern "system" fn find_replace_wndproc(
                     crate::announce_for_screen_reader(problem);
                     return LRESULT(0);
                 }
+                if id == FR_ID_FIND_NEXT_BTN || id == FR_ID_FIND_PREV_BTN {
+                    LAST_SEARCH.with(|l| *l.borrow_mut() = Some((pattern.clone(), match_case, whole_word, use_regex)));
+                }
 
                 let ran = crate::with_active_editor(|editor| {
                     match id {
                         FR_ID_FIND_NEXT_BTN => do_find_next(editor, pattern, match_case, whole_word, use_regex),
+                        FR_ID_FIND_PREV_BTN => do_find_previous(editor, pattern, match_case, whole_word, use_regex),
                         FR_ID_REPLACE_BTN => do_replace(editor, pattern, replacement, match_case, whole_word, use_regex),
                         FR_ID_REPLACE_ALL_BTN => do_replace_all(editor, pattern, replacement, match_case, whole_word, use_regex),
                         _ => {}

@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.27.3] - 2026-10-22
+
+### Added
+
+- **Find in reverse.** The Find and Find and Replace windows have a **Find Previous** button, which searches backwards from the start of the current selection and wraps round to the end of the document (with regular expressions too). **Edit > Find Next** (Ctrl+Alt+F) and **Edit > Find Previous** (Ctrl+Alt+Shift+F) repeat the last search without the window and have the screen reader read the text they land on, or say it was not found. (F3 stays Pause/Resume for speech; the shortcuts can be changed in the Keyboard Manager.) "Replace with" now has the access key Alt+H, as Alt+P is Find Previous.
+
+---
+
 ## [2.27.2] - 2026-10-22
 
 ### Changed

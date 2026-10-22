@@ -200,6 +200,8 @@ const ID_EDIT_DELETE: usize = 1119;
 const ID_EDIT_DELETE_PREV_CHAR: usize = 1120;
 const ID_EDIT_DELETE_WORD: usize = 1121;
 const ID_EDIT_DELETE_PREV_WORD: usize = 1122;
+const ID_EDIT_FIND_NEXT: usize = 1123;
+const ID_EDIT_FIND_PREV: usize = 1124;
 
 /// Commands whose usual key is the editor's own (not an accelerator, so it
 /// keeps working exactly as typed, and stays inert in browse mode): the
@@ -2197,6 +2199,8 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(edit_menu);
         append_str(edit_menu, ID_EDIT_FIND, "&Find…\tCtrl+F");
         append_str(edit_menu, ID_EDIT_REPLACE, "Find and &Replace…\tCtrl+H");
+        append_str(edit_menu, ID_EDIT_FIND_NEXT, "Find Ne&xt\tCtrl+Alt+F");
+        append_str(edit_menu, ID_EDIT_FIND_PREV, "Find Pre&vious\tCtrl+Alt+Shift+F");
         append_str(edit_menu, ID_EDIT_GOTO_PAGE, "&Go to Page\tCtrl+G");
         append_str(edit_menu, ID_EDIT_GOTO_LINE, "Go to &Line…");
 
@@ -2565,6 +2569,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("edit.select_all_pages", ID_EDIT_SELECT_ALL_PAGES),
     ("edit.select_marked", ID_EDIT_SELECT_MARKED),
     ("edit.find", ID_EDIT_FIND), ("edit.replace", ID_EDIT_REPLACE),
+    ("edit.find_next", ID_EDIT_FIND_NEXT), ("edit.find_previous", ID_EDIT_FIND_PREV),
     ("edit.goto_page", ID_EDIT_GOTO_PAGE), ("edit.goto_line", ID_EDIT_GOTO_LINE),
 
     ("tools.word_count", ID_TOOLS_WORD_COUNT),
@@ -8866,6 +8871,8 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         ID_EDIT_FIND => dialogs::find_replace::show_find_replace_dialog(hwnd, false),
         ID_EDIT_REPLACE => dialogs::find_replace::show_find_replace_dialog(hwnd, true),
+        ID_EDIT_FIND_NEXT => dialogs::find_replace::find_again(hwnd, true),
+        ID_EDIT_FIND_PREV => dialogs::find_replace::find_again(hwnd, false),
 
         ID_EDIT_UNDO => { with_active_editor(|editor| editor.undo()); }
         ID_EDIT_REDO => { with_active_editor(|editor| editor.redo()); }

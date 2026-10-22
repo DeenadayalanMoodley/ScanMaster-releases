@@ -26,6 +26,8 @@ pub(crate) const FR_ID_WHOLE_WORD: i32 = 3004;
 /// piece; the regex engine itself was already real.
 pub(crate) const FR_ID_USE_REGEX: i32 = 3008;
 pub(crate) const FR_ID_FIND_NEXT_BTN: i32 = 3005;
+/// Searches backwards: the match before the current selection.
+pub(crate) const FR_ID_FIND_PREV_BTN: i32 = 3009;
 pub(crate) const FR_ID_REPLACE_BTN: i32 = 3006;
 pub(crate) const FR_ID_REPLACE_ALL_BTN: i32 = 3007;
 /// Real, deliberate value: Win32's predefined `IDCANCEL` (2), NOT an

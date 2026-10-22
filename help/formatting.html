@@ -420,11 +420,17 @@ filled in for you. To turn AutoCorrect off, clear <strong>Enable autocorrect</st
 <ol>
   <li>Press <kbd>Ctrl+F</kbd> to <strong>find</strong>. The Find window has only what searching needs: the text to
       look for, <strong>Match case</strong>, <strong>Whole word</strong>, <strong>Use regular expression</strong>, and
-      <strong>Find Next</strong> (which <kbd>Enter</kbd> also presses).</li>
+      <strong>Find Next</strong> (which <kbd>Enter</kbd> also presses) and <strong>Find Previous</strong>, which
+      searches backwards from the start of the current selection.</li>
   <li>Press <kbd>Ctrl+H</kbd> to <strong>find and replace</strong>. That window adds <strong>Replace with</strong> and
       the <strong>Replace</strong> and <strong>Replace All</strong> buttons.</li>
   <li>Each press of Find Next goes to the next match, from the end of the current selection, and wraps round to the
-      top of the document at the end. The line at the bottom of the window says what happened.</li>
+      top of the document at the end; Find Previous goes the other way and wraps round to the end. The line at the
+      bottom of the window says what happened.</li>
+  <li>To go on without the window, choose <strong>Edit &rsaquo; Find Next</strong> (<kbd>Ctrl+Alt+F</kbd>) or
+      <strong>Edit &rsaquo; Find Previous</strong> (<kbd>Ctrl+Alt+Shift+F</kbd>). They repeat the last search and
+      your screen reader reads the text they land on (or says it was not found). With no search yet, they open the
+      Find window.</li>
 </ol>
 <p>For advanced searches, tick <em>Use regular expression</em> to search with a pattern. For example
 <code>\d{4}</code> finds a four-digit number, <code>colou?r</code> finds both spellings, and

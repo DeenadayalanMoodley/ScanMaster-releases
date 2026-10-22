@@ -95,6 +95,8 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("edit.delete_prev_word", "", "Delete previous word", "Edit"),
     ("edit.find", "Ctrl+F", "Find", "Edit"),
     ("edit.replace", "Ctrl+H", "Replace", "Edit"),
+    ("edit.find_next", "Ctrl+Alt+F", "Find next", "Edit"),
+    ("edit.find_previous", "Ctrl+Alt+Shift+F", "Find previous", "Edit"),
     ("edit.goto_page", "Ctrl+G", "Go to page", "Edit"),
     ("tools.word_count", "", "Word count", "Tools"),
     // View

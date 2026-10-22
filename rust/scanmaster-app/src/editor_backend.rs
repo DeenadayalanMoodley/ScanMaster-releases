@@ -1084,6 +1084,36 @@ pub trait EditorBackend {
         None
     }
 
+    /// The match before `before_position` (backwards), wrapping round to the last match in the document when there
+    /// is none before it and `wrap_around` is set.
+    fn find_previous(
+        &self,
+        pattern: &str,
+        match_case: bool,
+        whole_word: bool,
+        use_regex: bool,
+        before_position: i32,
+        wrap_around: bool,
+    ) -> Option<FindMatch> {
+        let len = self.document_length();
+        let full = self.text_range(SelectionRange { start: 0, end: len });
+        let regex = build_find_regex(pattern, match_case, whole_word, use_regex)?;
+        let as_match = |m: regex::Match| FindMatch {
+            start: byte_to_utf16_index(&full, m.start()) as i32,
+            end: byte_to_utf16_index(&full, m.end()) as i32,
+        };
+        let mut last_before = None;
+        let mut last = None;
+        for m in regex.find_iter(&full) {
+            let found = as_match(m);
+            if found.start < before_position {
+                last_before = Some(found);
+            }
+            last = Some(found);
+        }
+        last_before.or(if wrap_around { last.filter(|m| m.start >= before_position) } else { None })
+    }
+
     fn replace_all(
         &self,
         pattern: &str,
