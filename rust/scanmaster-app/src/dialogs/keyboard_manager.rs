@@ -62,7 +62,6 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("file.open", "Ctrl+O", "Open document", "File"),
     ("file.save", "Ctrl+S", "Save", "File"),
     ("file.save_as", "F12", "Save As", "File"),
-    ("file.export_as", "", "Export As", "File"),
     ("file.close_tab", "Ctrl+W", "Close tab", "File"),
     ("file.print", "Ctrl+P", "Print", "File"),
     ("file.print_preview", "", "Print preview", "File"),

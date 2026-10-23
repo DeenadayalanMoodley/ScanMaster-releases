@@ -160,7 +160,6 @@ const ID_FILE_SPLIT_CONVERT: usize = 1016;
 const ID_FILE_PAGE_SETUP: usize = 1017;
 const ID_FILE_PRINT_PREVIEW: usize = 1018;
 const ID_FILE_PRINT: usize = 1019;
-const ID_FILE_EXPORT_AS: usize = 1020;
 const ID_FILE_UPLOAD_AI: usize = 1021;
 const ID_FILE_PROPERTIES: usize = 1022;
 const ID_FILE_LIBRARY_BROWSE: usize = 1023;
@@ -2147,7 +2146,6 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(file_menu);
         append_str(file_menu, ID_FILE_SAVE, "&Save\tCtrl+S");
         append_str(file_menu, ID_FILE_SAVE_AS, "Save &As…\tF12");
-        append_str(file_menu, ID_FILE_EXPORT_AS, "E&xport As…");
         append_str(file_menu, ID_FILE_BATCH_CONVERT, "&Batch Document Convert");
         append_str(file_menu, ID_FILE_SPLIT_CONVERT, "Sp&lit and Convert");
         append_str(file_menu, ID_FILE_UPLOAD_AI, "Upload &to AI…");
@@ -2543,7 +2541,7 @@ unsafe fn CreatePopupMenu_checked() -> windows::Win32::UI::WindowsAndMessaging::
 /// registry feature is here, so every command can be given a key.
 const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("file.new", ID_FILE_NEW), ("file.open", ID_FILE_OPEN), ("file.save", ID_FILE_SAVE),
-    ("file.save_as", ID_FILE_SAVE_AS), ("file.export_as", ID_FILE_EXPORT_AS), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB),
+    ("file.save_as", ID_FILE_SAVE_AS), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB),
     ("file.print", ID_FILE_PRINT), ("file.print_preview", ID_FILE_PRINT_PREVIEW),
     ("file.page_setup", ID_FILE_PAGE_SETUP), ("file.exit", ID_FILE_EXIT),
     ("file.library_browse", ID_FILE_LIBRARY_BROWSE), ("file.library_open_folder", ID_FILE_LIBRARY_OPEN_FOLDER),
@@ -5366,8 +5364,6 @@ fn do_file_save(hwnd: HWND) {
     }
 }
 
-/// File > Export As: writes a copy in any format without changing which
-/// file the tab is saved to or its unsaved-changes state (C# ExportAs).
 /// Insert > File: another document (any format File > Open reads) goes in
 /// at the caret with its formatting, pictures and languages, so files can be
 /// combined into one. Read on a worker thread; inserted on the UI thread.
@@ -5482,32 +5478,6 @@ fn finish_insert_file(hwnd: HWND) {
         let _ = show_message_box(hwnd, "This editor can't insert a file.", "Insert File");
     }
 }
-
-fn do_file_export_as(hwnd: HWND) {
-    let initial = with_active_tab(|t| t.file_path.clone()).flatten().map(|p| p.with_extension("docx"));
-    let Some(path) = show_smdx_file_dialog(hwnd, true, initial.as_deref()) else { return };
-    let metadata_source = with_active_tab(|t| t.document.clone()).flatten().unwrap_or_default();
-    let Some((mut doc, image_data)) = with_active_editor(|editor| editor.extract_document()) else { return };
-    doc.image_data = image_data;
-    merge_document_metadata(&mut doc, &metadata_source);
-    doc.comments = comments_of_active_tab();
-    let format = file_format_for(&path);
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file").to_string();
-    announce_for_screen_reader(format!("Exporting {name}..."));
-    let hwnd_raw = hwnd.0 as usize;
-    std::thread::spawn(move || {
-        let result = encode_document_bytes(&doc, format)
-            .and_then(|bytes| safe_write::write_atomically(&path, &bytes));
-        PENDING_EXPORT_DONE.post(result.map(|()| name));
-        unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_EXPORT_DONE, WPARAM(0), LPARAM(0));
-        }
-    });
-}
-
-/// Export As finished on its worker thread: `Ok(file name)` or the error.
-static PENDING_EXPORT_DONE: job_mailbox::Mailbox<Result<String, String>> = job_mailbox::Mailbox::new();
-const WM_APP_EXPORT_DONE: u32 = 0x800E;
 
 /// View > Read Status Bar: speaks the status line with ScanMaster's voice
 /// (C# ReadStatusBar).
@@ -9284,7 +9254,6 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SCAN_AND_RECOGNIZE => {
             dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::After);
         }
-        ID_FILE_EXPORT_AS => do_file_export_as(hwnd),
         ID_VIEW_READ_STATUS_BAR => read_status_bar_aloud(),
         ID_SCAN_OCR_PAGE => {
             if !ocr_page_images(hwnd, false) {
@@ -10851,19 +10820,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_APP_INSERT_FILE_DONE => {
                 finish_insert_file(hwnd);
-                LRESULT(0)
-            }
-            WM_APP_EXPORT_DONE => {
-                match PENDING_EXPORT_DONE.take() {
-                    Some(Ok(name)) => match ENCODE_NOTICE.lock().unwrap().take() {
-                        Some(notice) => { let _ = show_message_box(hwnd, &format!("Exported {name}.
-
-{notice}"), "Export As"); }
-                        None => announce_for_screen_reader(format!("Exported {name}.")),
-                    },
-                    Some(Err(e)) => { let _ = show_message_box(hwnd, &format!("Export failed:\n{e}"), "Export As"); }
-                    None => {}
-                }
                 LRESULT(0)
             }
             WM_APP_PAGE_OCR_DONE => {
