@@ -336,6 +336,39 @@ pub fn ends_sentence(text: &str) -> bool {
     t.ends_with(['.', '!', '?', '\u{2026}'])
 }
 
+/// A table has no runs of its own, so it was skipped as empty and never
+/// spoken (a book's table of contents is one). Each row becomes a paragraph
+/// of its cells' text, separated by commas, in the order of the document.
+fn read_tables_by_row(blocks: &[Block]) -> Vec<Block> {
+    let mut out = Vec::with_capacity(blocks.len());
+    for b in blocks {
+        match &b.table_rows {
+            Some(rows) if b.block_kind == BlockType::Table => {
+                for row in rows {
+                    let cells: Vec<Block> = row
+                        .iter()
+                        .map(|cell| {
+                            let inner = read_tables_by_row(cell);
+                            let text = inner.iter().map(block_text).collect::<Vec<_>>().join(" ");
+                            Block { runs: vec![crate::Run { text: text.trim().to_string(), ..Default::default() }], ..Default::default() }
+                        })
+                        .filter(|c| !block_text(c).is_empty())
+                        .collect();
+                    if cells.is_empty() {
+                        continue;
+                    }
+                    let text = cells.iter().map(block_text).collect::<Vec<_>>().join(", ");
+                    // A row ends its own sentence, so the next row is never joined on.
+                    let text = if ends_sentence(&text) { text } else { format!("{text}.") };
+                    out.push(Block { runs: vec![crate::Run { text, ..Default::default() }], ..Default::default() });
+                }
+            }
+            _ => out.push(b.clone()),
+        }
+    }
+    out
+}
+
 /// The blocks to speak, with a paragraph that was split into one block per
 /// printed line (text and PDF imports do that) joined back together: a
 /// line that doesn't end a sentence runs on into the next line of the
@@ -345,6 +378,8 @@ pub fn ends_sentence(text: &str) -> bool {
 /// Empty blocks (page breaks) are left out; headings, list items and other
 /// kinds are never joined.
 pub fn join_wrapped_lines(blocks: &[Block]) -> Vec<Block> {
+    let blocks = read_tables_by_row(blocks);
+    let blocks = blocks.as_slice();
     let mut out: Vec<Block> = Vec::new();
     // Text of the last block in `out`, when it is a paragraph still open
     // for the next line.
@@ -497,6 +532,21 @@ mod tests {
         assert_eq!(block_text(&joined[0]), "The two friends met at the gate and \"Hello there, Bob,\" said Alice.");
         let speaker: String = joined[0].runs.iter().filter(|r| r.char_style.as_deref() == Some("Speaker 1")).map(|r| r.text.as_str()).collect();
         assert_eq!(speaker, "\"Hello there, Bob,\" ");
+    }
+
+    #[test]
+    fn a_table_is_spoken_row_by_row() {
+        let para = |t: &str| Block { block_kind: BlockType::Paragraph, style: "Normal".into(), runs: vec![crate::Run { text: t.into(), ..Default::default() }], ..Default::default() };
+        let table = Block {
+            block_kind: BlockType::Table,
+            table_rows: Some(vec![
+                vec![vec![para("CHAPTER ONE")], vec![para("Wings of the Brave")]],
+                vec![vec![para("CHAPTER TWO")], vec![para("A Present from Satan")]],
+            ]),
+            ..Default::default()
+        };
+        let texts: Vec<String> = join_wrapped_lines(&[para("Contents"), table]).iter().map(block_text).collect();
+        assert_eq!(texts, vec!["Contents", "CHAPTER ONE, Wings of the Brave.", "CHAPTER TWO, A Present from Satan."]);
     }
 
     #[test]
