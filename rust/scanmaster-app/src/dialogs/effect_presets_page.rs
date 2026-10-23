@@ -170,7 +170,7 @@ fn layout_fields(hwnd: HWND, visible: bool) {
                     let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(e, &mut rc);
                     let mut pts = [windows::Win32::Foundation::POINT { x: rc.left, y: rc.top }];
                     windows::Win32::Graphics::Gdi::MapWindowPoints(None, Some(hwnd), &mut pts);
-                    let _ = SetWindowPos(c, None, pts[0].x - 140, pts[0].y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+                    let _ = SetWindowPos(c, None, pts[0].x - framework::dpi_scale(hwnd, 140), pts[0].y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
                 }
             }
         }

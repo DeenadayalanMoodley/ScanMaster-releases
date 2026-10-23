@@ -194,7 +194,15 @@ fn rich_box(hwnd: HWND, id: i32, x: i32, y: i32, w: i32, h: i32) -> Option<Arc<R
         SetWindowLongPtrW(edit, GWL_STYLE, style | (WS_TABSTOP.0 | WS_BORDER.0) as isize);
         SetWindowLongPtrW(edit, GWL_EXSTYLE, WS_EX_CLIENTEDGE.0 as isize);
         SetWindowLongPtrW(edit, GWLP_ID, id as isize);
-        let _ = SetWindowPos(edit, None, x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED);
+        let _ = SetWindowPos(
+            edit,
+            None,
+            framework::dpi_scale(hwnd, x),
+            framework::dpi_scale(hwnd, y),
+            framework::dpi_scale(hwnd, w),
+            framework::dpi_scale(hwnd, h),
+            SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
     }
     // Tab moves on; Enter still starts a new line.
     framework::release_tab_keep_enter(edit);

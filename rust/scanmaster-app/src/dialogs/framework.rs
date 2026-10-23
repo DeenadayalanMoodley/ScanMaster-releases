@@ -271,7 +271,7 @@ pub(crate) fn fit_text_controls(hwnd: HWND) {
             let height = ctl.rect.bottom - ctl.rect.top;
             let padding = match class.as_str() {
                 // One-line text statics (left, centre, right, simple, no-wrap).
-                "static" if matches!(style & 0x1F, 0 | 1 | 2 | 11 | 12) && height <= 28 => 2,
+                "static" if matches!(style & 0x1F, 0 | 1 | 2 | 11 | 12) && height <= dpi_scale(hwnd, 28) => 2,
                 "button" => match style & 0xF {
                     2..=6 | 9 => 22, // check box / radio button
                     0 | 1 => 14,     // push button
@@ -350,7 +350,7 @@ pub(crate) fn place_dialog(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetClientRect, GetWindow, GetWindowRect, SetWindowPos, GW_CHILD, GW_HWNDNEXT, GW_OWNER, SWP_NOACTIVATE, SWP_NOZORDER,
     };
-    const MARGIN: i32 = 12;
+    let margin = dpi_scale(hwnd, 12);
     remember_focus(hwnd);
     apply_dialog_font(hwnd);
     fit_text_controls(hwnd);
@@ -377,8 +377,8 @@ pub(crate) fn place_dialog(hwnd: HWND) {
         if GetClientRect(hwnd, &mut client).is_err() || GetWindowRect(hwnd, &mut window).is_err() {
             return;
         }
-        let grow_w = (need_w + MARGIN - client.right).max(0);
-        let grow_h = (need_h + MARGIN - client.bottom).max(0);
+        let grow_w = (need_w + margin - client.right).max(0);
+        let grow_h = (need_h + margin - client.bottom).max(0);
         let width = window.right - window.left + grow_w;
         let height = window.bottom - window.top + grow_h;
 
@@ -478,6 +478,18 @@ impl LazyDialog {
     }
 }
 
+/// `value`, a size or position written for 100% scaling (96 DPI), at the scaling of the window `hwnd`
+/// (150% on a 144 DPI screen). Dialog layouts are written in 96 DPI pixels; their text is not, so on a
+/// scaled screen an unscaled layout cut the text off.
+pub(crate) fn dpi_scale(hwnd: HWND, value: i32) -> i32 {
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    if value == i32::MIN {
+        return value; // CW_USEDEFAULT
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i64;
+    ((value as i64 * dpi + if value >= 0 { 48 } else { -48 }) / 96) as i32
+}
+
 /// Build a child control (EDIT, BUTTON, STATIC, COMBOBOX) as a child of
 /// the given parent. Lifted verbatim from `main.rs::create_fr_control` —
 /// the parameter list is identical so every existing call site is a
@@ -507,10 +519,10 @@ pub(crate) fn control(
             PCWSTR(class_name.as_ptr()),
             PCWSTR(text_wide.as_ptr()),
             WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style_bits),
-            x,
-            y,
-            w,
-            h,
+            dpi_scale(parent, x),
+            dpi_scale(parent, y),
+            dpi_scale(parent, w),
+            dpi_scale(parent, h),
             Some(parent),
             Some(HMENU(id as *mut _)),
             Some(instance),

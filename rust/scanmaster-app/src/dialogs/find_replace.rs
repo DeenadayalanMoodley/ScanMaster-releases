@@ -304,7 +304,7 @@ fn apply_mode(replace: bool) {
     };
     let (dialog, replace_label, replace_edit, match_case, whole_word, use_regex, find_next, find_prev, replace_btn, replace_all, status, close) = c;
     let place = |h: HWND, x: i32, y: i32| unsafe {
-        let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = SetWindowPos(h, None, framework::dpi_scale(dialog, x), framework::dpi_scale(dialog, y), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     };
     unsafe {
         for h in [replace_label, replace_edit, replace_btn, replace_all] {
@@ -337,7 +337,7 @@ fn apply_mode(replace: bool) {
         use windows::Win32::Foundation::RECT;
         let mut r = RECT::default();
         if GetWindowRect(dialog, &mut r).is_ok() {
-            let height = if replace { 322 } else { 225 };
+            let height = framework::dpi_scale(dialog, if replace { 322 } else { 225 });
             let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
                 dialog,
                 None,
