@@ -11371,6 +11371,21 @@ fn dpi_mode_override() -> Option<&'static str> {
 fn main() -> windows::core::Result<()> {
     // Before any window exists, so it applies to all of them.
     let dpi_mode = dpi_mode_override();
+    // The program has no manifest to say how it handles scaling, so until something said so it was
+    // DPI-unaware, and only Qt's start-up (later) made it per-monitor aware. A menu bar made in between was
+    // measured for 100% scaling and painted at 150%: its words cut off. Say it first, before any menu or
+    // window exists. (Fails harmlessly if the mode is already set.)
+    let (awareness_before, awareness_set) = {
+        use windows::Win32::UI::HiDpi::{
+            AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            DPI_AWARENESS_CONTEXT_UNAWARE,
+        };
+        unsafe {
+            let unaware = AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_UNAWARE).as_bool();
+            let set = dpi_mode.is_none() && SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_ok();
+            (unaware, set)
+        }
+    };
     // No terminal window: output goes to the debug output window instead.
     debug_console::capture_output();
     // Equations in words (a tagged PDF's alternative text) come from MathCAT.
@@ -11420,6 +11435,10 @@ fn main() -> windows::core::Result<()> {
             }));
         }
     }
+    scanmaster_core::logging::log_info(
+        "Frame",
+        &format!("at start the program was {}DPI-unaware; per-monitor v2 {}", if awareness_before { "" } else { "not " }, if awareness_set { "set before any window" } else { "not set by us" }),
+    );
     if let Some(mode) = dpi_mode {
         scanmaster_core::logging::log_warn("Frame", &format!("started in {mode} DPI mode, as SCANMASTER_DPI_MODE asked"));
     }
