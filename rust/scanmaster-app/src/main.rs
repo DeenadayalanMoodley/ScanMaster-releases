@@ -38,7 +38,6 @@ mod ai_tasks;
 mod char_styles;
 mod hyperlinks;
 mod ai_model_caps;
-mod math_explore;
 mod math_speech;
 mod comment_feedback;
 mod earcons;
@@ -6092,19 +6091,18 @@ fn start_equation_explore() {
         announce_for_screen_reader("The cursor is not on an equation.".into());
         return;
     };
-    match math_explore::explore_start(&mathml) {
+    match math_speech::explore_start(&mathml) {
         Ok((spoken, braille)) => {
             MATH_EXPLORE.with(|c| c.set(true));
             MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = Some(braille));
             update_status_bar();
-            announce_for_screen_reader(format!("Entered equation. {spoken}. Left and Right move one symbol at a time. Down goes into the part you are in, Up comes back out. Control with Left and Right moves from element to element. Space reads the symbol, R the part, W the whole equation. Escape leaves the equation."));
+            announce_for_screen_reader(format!("Entered equation. {spoken}. Left and Right move between the parts at this level. Down goes into a part, Up comes back out. Shift with Down or Up changes between parts, words and characters. Space reads where you are, Enter says where you are in the equation, Escape leaves the equation."));
         }
         Err(e) => announce_for_screen_reader(format!("The equation can't be explored: {e}")),
     }
 }
 
 fn end_equation_explore() {
-    math_explore::explore_end();
     MATH_EXPLORE.with(|c| c.set(false));
     MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = None);
     update_status_bar();
@@ -6113,12 +6111,12 @@ fn end_equation_explore() {
 
 /// A key while exploring an equation (see `start_equation_explore`).
 fn equation_explore_key(vk: u16, modifiers: i32) {
-    // Escape, Enter and Tab stop exploring.
-    if matches!(vk, 0x1B | 0x0D | 0x09) {
+    // Escape (and Tab, which moves on) stop exploring; Enter is "where am I", as in NVDA.
+    if matches!(vk, 0x1B | 0x09) {
         end_equation_explore();
         return;
     }
-    match math_explore::explore_key(vk, modifiers & 1 != 0, modifiers & 2 != 0, false) {
+    match math_speech::explore_key(vk, modifiers & 1 != 0, modifiers & 2 != 0, false) {
         Ok((spoken, braille)) => {
             MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = Some(braille));
             update_status_bar();

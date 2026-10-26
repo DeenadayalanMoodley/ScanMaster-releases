@@ -261,30 +261,32 @@ with <strong>MathCAT</strong>, the same math speech engine as NVDA's MathCAT add
 from a Word document or web page has no LaTeX, so it opens in the linear format instead, and can be edited there.</p>
 <h3 id="exploring-an-equation">Exploring an equation</h3>
 <p><strong>Moving onto an equation</strong> with the arrow keys says <em>Equation</em> and then the equation as
-MathCAT speaks it; moving off it says <em>Out of equation</em> (as a screen reader does for a math object on a
-web page). To go through it part by part, put the cursor on it (or just after it, as it is after you insert one)
-and choose <strong>Insert &rsaquo; Explore Equation</strong> (<kbd>Alt+Shift+=</kbd>, also on the context menu), as with
-NVDA's MathCAT add-on or JAWS's math reading. ScanMaster says <em>Entered equation</em>, the whole equation, and puts
-you on its first symbol:</p>
+MathCAT speaks it; moving off it says <em>Out of equation</em>. To go through it part by part, put the cursor on it
+(or just after it, as it is after you insert one) and choose <strong>Insert &rsaquo; Explore Equation</strong>
+(<kbd>Alt+Shift+=</kbd>, also on the context menu). The keys are those of NVDA's MathCAT add-on and of
+JAWS's Math Viewer, so what you know from them works here. ScanMaster says <em>Entered equation</em> and the first
+part, which is one level in from the whole equation:</p>
 <ul>
-  <li><kbd>Right</kbd> and <kbd>Left</kbd> move one symbol at a time (a number, letter or sign) through the
-      part you are in &mdash; at first the whole equation &mdash; and say where a fraction, root or power starts and
-      ends on the way (&ldquo;in numerator&rdquo;, &ldquo;out of numerator&rdquo;, &ldquo;in superscript&rdquo;). At the
-      edge of the part they say &ldquo;end of equation&rdquo; or &ldquo;start of numerator&rdquo;. <kbd>Home</kbd> and
-      <kbd>End</kbd> go to the first and last symbol of the part.</li>
-  <li><kbd>Down</kbd> goes into the part the cursor is in (the numerator of a fraction, what is under a root, a
-      power): from then on the symbols move <em>only inside that part</em>. <kbd>Up</kbd> comes back out to the part
-      around it.</li>
-  <li><kbd>Ctrl+Right</kbd> and <kbd>Ctrl+Left</kbd> move from element to element at the level you are on (a whole
-      fraction or a whole root at a time) and read the element in full; <kbd>Left</kbd> and <kbd>Right</kbd> then read
-      it symbol by symbol. After the last element of a numerator they go on to the denominator, and so on for
-      the parts of a root, power or matrix cell.</li>
-  <li><kbd>Space</kbd> reads the symbol again, <kbd>R</kbd> reads the part you are in, <kbd>W</kbd> the whole
-      equation.</li>
+  <li><kbd>Left</kbd> and <kbd>Right</kbd> move to the previous and next part <em>at the level you are on</em>;
+      they do not leave the part you are in, and say &ldquo;start of math&rdquo; or &ldquo;end of math&rdquo; at its edge.</li>
+  <li><kbd>Down</kbd> zooms in, into the part you are on (a fraction's numerator and denominator, what is under a
+      root, a power); <kbd>Up</kbd> zooms out. <kbd>Ctrl+Shift+Down</kbd> zooms all the way in, and
+      <kbd>Ctrl+Shift+Up</kbd> all the way out (and reads the whole equation).</li>
+  <li><kbd>Shift+Down</kbd> and <kbd>Shift+Up</kbd> change what one step is: <em>Enhanced</em> (the parts of the
+      mathematics), <em>Simple</em> (words, a whole root read as one) and <em>Character</em> (words or numbers; zoom
+      in on one with <kbd>Down</kbd> to hear its letters or digits one by one). Shift+Down goes to the finer step,
+      Shift+Up back. To start in another one, choose it in <strong>Preferences &rsaquo; Speech &rsaquo; Mathematics &rsaquo;
+      Explore equations by</strong>.</li>
+  <li><kbd>Space</kbd> reads where you are; <kbd>Enter</kbd> says where you are in the equation;
+      <kbd>Shift+Left</kbd> and <kbd>Shift+Right</kbd> read the previous or next part without moving to it;
+      <kbd>Home</kbd> and <kbd>End</kbd> go to the start and end of the equation; <kbd>Backspace</kbd> goes back to
+      where you were.</li>
+  <li>In a matrix or table, <kbd>Ctrl+Arrow</kbd> (or <kbd>Ctrl+Alt+Arrow</kbd>) moves between cells.</li>
+  <li><kbd>1</kbd> to <kbd>0</kbd> jump to a place marker; with <kbd>Ctrl</kbd> they set it here.</li>
   <li>The braille of where you are (Nemeth or UEB) is on the status bar while exploring
       (<kbd>NVDA+End</kbd> reads it).</li>
-  <li><kbd>Escape</kbd>, <kbd>Enter</kbd> or <kbd>Tab</kbd> leaves the equation (&ldquo;Left the equation&rdquo;).
-      Nothing you press while exploring changes the document.</li>
+  <li><kbd>Escape</kbd> (or <kbd>Tab</kbd>) leaves the equation (&ldquo;Left the equation&rdquo;). Nothing you press while
+      exploring changes the document.</li>
 </ul>
 <h3 id="where-equations-come-from-and-go">Where equations come from and go</h3>
 <ul>
