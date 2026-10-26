@@ -45,6 +45,9 @@ pub enum OcrEngineChoice {
     /// never reaches the per-page loops below. `lang` is the import
     /// language (Tesseract OCR + spelling dictionary).
     Docling { lang: String },
+    /// Local page analysis that reads equations as LaTeX (`ocr_formulas.rs`).
+    /// The "text" of a page is Markdown, not plain text.
+    Formulas,
 }
 
 /// Loads the graphics driver before `Windows.Data.Pdf.dll`, once per process.
@@ -331,6 +334,7 @@ async fn render_and_ocr(
             OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
             OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
             OcrEngineChoice::Docling { .. } => Err("Docling converts whole documents, not single pages".to_string()),
+            OcrEngineChoice::Formulas => crate::ocr_formulas::recognize_markdown(&png, lang),
         };
         // A single bad page shouldn't abort the whole import (matches
         // ScannedPdfImporter's own "continue with empty text" behavior),
@@ -459,6 +463,7 @@ async fn render_and_ocr_mixed(
                 OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
                 OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
                 OcrEngineChoice::Docling { .. } => Err("Docling converts whole documents, not single pages".to_string()),
+            OcrEngineChoice::Formulas => crate::ocr_formulas::recognize_markdown(&png, lang),
             };
             let text = match text {
                 Ok(text) => text,

@@ -66,6 +66,7 @@ mod document_tab;
 mod ffmpeg;
 mod ocr_cloud;
 mod ocr_docling;
+mod ocr_formulas;
 mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;

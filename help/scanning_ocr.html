@@ -183,6 +183,14 @@ for particular situations:</p>
   tables of figures are found as for text extraction; equations are not recognised. For equations
   choose Mathpix, Mistral or Datalab, which write them as LaTeX text. The line under the options in
   the dialog says what the chosen method keeps.</dd>
+  <dt>Equations (local, slow: reads formulas as LaTeX)</dt>
+  <dd>Reads each page on your own computer: it finds the headings, paragraphs and equations, reads the
+  text, and turns every equation into a real equation you can explore with
+  <strong>Insert &rsaquo; Explore Equation</strong>. Equation numbers such as (1a) are kept after the
+  equation. It takes about 15 seconds a page, and the first time it downloads about 260&nbsp;MB of
+  models. Nothing is sent over the internet while it works. Equations are read by a model, so check
+  them against the page: one it cannot read reliably is replaced by the note &ldquo;An equation here
+  could not be read&rdquo;. Tables are not rebuilt by this method.</dd>
   <dt>Docling (local, keeps headings and tables)</dt>
   <dd>Analyses the layout of each page on your own computer, for text PDFs and scans alike. You get a
   structured document: headings, bulleted and numbered lists, real tables, code examples, and

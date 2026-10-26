@@ -81,6 +81,8 @@ enum Method {
     Paddle,
     /// Docling (local layout analysis; Plugin Manager add-on).
     Docling,
+    /// Local page analysis that reads equations as LaTeX (`ocr_formulas.rs`).
+    Formulas,
     // Real gap closed: these three used to not exist at all in this Rust
     // port (the module doc comment above used to flag this as a
     // deliberate, tracked scope cut) - `ocr_cloud.rs` now has real,
@@ -98,6 +100,7 @@ const METHODS: &[(Method, &str)] = &[
     (Method::Tesseract, "Tesseract"),
     (Method::Paddle, "PaddleOCR"),
     (Method::Docling, "Docling (local, keeps headings and tables)"),
+    (Method::Formulas, "Equations (local, slow: reads formulas as LaTeX)"),
     (Method::Mistral, "Mistral OCR (Cloud)"),
     (Method::Mathpix, "Mathpix (Cloud)"),
     (Method::Datalab, "Datalab (Cloud)"),
@@ -293,7 +296,7 @@ fn method_engine_label(method: Method) -> &'static str {
     match method {
         // Docling OCRs scans with Tesseract, so it offers Tesseract's languages.
         Method::Tesseract | Method::Docling => "Tesseract",
-        Method::Paddle => "PaddleOCR",
+        Method::Paddle | Method::Formulas => "PaddleOCR",
         // Cloud engines auto-detect language server-side and don't take a
         // language-pack argument at all (`ocr_cloud.rs`'s three functions
         // ignore `lang` entirely) - reusing Windows OCR's broad list here
@@ -319,7 +322,8 @@ fn method_note(method: Method) -> &'static str {
     match method {
         Method::Auto => "Auto: uses the PDF's own text where it is readable and recognises the rest. Rows of figures become tables; equations are not kept.",
         Method::Text => "Text only: uses the PDF's own text. Rows of figures become tables; headings are found only in capital letters; equations are not kept.",
-        Method::Windows | Method::Tesseract | Method::Paddle => "Recognises each page image. Rows of figures become tables; equations are not kept. For equations choose Mathpix, Mistral or Datalab.",
+        Method::Windows | Method::Tesseract | Method::Paddle => "Recognises each page image. Rows of figures become tables; equations are not kept. For equations choose Equations (local), Mathpix, Mistral or Datalab.",
+        Method::Formulas => "Reads equations on your computer: headings, text and each formula as a real equation. Slow (about 15 seconds a page) and the first use downloads about 260 MB. Check the equations afterwards; any it cannot read are marked.",
         Method::Docling => "Docling keeps headings, lists and tables. Needs the Docling add-on from Plugin Manager.",
         Method::Mathpix => "Mathpix is the engine for equations: they come back as LaTeX text, and tables are kept. Sends the document to the cloud service.",
         Method::Mistral | Method::Datalab => "Keeps headings and tables, and writes formulas as LaTeX text where it finds them. Sends the document to the cloud service.",
@@ -712,7 +716,13 @@ fn do_import(hwnd: HWND) {
             }
             Ok(outcome) => {
                 let warning = ocr_failure_warning(outcome.failed_pages, outcome.pages.len(), outcome.first_error.as_deref());
-                let doc = build_document_from_ocr_pages(outcome.pages, &fallback_title, &ai_opts, &lang);
+                let doc = if effective_method == Method::Formulas {
+                    // Each page came back as Markdown with its equations as LaTeX.
+                    let pages = outcome.pages.into_iter().map(|(_, markdown)| crate::ocr_cloud::MarkdownPage { markdown, images: Vec::new() }).collect();
+                    build_document_from_markdown_pages(pages, &fallback_title)
+                } else {
+                    build_document_from_ocr_pages(outcome.pages, &fallback_title, &ai_opts, &lang)
+                };
                 crate::post_pdf_import_done_with_warning(owner_hwnd_raw, doc, path, label, warning);
                 super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
             }
@@ -847,6 +857,7 @@ fn to_engine_choice(method: Method) -> Option<crate::pdf_render::OcrEngineChoice
         Method::Paddle => crate::pdf_render::OcrEngineChoice::Paddle,
         // The language is filled in by `do_import`, which has it.
         Method::Docling => crate::pdf_render::OcrEngineChoice::Docling { lang: String::new() },
+        Method::Formulas => crate::pdf_render::OcrEngineChoice::Formulas,
         Method::Mistral => crate::pdf_render::OcrEngineChoice::Mistral {
             api_key: cloud_ocr_setting("prefs.ocr_mistral_key"),
             model: crate::ocr_cloud::normalize_mistral_ocr_model(&cloud_ocr_setting("prefs.ocr_mistral_model")),
@@ -1023,6 +1034,7 @@ fn required_engine_name(method: Method) -> Option<&'static str> {
         Method::Tesseract => Some("Tesseract"),
         Method::Paddle => Some("PaddleOCR"),
         Method::Docling => Some("Docling"),
+        Method::Formulas => None,
         Method::Mistral => Some("Mistral OCR"),
         Method::Mathpix => Some("Mathpix"),
         Method::Datalab => Some("Datalab"),
@@ -1041,6 +1053,7 @@ fn engine_is_available(method: Method) -> bool {
         Method::Tesseract => crate::ocr_tesseract::is_available(),
         Method::Paddle => crate::ocr_paddle::is_available(),
         Method::Docling => crate::ocr_docling::is_available(),
+        Method::Formulas => true,
         Method::Mistral => !cloud_ocr_setting("prefs.ocr_mistral_key").is_empty(),
         Method::Mathpix => {
             !cloud_ocr_setting("prefs.ocr_mathpix_app_id").is_empty() && !cloud_ocr_setting("prefs.ocr_mathpix_app_key").is_empty()
@@ -1227,6 +1240,25 @@ mod tests {
         let warning = ocr_failure_warning(584, 584, Some("Page 1: Mistral OCR HTTP 429: rate_limited")).unwrap();
         assert!(warning.contains("584 of 584"), "should report the failure count: {warning}");
         assert!(warning.contains("rate_limited"), "should include the first real error: {warning}");
+    }
+
+    /// Needs the equation models and a PDF path in SCANMASTER_FORMULA_PDF; run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn formulas_engine_imports_real_equations_from_a_pdf() {
+        let bytes = std::fs::read(std::env::var("SCANMASTER_FORMULA_PDF").expect("SCANMASTER_FORMULA_PDF")).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let outcome = crate::pdf_render::render_and_ocr_blocking(&bytes, 200, crate::pdf_render::OcrEngineChoice::Formulas, "en", |_, _| {}, &cancel).unwrap();
+        assert_eq!(outcome.failed_pages, 0, "{:?}", outcome.first_error);
+        if let Ok(dir) = std::env::var("SCANMASTER_FORMULA_DUMP") { std::fs::write(dir, outcome.pages.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("
+=====PAGE=====
+")).unwrap(); }
+        let pages = outcome.pages.into_iter().map(|(_, markdown)| crate::ocr_cloud::MarkdownPage { markdown, images: Vec::new() }).collect();
+        let doc = build_document_from_markdown_pages(pages, "t");
+        let runs = doc.pages.iter().flat_map(|p| p.blocks.iter()).flat_map(|b| b.runs.iter());
+        let maths: Vec<&str> = runs.filter(|r| r.math.is_some()).map(|r| r.text.as_str()).collect();
+        println!("{} equations: {maths:?}", maths.len());
+        assert!(maths.len() >= 3);
     }
 
     #[test]

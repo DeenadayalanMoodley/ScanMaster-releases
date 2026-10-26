@@ -113,6 +113,10 @@ const PINNED_FILES: &[(&str, &str, u64)] = &[
     ("ppocrv5_te_dict.txt", "42f83f5d3fdb50778e4fa5b66c58d99a59ab7792151c5e74f34b8ffd7b61c9d6", 1831),
     ("th_pp-ocrv5_mobile_rec.onnx", "5f6ee21242691681261fee01bc39867da9cc8ff9b889f2f048b3cb7f74380217", 7918606),
     ("ppocrv5_th_dict.txt", "57f5406f94bb6688fb7077f7be65f08bbd71cecf48c01ea26c522cb5c4836b7a", 1767),
+    // Equation recognition (`ocr_formulas.rs`): page layout, formulas to LaTeX, its tokenizer.
+    ("pp-doclayout-m.onnx", "8e458bfc919bbf7a35be9802485b5cd30151cb356364cfad09911d2ee1fc1f76", 23496727),
+    ("pp-formulanet-s.onnx", "0ee32c7bfbd9e586364f89f71860476ccb5334e35674a61f3df5e0553d6a6dcc", 231878904),
+    ("unimernet_tokenizer.json", "2811d82701ec97c192fa256aa2b4516929373870ae660326cc5b1dc879b95ff2", 2140014),
 ];
 
 /// Whether PaddleOCR can run here: the engine is linked into the program, so what it needs
@@ -196,6 +200,22 @@ fn ensure_cached(dir: &Path, filename: &str) -> Result<PathBuf, String> {
         v.push(dest.clone());
     }
     Ok(dest)
+}
+
+/// The text-reading models for `language`, or English ones when it has none here
+/// (used by the equation pipeline, which reads text in whatever language the page has).
+pub(crate) fn models_for(language: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let language = if model_set_for(language).is_ok() { language } else { "en" };
+    ensure_models(language)
+}
+
+/// One pinned model file from the cache, downloaded if it is not there.
+pub(crate) fn ensure_cached_model(filename: &str) -> Result<PathBuf, String> {
+    ensure_cached(&cache_dir(), filename)
+}
+
+pub(crate) fn model_is_cached(filename: &str) -> bool {
+    is_intact(&cache_dir().join(filename), filename, false)
 }
 
 fn ensure_models(language: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> {

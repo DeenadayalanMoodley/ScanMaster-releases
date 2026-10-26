@@ -38,7 +38,12 @@ fn read_body(response: &mut ureq::http::Response<ureq::Body>) -> String {
 
 fn http_error(display_name: &str, action: &str, status: u16, body: &str) -> String {
     let snippet = if body.len() <= 240 { body.to_string() } else { format!("{}…", &body[..240]) };
-    format!("{display_name} {action} HTTP {status}: {snippet}")
+    let hint = if body.contains("unknown model architecture") {
+        "\n\nThis Ollama is too old to run that model (it does not know the model's design, for example mllama for Llama 3.2 Vision). Update Ollama to the latest version and pull the model again, or choose a different model in Preferences > AI Tasks."
+    } else {
+        ""
+    };
+    format!("{display_name} {action} HTTP {status}: {snippet}{hint}")
 }
 
 pub trait AiProvider {
