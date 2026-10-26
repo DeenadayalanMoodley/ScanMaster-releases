@@ -119,11 +119,68 @@ pub fn page_has_text(text: &str) -> bool {
 /// the real crash this guards against) logic `import_pdf` itself uses,
 /// rather than a second, possibly-unguarded copy.
 pub fn page_text_to_blocks(text: &str) -> Vec<Block> {
-    let mut blocks: Vec<Block> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(make_paragraph).collect();
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut current = String::new();
+    let flush = |current: &mut String, blocks: &mut Vec<Block>| {
+        if !current.is_empty() {
+            blocks.push(make_paragraph(current));
+            current.clear();
+        }
+    };
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if is_heading_line(line) {
+            flush(&mut current, &mut blocks);
+            blocks.push(make_heading(line));
+            continue;
+        }
+        if current.is_empty() {
+            current.push_str(line);
+        } else if continues_paragraph(&current, line) {
+            if current.ends_with('-') && current.chars().rev().nth(1).is_some_and(|c| c.is_alphabetic()) {
+                current.pop(); // a word split at the end of a line
+            } else {
+                current.push(' ');
+            }
+            current.push_str(line);
+        } else {
+            flush(&mut current, &mut blocks);
+            current.push_str(line);
+        }
+    }
+    flush(&mut current, &mut blocks);
     if blocks.is_empty() {
         blocks.push(make_paragraph(""));
     }
     blocks
+}
+
+/// A line that carries on the sentence of the one before it: the previous line
+/// does not end a sentence and this one starts in lower case. Table rows,
+/// list items and new sentences (capital or digit) stay separate.
+fn continues_paragraph(previous: &str, line: &str) -> bool {
+    let ends_sentence = previous.ends_with(['.', '!', '?', ':', ';']);
+    !ends_sentence && line.chars().next().is_some_and(|c| c.is_lowercase())
+}
+
+/// A short line in capitals, such as "INTRODUCTION" or "PROBLEM FORMULATION",
+/// is a section heading in the journal-style PDFs this importer sees.
+fn is_heading_line(line: &str) -> bool {
+    let letters: Vec<char> = line.chars().filter(|c| c.is_alphabetic()).collect();
+    letters.len() >= 4
+        && letters.iter().all(|c| c.is_uppercase())
+        && line.chars().count() <= 60
+        && line.split_whitespace().count() <= 6
+        && !line.chars().any(|c| c.is_ascii_digit() || matches!(c, '=' | '+' | '<' | '>'))
+}
+
+fn make_heading(text: &str) -> Block {
+    Block {
+        block_kind: BlockType::Heading,
+        level: 2,
+        style: "Heading 2".to_string(),
+        runs: vec![Run { text: strip_control_chars(text), ..Default::default() }],
+        ..Default::default()
+    }
 }
 
 pub fn import_pdf(bytes: &[u8], fallback_title: &str) -> Result<Document, String> {
@@ -708,6 +765,25 @@ fn append_runs(out: &mut String, runs: &[Run]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wrapped_lines_join_and_capital_lines_become_headings() {
+        let blocks = page_text_to_blocks("INTRODUCTION
+The operation of a power system is
+characterized by high econ-
+omy. Next sentence.
+Table 1 results
+700 80.2");
+        let texts: Vec<String> = blocks.iter().map(|b| b.runs.iter().map(|r| r.text.as_str()).collect()).collect();
+        assert_eq!(texts, vec![
+            "INTRODUCTION",
+            "The operation of a power system is characterized by high economy. Next sentence.",
+            "Table 1 results",
+            "700 80.2",
+        ]);
+        assert_eq!(blocks[0].block_kind, BlockType::Heading);
+        assert_eq!(blocks[1].block_kind, BlockType::Paragraph);
+    }
+
     use super::*;
     use crate::dom::PageLayout;
 

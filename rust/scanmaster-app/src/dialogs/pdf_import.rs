@@ -357,7 +357,9 @@ unsafe extern "system" fn wndproc(
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 PDF_ID_CANCEL_BTN if !RUNNING.with(Cell::get) => framework::hide_dialog(hwnd),
-                PDF_ID_IMPORT_BTN => do_import(hwnd),
+                PDF_ID_IMPORT_BTN => {
+                    framework::guard_action(hwnd, "Importing this PDF", || do_import(hwnd));
+                }
                 PDF_ID_METHOD_COMBO if code == 1 /* CBN_SELCHANGE */ => repopulate_lang_combo_from_current_method(hwnd),
                 _ => {}
             }
@@ -1046,26 +1048,7 @@ pub(crate) fn cloud_ocr_setting(key: &str) -> String {
 /// line, blank lines dropped, so NVDA/JAWS get short navigable units
 /// instead of one giant run for the whole page.
 fn text_to_blocks(text: &str) -> Vec<scanmaster_core::dom::Block> {
-    let mut blocks: Vec<scanmaster_core::dom::Block> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|line| scanmaster_core::dom::Block {
-            block_kind: scanmaster_core::dom::BlockType::Paragraph,
-            style: "Normal".to_string(),
-            runs: vec![scanmaster_core::dom::Run { text: line.to_string(), ..Default::default() }],
-            ..Default::default()
-        })
-        .collect();
-    if blocks.is_empty() {
-        blocks.push(scanmaster_core::dom::Block {
-            block_kind: scanmaster_core::dom::BlockType::Paragraph,
-            style: "Normal".to_string(),
-            runs: vec![scanmaster_core::dom::Run { text: String::new(), ..Default::default() }],
-            ..Default::default()
-        });
-    }
-    blocks
+    scanmaster_core::pdf::page_text_to_blocks(text)
 }
 
 // ---------------------------------------------------------------------------

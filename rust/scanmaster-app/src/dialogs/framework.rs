@@ -35,6 +35,31 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Duplicated from `main.rs::to_wide` (also a 3-line helper) to keep this
 /// module self-contained; the two copies are trivial and not worth a
 /// `pub(crate)` cross-module dependency for the dialog framework's sake.
+/// Runs a dialog action so that a bug in it shows a message instead of
+/// aborting the program: window procedures are `extern "system"`, so a panic
+/// inside one cannot unwind and would kill ScanMaster with every open
+/// document. Returns false when the action panicked.
+pub(crate) fn guard_action(hwnd: HWND, what: &str, action: impl FnOnce()) -> bool {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)) {
+        Ok(()) => true,
+        Err(payload) => {
+            let detail = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown error".to_string());
+            let text = format!("{what} hit an unexpected error and was stopped. Your documents are untouched.
+
+{detail}");
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+                let _ = MessageBoxW(Some(hwnd), PCWSTR(to_wide(&text).as_ptr()), PCWSTR(to_wide("ScanMaster").as_ptr()), MB_OK | MB_ICONERROR);
+            }
+            false
+        }
+    }
+}
+
 pub(crate) fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
