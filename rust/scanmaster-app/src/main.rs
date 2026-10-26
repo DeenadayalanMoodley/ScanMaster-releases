@@ -11352,6 +11352,10 @@ fn main() -> windows::core::Result<()> {
     debug_console::capture_output();
     // Equations in words (a tagged PDF's alternative text) come from MathCAT.
     scanmaster_core::math::set_speech_provider(|mathml| math_speech::speak(mathml).ok());
+    // Equations go to Word files as the user chose in Preferences (built up, or Word's linear text).
+    if let Some(db) = preferences_db_for_dialogs() {
+        scanmaster_core::unicodemath::set_word_linear(db.get_setting("prefs.math_word_format").as_deref() == Some("linear"));
+    }
     // Real bug fixed here: `scanmaster_core::logging` (a complete, tested,
     // direct port of `AppLogger.cs` - rotating file, background writer
     // thread, level filtering) existed but was never actually called

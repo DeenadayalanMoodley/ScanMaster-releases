@@ -2316,6 +2316,7 @@ mod word_equation_sample {
     #[ignore]
     fn write_equation_sample() {
         let Ok(path) = std::env::var("SCANMASTER_MATH_DOCX") else { return };
+        crate::unicodemath::set_word_linear(std::env::var("SCANMASTER_MATH_LINEAR").is_ok_and(|v| v == "1"));
         let equations = [
             (r"x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}", false),
             (r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}", false),

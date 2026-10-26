@@ -290,6 +290,12 @@ add-on. ScanMaster says the whole equation first, then you are on its first part
       and Markdown (as LaTeX). In a PDF an equation is tagged as a formula, with how MathCAT speaks it as
       its description, so screen readers read it properly (as PDF/UA requires). In plain text and RTF an
       equation is written as its one-line text.</li>
+  <li>Word shows an equation in one of two formats: <em>professional</em> (built up, with a real fraction bar,
+      root sign and so on) or <em>linear</em> (the same equation as text, such as <code>x=(-b&plusmn;&radic;(b^2-4ac))/2a</code>,
+      Word's own UnicodeMath). ScanMaster writes professional equations by default. To write them linear instead,
+      choose <strong>Linear (text)</strong> in <strong>Preferences &rsaquo; Speech &rsaquo; Mathematics &rsaquo;
+      Equations in Word files</strong>; in Word, select the equation and press <kbd>Alt+=</kbd> (or choose
+      <strong>Professional</strong> on the Equation tab) to build it up. Both open as real Word equations.</li>
   <li>Typing inside an equation's text doesn't change the mathematics that is spoken: use Edit Equation.</li>
   <li>How equations are spoken (ClearSpeak, SimpleSpeak or MathSpeak, and how much detail) and the braille
       code are set in <strong>Tools &rsaquo; Preferences &rsaquo; Speech &rsaquo; Mathematics</strong>

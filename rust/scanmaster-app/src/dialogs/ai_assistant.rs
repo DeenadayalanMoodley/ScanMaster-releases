@@ -45,6 +45,7 @@ pub(crate) const AI_ID_SIMPLIFY_BTN: i32 = 4008;
 pub(crate) const AI_ID_FORMALISE_BTN: i32 = 4009;
 pub(crate) const AI_ID_FIX_GRAMMAR_BTN: i32 = 4010;
 pub(crate) const AI_ID_EXPAND_BTN: i32 = 4011;
+pub(crate) const AI_ID_EXPLAIN_BTN: i32 = 4012;
 pub(crate) const AI_ID_CLOSE_BTN: i32 = 2;
 
 /// Posted to the dialog when a request finishes (result in `AI_RESULT`).
@@ -72,6 +73,7 @@ pub(crate) fn show_ai_assistant_dialog(hwnd_owner: HWND) {
     // setting.
     update_provider_info(hwnd);
     framework::place_dialog(hwnd);
+    fit_to_screen(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     // Real gap closed here (user-reported: "it should be the prompt
     // field first" - matching C#'s own explicit `PromptBox.Focus()` on
@@ -85,6 +87,63 @@ pub(crate) fn show_ai_assistant_dialog(hwnd_owner: HWND) {
             let _ = SetFocus(Some(prompt));
         } else {
             framework::focus_first_control(hwnd);
+        }
+    }
+}
+
+/// Makes sure every control is on the screen: when the window is taller than the screen's work area
+/// (a small or very scaled screen), the response box and then the prompt box give up height, and
+/// the controls under them move up, so the buttons at the bottom (Insert at Cursor, Close) are never
+/// cut off.
+fn fit_to_screen(hwnd: HWND) {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MapWindowPoints, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetDlgItem, GetWindow, GetWindowRect, SetWindowPos, GW_CHILD, GW_HWNDNEXT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    unsafe {
+        let mut window = RECT::default();
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetWindowRect(hwnd, &mut window).is_err() || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            return;
+        }
+        let mut excess = (window.bottom - window.top) - (info.rcWork.bottom - info.rcWork.top);
+        if excess <= 0 {
+            return;
+        }
+        let client_rect = |c: HWND| {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(c, &mut r);
+            let mut pts = [POINT { x: r.left, y: r.top }, POINT { x: r.right, y: r.bottom }];
+            MapWindowPoints(None, Some(hwnd), &mut pts);
+            RECT { left: pts[0].x, top: pts[0].y, right: pts[1].x, bottom: pts[1].y }
+        };
+        let mut shrunk_total = 0;
+        for (id, least) in [(AI_ID_RESPONSE_BOX, 60), (AI_ID_PROMPT_BOX, 50)] {
+            if excess <= 0 {
+                break;
+            }
+            let Ok(boxc) = GetDlgItem(Some(hwnd), id) else { continue };
+            let r = client_rect(boxc);
+            let by = excess.min(((r.bottom - r.top) - framework::dpi_scale(hwnd, least)).max(0));
+            if by == 0 {
+                continue;
+            }
+            let _ = SetWindowPos(boxc, None, 0, 0, r.right - r.left, (r.bottom - r.top) - by, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            // Everything that was below the box moves up with its bottom edge.
+            let mut child = GetWindow(hwnd, GW_CHILD).ok();
+            while let Some(c) = child {
+                let cr = client_rect(c);
+                if c != boxc && cr.top >= r.bottom {
+                    let _ = SetWindowPos(c, None, cr.left, cr.top - by, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                child = GetWindow(c, GW_HWNDNEXT).ok();
+            }
+            excess -= by;
+            shrunk_total += by;
+        }
+        if shrunk_total > 0 {
+            let _ = SetWindowPos(hwnd, None, 0, 0, window.right - window.left, (window.bottom - window.top) - shrunk_total, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
 }
@@ -148,6 +207,7 @@ fn create_ai_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     framework::control(hwnd, instance, &button_class, "&Formalise", framework::PUSHBUTTON_STYLE, 184, 34, 80, 22, AI_ID_FORMALISE_BTN);
     framework::control(hwnd, instance, &button_class, "Fix &Grammar", framework::PUSHBUTTON_STYLE, 270, 34, 90, 22, AI_ID_FIX_GRAMMAR_BTN);
     framework::control(hwnd, instance, &button_class, "&Expand", framework::PUSHBUTTON_STYLE, 366, 34, 70, 22, AI_ID_EXPAND_BTN);
+    framework::control(hwnd, instance, &button_class, "E&xplain", framework::PUSHBUTTON_STYLE, 442, 34, 70, 22, AI_ID_EXPLAIN_BTN);
 
     // Prompt - real gap closed here (user-reported: "when you tab to the
     // prompt field, the tab key is trapped and you cannot get out that
@@ -244,6 +304,15 @@ unsafe extern "system" fn ai_wndproc(
                 AI_ID_FORMALISE_BTN => prepend_and_send(hwnd, "Rewrite the following text in a formal tone:"),
                 AI_ID_FIX_GRAMMAR_BTN => prepend_and_send(hwnd, "Fix grammar and spelling in the following text:"),
                 AI_ID_EXPAND_BTN => prepend_and_send(hwnd, "Expand and elaborate on the following text:"),
+                AI_ID_EXPLAIN_BTN => {
+                    // Explains what is in the prompt box, so there has to be something there.
+                    if get_text(hwnd, AI_ID_PROMPT_BOX).trim().is_empty() {
+                        set_status(hwnd, "Type or paste the text to explain into the prompt box first.");
+                        framework::focus_control(hwnd, AI_ID_PROMPT_BOX);
+                    } else {
+                        prepend_and_send(hwnd, "Explain what the following text says and means, clearly and simply, in plain language. If it is a quotation, an equation, code or a technical passage, say what it is first:");
+                    }
+                }
                 _ => {}
             }
             windows::Win32::Foundation::LRESULT(0)

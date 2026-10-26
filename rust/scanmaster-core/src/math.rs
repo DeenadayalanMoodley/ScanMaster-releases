@@ -294,6 +294,11 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// `s` as XML text.
+pub(crate) fn escape_text(s: &str) -> String {
+    esc(s)
+}
+
 // ---------------------------------------------------------------------------
 // MathML -> Office Math
 // ---------------------------------------------------------------------------
@@ -302,6 +307,17 @@ fn esc(s: &str) -> String {
 /// equation) for `mathml`; `None` if it isn't well-formed MathML. The `m:`
 /// prefix must be declared by the document.
 pub fn mathml_to_omml(mathml: &str) -> Option<String> {
+    // Word's linear format, when that is what is wanted (Preferences > Speech > Mathematics).
+    if crate::unicodemath::word_linear() {
+        if let Some(linear) = crate::unicodemath::mathml_to_omml_linear(mathml) {
+            return Some(linear);
+        }
+    }
+    mathml_to_omml_built_up(mathml)
+}
+
+/// The professional (built up) format: every part of the equation as its own Office Math element.
+pub fn mathml_to_omml_built_up(mathml: &str) -> Option<String> {
     let root = crate::xmltree::parse(mathml.as_bytes()).ok()?;
     if root.name != "math" {
         return None;
@@ -392,7 +408,8 @@ fn om(n: &XmlNode) -> String {
         "mn" => om_run(n.text.trim(), false, false),
         "mo" => match n.text.trim() {
             "\u{2061}" | "\u{2062}" | "\u{2063}" | "\u{2064}" => String::new(),
-            t => om_run(t, false, false),
+            // A function name (sin, lim) is upright, as Word writes it.
+            t => om_run(t, t.chars().count() > 1 && t.chars().all(char::is_alphabetic), false),
         },
         "mtext" | "ms" => om_run(&n.text, false, true),
         "mspace" | "none" | "mprescripts" | "annotation" | "annotation-xml" => String::new(),
@@ -962,5 +979,17 @@ mod line_and_brace_tests {
         assert!(single.contains("<m:acc>"), "{single}");
         let brace = super::mathml_to_omml(&super::latex_to_mathml(r"\overbrace{a+b}^{n}", false).unwrap()).unwrap();
         assert!(brace.contains("<m:groupChr>") && brace.contains("<m:limUpp>"), "{brace}");
+    }
+}
+
+#[cfg(test)]
+mod matrix_probe {
+    #[test]
+    #[ignore]
+    fn show() {
+        for l in [r"\begin{pmatrix} a & b \ c & d \end{pmatrix}", r"\sin x + \lim_{x\to0} \log y"] {
+            let m = super::latex_to_mathml(l, true).unwrap();
+            println!("{}\n  {}\n  {:?}", l, m.split("<annotation").next().unwrap(), super::mathml_to_omml(&m));
+        }
     }
 }

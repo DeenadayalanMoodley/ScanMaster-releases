@@ -133,6 +133,9 @@ pub(crate) const PREF_ID_SPEECH_TRACK_INSERTION: i32 = 4508;
 pub(crate) const PREF_ID_MATH_STYLE: i32 = 5341;
 pub(crate) const PREF_ID_MATH_VERBOSITY: i32 = 5343;
 pub(crate) const PREF_ID_MATH_BRAILLE: i32 = 5345;
+/// How equations are written to Word files (`prefs.math_word_format`).
+pub(crate) const PREF_ID_MATH_WORD: i32 = 5351;
+const MATH_WORD: [(&str, &str); 2] = [("professional", "Professional (built up)"), ("linear", "Linear (text)")];
 /// What you hear when the cursor reaches a comment (`prefs.comment_feedback`).
 pub(crate) const PREF_ID_COMMENT_FEEDBACK: i32 = 5348;
 const COMMENT_FEEDBACK: [(&str, &str); 4] = [("both", "Sound and speech"), ("sound", "Sound only"), ("speech", "Speech only"), ("off", "Off")];
@@ -252,7 +255,7 @@ const PAGE_IDS: &[&[i32]] = &[
       PREF_ID_SPEECH_HL_SENTENCE, 4911, PREF_ID_SPEECH_HL_SENTENCE_COLOUR,
       PREF_ID_SPEECH_HL_PARAGRAPH, 4912, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR,
       PREF_ID_SPEECH_TRACK_INSERTION,
-      5340, 5342, PREF_ID_MATH_STYLE, 5344, PREF_ID_MATH_VERBOSITY, 5346, PREF_ID_MATH_BRAILLE,
+      5340, 5342, PREF_ID_MATH_STYLE, 5344, PREF_ID_MATH_VERBOSITY, 5346, PREF_ID_MATH_BRAILLE, 5350, PREF_ID_MATH_WORD,
       5347, PREF_ID_COMMENT_FEEDBACK],
     // Effect Presets
     super::effect_presets_page::PAGE_IDS,
@@ -651,6 +654,9 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "Math &braille:", 0, x, y+456, 110, 18, 5346);
     let math_braille = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+115, y+454, 220, 200, PREF_ID_MATH_BRAILLE);
     populate_combo(math_braille, &MATH_BRAILLE.map(|m| m.1));
+    framework::control(hwnd, instance, &static_class, "Equations in &Word files:", 0, x, y+486, 150, 18, 5350);
+    let math_word = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+155, y+484, 200, 200, PREF_ID_MATH_WORD);
+    populate_combo(math_word, &MATH_WORD.map(|m| m.1));
 
     // ── Effect Presets page ──
     super::effect_presets_page::create(hwnd, instance, x);
@@ -924,6 +930,7 @@ fn load_all_settings(hwnd: HWND) {
     set_combo_sel(hwnd, PREF_ID_MATH_STYLE, math_index("prefs.math_speech_style", &MATH_STYLES));
     set_combo_sel(hwnd, PREF_ID_MATH_VERBOSITY, math_index("prefs.math_verbosity", &MATH_VERBOSITY));
     set_combo_sel(hwnd, PREF_ID_MATH_BRAILLE, math_index("prefs.math_braille_code", &MATH_BRAILLE));
+    set_combo_sel(hwnd, PREF_ID_MATH_WORD, math_index("prefs.math_word_format", &MATH_WORD));
     set_combo_sel(hwnd, PREF_ID_COMMENT_FEEDBACK, math_index("prefs.comment_feedback", &COMMENT_FEEDBACK));
     // Keyboard - real gap fixed: this combo was created but never
     // populated/selected/saved, a permanently-empty dropdown sitting right
@@ -1073,6 +1080,10 @@ fn save_all_settings(hwnd: HWND) {
     }
     if let Some((v, _)) = MATH_BRAILLE.get(get_combo_sel(hwnd, PREF_ID_MATH_BRAILLE)) {
         let _ = db.set_setting("prefs.math_braille_code", v);
+    }
+    if let Some((v, _)) = MATH_WORD.get(get_combo_sel(hwnd, PREF_ID_MATH_WORD)) {
+        let _ = db.set_setting("prefs.math_word_format", v);
+        scanmaster_core::unicodemath::set_word_linear(*v == "linear");
     }
     if let Some((v, _)) = COMMENT_FEEDBACK.get(get_combo_sel(hwnd, PREF_ID_COMMENT_FEEDBACK)) {
         let _ = db.set_setting("prefs.comment_feedback", v);
