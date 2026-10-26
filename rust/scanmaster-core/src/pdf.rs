@@ -109,7 +109,16 @@ pub fn extract_pages_text(bytes: &[u8]) -> Result<Vec<String>, String> {
 /// possibly-inconsistent threshold. >=20 non-whitespace characters,
 /// matching the C# original's own `ScannedPdfImporter.CheckText`.
 pub fn page_has_text(text: &str) -> bool {
-    text.chars().filter(|c| !c.is_whitespace()).count() >= 20
+    let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if chars.len() < 20 {
+        return false;
+    }
+    // A text layer whose font encoding is broken extracts as NULs and symbols
+    // (found with a journal PDF whose pages 2-4 were all such noise). It must
+    // count as a scanned page so it is recognised instead of imported as junk.
+    let controls = chars.iter().filter(|c| c.is_control()).count();
+    let readable = chars.iter().filter(|c| c.is_alphanumeric()).count();
+    controls * 20 <= chars.len() && readable * 10 >= chars.len() * 6
 }
 
 /// Real, shared "one Block per non-blank line" conversion - factored out
@@ -127,7 +136,18 @@ pub fn page_text_to_blocks(text: &str) -> Vec<Block> {
             current.clear();
         }
     };
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some((rows, header_rows)) = table_at(&lines, i) {
+            flush(&mut current, &mut blocks);
+            let used = rows.len();
+            blocks.push(make_table(rows, header_rows));
+            i += used;
+            continue;
+        }
+        i += 1;
         if is_heading_line(line) {
             flush(&mut current, &mut blocks);
             blocks.push(make_heading(line));
@@ -154,6 +174,49 @@ pub fn page_text_to_blocks(text: &str) -> Vec<Block> {
     blocks
 }
 
+fn numeric_token(t: &str) -> bool {
+    let t = t.trim_matches(|c: char| matches!(c, ',' | '%' | '$' | '(' | ')'));
+    !t.is_empty() && t.chars().any(|c| c.is_ascii_digit()) && t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+'))
+}
+
+/// Number of whitespace-separated cells if the line looks like a table row of
+/// figures (three or more cells, at least half of them numbers).
+fn data_row_cells(line: &str) -> Option<usize> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    (tokens.len() >= 3 && tokens.iter().filter(|t| numeric_token(t)).count() * 2 >= tokens.len()).then_some(tokens.len())
+}
+
+/// A table starting at `lines[start]`: at least three rows of figures with the
+/// same number of cells, optionally led by a header row of words with that many
+/// cells. Returns the rows (cells split on spaces) and how many are headers.
+fn table_at(lines: &[&str], start: usize) -> Option<(Vec<Vec<String>>, i32)> {
+    let cells = |l: &str| l.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    let count_run = |from: usize, n: usize| lines[from..].iter().take_while(|l| data_row_cells(l) == Some(n)).count();
+    if let Some(n) = data_row_cells(lines[start]) {
+        let run = count_run(start, n);
+        return (run >= 3).then(|| (lines[start..start + run].iter().map(|l| cells(l)).collect(), 0));
+    }
+    let n = lines[start].split_whitespace().count();
+    let header_like = n >= 3 && !lines[start].ends_with(['.', ':', ';']) && !is_heading_line(lines[start]);
+    if header_like && start + 1 < lines.len() {
+        let run = count_run(start + 1, n);
+        if run >= 3 {
+            return Some((lines[start..start + 1 + run].iter().map(|l| cells(l)).collect(), 1));
+        }
+    }
+    None
+}
+
+fn make_table(rows: Vec<Vec<String>>, header_rows: i32) -> Block {
+    let cell = |text: &str| vec![make_paragraph(text)];
+    Block {
+        block_kind: BlockType::Table,
+        table_header_rows: header_rows,
+        table_rows: Some(rows.iter().map(|r| r.iter().map(|t| cell(t)).collect()).collect()),
+        ..Default::default()
+    }
+}
+
 /// A line that carries on the sentence of the one before it: the previous line
 /// does not end a sentence and this one starts in lower case. Table rows,
 /// list items and new sentences (capital or digit) stay separate.
@@ -170,7 +233,7 @@ fn is_heading_line(line: &str) -> bool {
         && letters.iter().all(|c| c.is_uppercase())
         && line.chars().count() <= 60
         && line.split_whitespace().count() <= 6
-        && !line.chars().any(|c| c.is_ascii_digit() || matches!(c, '=' | '+' | '<' | '>'))
+        && line.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '-' | '&' | ','))
 }
 
 fn make_heading(text: &str) -> Block {
@@ -765,6 +828,37 @@ fn append_runs(out: &mut String, runs: &[Run]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_text_layer_of_nuls_and_symbols_is_not_real_text() {
+        assert!(page_has_text("The operation and planning of a power system is characterized by economy."));
+        assert!(page_has_text("700 80.214 82.474 113.934 113.444 163.411 163.060"));
+        assert!(!page_has_text("            !       \"#$  %%&'$/$%   "));
+        assert!(!page_has_text("!\"#$%&'()*+,-./:;<=>?@[]^_`{|}~!\"#$%&'()*+,-./"));
+    }
+
+    #[test]
+    fn rows_of_figures_become_a_table_with_a_header() {
+        let blocks = page_text_to_blocks("Table 1 results
+Plant P1 P2 P3
+700 80.2 82.4 113.9
+710 81.0 83.1 114.2
+720 82.5 84.0 115.0
+Next paragraph.");
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1].block_kind, BlockType::Table);
+        assert_eq!(blocks[1].table_header_rows, 1);
+        let rows = blocks[1].table_rows.as_ref().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].len(), 4);
+    }
+
+    #[test]
+    fn two_rows_of_figures_are_not_a_table() {
+        let blocks = page_text_to_blocks("700 80.2 82.4
+710 81.0 83.1");
+        assert!(blocks.iter().all(|b| b.block_kind == BlockType::Paragraph));
+    }
+
     #[test]
     fn wrapped_lines_join_and_capital_lines_become_headings() {
         let blocks = page_text_to_blocks("INTRODUCTION
