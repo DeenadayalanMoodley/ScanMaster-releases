@@ -16,8 +16,8 @@ pub struct VoiceCreatorFrontend {
     abbreviations: Vec<(Vec<String>, String)>,
 }
 struct Phrase { tokens: Vec<String>, spoken: String, phones: String }
-fn validate_text_data(data: &Value, language: &str) -> Result<(), String> {
-    if data["Mode"].as_str() != Some("nguni-text-v1") || data["Language"].as_str() != Some(language)
+fn validate_text_data(data: &Value, language: &str, large: bool) -> Result<(), String> {
+    if data["Mode"].as_str() != Some(if large { "nguni-text-v2" } else { "nguni-text-v1" }) || data["Language"].as_str() != Some(language)
         || data["Digits"].as_array().map(Vec::len) != Some(10) || data["Months"].as_array().map(Vec::len) != Some(12) { return Err("Text normalization mismatch".into()); }
     for key in ["Digits", "Months"] {
         if data[key].as_array().unwrap().iter().any(|v| v.as_str().is_none_or(|s| s.is_empty())) { return Err("Invalid text labels".into()); }
@@ -30,6 +30,14 @@ fn validate_text_data(data: &Value, language: &str) -> Result<(), String> {
     let pattern = data["NumericPattern"].as_str().ok_or("Missing numeric tokenizer")?;
     if pattern.len() > 4000 { return Err("Numeric pattern too long".into()); }
     regex::Regex::new(pattern).map_err(|e| e.to_string())?;
+    if large {
+        let scales = data["LargeScales"].as_array().ok_or("Missing large-number scales")?;
+        if scales.len() != 2 { return Err("Invalid large-number scales".into()); }
+        for (scale, value) in scales.iter().zip([1000000,1000]) {
+            if scale["Value"].as_u64() != Some(value) || !scale["SingularLink"].is_string() || !scale["PluralLink"].is_string() { return Err("Invalid scale metadata".into()); }
+            for n in 1..1000 { if scale["Forms"][n.to_string()].as_str().is_none_or(|s| s.is_empty()) || data["RemainderLinks"][n.to_string()].as_str().is_none_or(|s| s.is_empty()) { return Err("Missing scale/counting form".into()); } }
+        }
+    }
     Ok(())
 }
 fn text_pattern(data: &Value) -> Result<regex::Regex, String> {
@@ -43,6 +51,27 @@ fn text_tokens(text: &str, data: &Value) -> Result<Vec<String>, String> {
 fn text_number(token: &str, data: &Value) -> Option<String> {
     if token.is_empty() || token.len() > 64 || !token.bytes().all(|b| b.is_ascii_digit()) { return None; }
     if (token.len() == 1 || !token.starts_with('0')) && data["Numbers"][token].is_string() { return data["Numbers"][token].as_str().map(str::to_string); }
+    if !token.starts_with('0') && token.len() <= 9 {
+        if let Some(scales) = data["LargeScales"].as_array() {
+            let mut remaining: u64 = token.parse().ok()?; let mut result = String::new(); let mut prefix = "";
+            let append = |out: &mut String, text: &str, prefix: &str, link: Option<&str>| {
+                if out.is_empty() { out.push_str(text); }
+                else {
+                    let joined = link.map(str::to_string).unwrap_or_else(|| if text.starts_with('i') { format!("ne{}", &text[1..]) } else if text.starts_with('a') { format!("na{}", &text[1..]) } else { format!("na{text}") });
+                    out.push(' '); out.push_str(prefix); out.push_str(&joined);
+                }
+            };
+            for scale in scales {
+                let value = scale["Value"].as_u64()?; let coefficient = remaining.checked_div(value)?;
+                remaining %= value;
+                if coefficient == 0 { continue; }
+                append(&mut result, scale["Forms"][coefficient.to_string()].as_str()?, prefix, None);
+                prefix = scale[if coefficient == 1 { "SingularLink" } else { "PluralLink" }].as_str()?;
+            }
+            if remaining > 0 { append(&mut result, data["Numbers"][remaining.to_string()].as_str()?, prefix, data["RemainderLinks"][remaining.to_string()].as_str()); }
+            return Some(result);
+        }
+    }
     Some(token.bytes().map(|b| data["Digits"][(b-b'0') as usize].as_str().map(str::to_string)).collect::<Option<Vec<_>>>()?.join(" "))
 }
 static EXPANSION_PATTERNS: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| [
@@ -110,7 +139,7 @@ impl VoiceCreatorFrontend {
         let root: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let engine = root["engine"].as_str().ok_or("Missing frontend engine")?;
         let rules = match engine {
-            "isizulu-nwu-v1" | "isizulu-nwu-v2" | "isizulu-nwu-v3" | "isixhosa-nwu-v1" | "isixhosa-nwu-v2" => {
+            "isizulu-nwu-v1" | "isizulu-nwu-v2" | "isizulu-nwu-v3" | "isizulu-nwu-v4" | "isixhosa-nwu-v1" | "isixhosa-nwu-v2" | "isixhosa-nwu-v3" => {
                 let language = root["Language"].as_str().unwrap_or("").to_lowercase();
                 let allowed = if engine.starts_with("isixhosa-") { ["xh", "xh-za"] } else { ["zu", "zu-za"] };
                 if !allowed.contains(&language.as_str()) { return Err("Frontend language mismatch".into()); }
@@ -151,10 +180,10 @@ impl VoiceCreatorFrontend {
             if lexicon.insert(word, phones.clone()).is_some_and(|p| p != phones) { return Err("Conflicting reviewed pronunciations".into()); }
         }
         let mut overrides = Vec::new();
-        let enhanced = engine == "isizulu-nwu-v3" || engine == "isixhosa-nwu-v2";
+        let enhanced = matches!(engine, "isizulu-nwu-v3" | "isizulu-nwu-v4" | "isixhosa-nwu-v2" | "isixhosa-nwu-v3");
         let normalization = if engine == "isizulu-nwu-v2" || enhanced {
             let n = &root["normalization"];
-            if enhanced { validate_text_data(n, if engine.starts_with("isixhosa-") { "xh" } else { "zu" })?; }
+            if enhanced { validate_text_data(n, if engine.starts_with("isixhosa-") { "xh" } else { "zu" }, engine == "isizulu-nwu-v4" || engine == "isixhosa-nwu-v3")?; }
             else if n["Mode"].as_str() != Some("counting-0-99-otherwise-digits-v1") || n["Digits"].as_array().map(Vec::len) != Some(10) || !n["Numbers"].is_object() { return Err("Unsupported isiZulu normalization".into()); }
             let mut seen = HashMap::new();
             for e in root["overrides"].as_array().ok_or("Missing text overrides")? {
@@ -213,7 +242,7 @@ impl VoiceCreatorFrontend {
 
     pub fn phonemize(&self, text: &str) -> Result<Vec<String>, String> {
         if let Some(normalization) = &self.normalization {
-            return if self.engine == "isizulu-nwu-v3" || self.engine == "isixhosa-nwu-v2" { self.phonemize_text(text, normalization) } else { self.phonemize_v2(text, normalization) };
+            return if self.engine != "isizulu-nwu-v2" { self.phonemize_text(text, normalization) } else { self.phonemize_v2(text, normalization) };
         }
         let pattern = regex::Regex::new(r"[\p{L}\p{M}]+(?:['’\-][\p{L}\p{M}]+)*|\p{N}+|[^\s]").unwrap();
         let text: String = text.nfc().collect();
@@ -298,6 +327,24 @@ impl VoiceCreatorFrontend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_large_number_fixtures() {
+        let fixtures: Value = serde_json::from_str(include_str!("../data/voicecreator/nguni-large-number-fixtures.json")).unwrap();
+        for (language, engine, rules_text, data_text) in [
+            ("zu", "isizulu-nwu-v4", include_str!("../data/voicecreator/isizulu.json"), include_str!("../data/voicecreator/isizulu-text-large.json")),
+            ("xh", "isixhosa-nwu-v3", include_str!("../data/voicecreator/isixhosa.json"), include_str!("../data/voicecreator/isixhosa-text-large.json")),
+        ] {
+            let rules: Value = serde_json::from_str(rules_text).unwrap(); let data: Value = serde_json::from_str(data_text).unwrap();
+            let mut base = serde_json::json!({"engine":engine,"Language":language,"entries":[],"rules":rules["Rules"],"postRules":rules["PostRules"],"normalization":data,"overrides":[]});
+            let f = VoiceCreatorFrontend::parse(&base.to_string()).unwrap();
+            for fixture in fixtures.as_array().unwrap() {
+                let expected = fixture[language].as_str().unwrap().split_whitespace().map(|w| f.word(w).unwrap()).collect::<Vec<_>>().join(" ");
+                assert_eq!(f.phonemize(fixture["text"].as_str().unwrap()).unwrap().concat(), expected, "{language}: {}", fixture["text"]);
+            }
+            base["normalization"]["LargeScales"][0]["Value"] = serde_json::json!(0);
+            assert!(VoiceCreatorFrontend::parse(&base.to_string()).is_err());
+        }
+    }
     #[test]
     fn shared_enhanced_text_fixtures() {
         let fixtures: Value = serde_json::from_str(include_str!("../data/voicecreator/nguni-text-fixtures.json")).unwrap();

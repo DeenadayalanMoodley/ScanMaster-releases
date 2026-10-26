@@ -260,24 +260,31 @@ with <strong>MathCAT</strong>, the same math speech engine as NVDA's MathCAT add
 (or <strong>Edit Equation</strong> on the context menu): the dialog opens with its LaTeX. An equation brought in
 from a Word document or web page has no LaTeX, so it opens in the linear format instead, and can be edited there.</p>
 <h3 id="exploring-an-equation">Exploring an equation</h3>
-<p>With the cursor on an equation (or just after it, as it is after you insert one), choose
-<strong>Insert &rsaquo; Explore Equation</strong>
-(<kbd>Alt+Shift+=</kbd>, also on the context menu) to go through it one symbol at a time, as with NVDA's
-MathCAT add-on. ScanMaster says the whole equation first and puts you on its first symbol:</p>
+<p><strong>Moving onto an equation</strong> with the arrow keys says <em>Equation</em> and then the equation as
+MathCAT speaks it; moving off it says <em>Out of equation</em> (as a screen reader does for a math object on a
+web page). To go through it part by part, put the cursor on it (or just after it, as it is after you insert one)
+and choose <strong>Insert &rsaquo; Explore Equation</strong> (<kbd>Alt+Shift+=</kbd>, also on the context menu), as with
+NVDA's MathCAT add-on or JAWS's math reading. ScanMaster says <em>Entered equation</em>, the whole equation, and puts
+you on its first symbol:</p>
 <ul>
-  <li><kbd>Right</kbd> and <kbd>Left</kbd> move to the next and previous number, letter or sign, in the order
-      they are written, and say where a fraction, root or power starts and ends on the way (&ldquo;in numerator&rdquo;,
-      &ldquo;out of root&rdquo;, &ldquo;in superscript&rdquo;). <kbd>Home</kbd> and <kbd>End</kbd> go to the first and
-      last symbol.</li>
-  <li><kbd>Space</kbd> reads the current symbol again. <kbd>Ctrl+Shift+Up</kbd> goes out to the whole equation
-      and reads it all; <kbd>Ctrl+Shift+Down</kbd> goes back in to the symbols.</li>
-  <li><kbd>Shift+Up</kbd> and <kbd>Shift+Down</kbd> change how the arrows move: by symbol (the default), or by
-      parts (a whole fraction, a whole root), where <kbd>Down</kbd> goes into a part and <kbd>Up</kbd> back out.
-      <kbd>Ctrl</kbd> with the arrows moves by cells in a matrix.</li>
+  <li><kbd>Right</kbd> and <kbd>Left</kbd> move one symbol at a time (a number, letter or sign) through the
+      part you are in &mdash; at first the whole equation &mdash; and say where a fraction, root or power starts and
+      ends on the way (&ldquo;in numerator&rdquo;, &ldquo;out of numerator&rdquo;, &ldquo;in superscript&rdquo;). At the
+      edge of the part they say &ldquo;end of equation&rdquo; or &ldquo;start of numerator&rdquo;. <kbd>Home</kbd> and
+      <kbd>End</kbd> go to the first and last symbol of the part.</li>
+  <li><kbd>Down</kbd> goes into the part the cursor is in (the numerator of a fraction, what is under a root, a
+      power): from then on the symbols move <em>only inside that part</em>. <kbd>Up</kbd> comes back out to the part
+      around it.</li>
+  <li><kbd>Ctrl+Right</kbd> and <kbd>Ctrl+Left</kbd> move from element to element at the level you are on (a whole
+      fraction or a whole root at a time) and read the element in full; <kbd>Left</kbd> and <kbd>Right</kbd> then read
+      it symbol by symbol. After the last element of a numerator they go on to the denominator, and so on for
+      the parts of a root, power or matrix cell.</li>
+  <li><kbd>Space</kbd> reads the symbol again, <kbd>R</kbd> reads the part you are in, <kbd>W</kbd> the whole
+      equation.</li>
   <li>The braille of where you are (Nemeth or UEB) is on the status bar while exploring
       (<kbd>NVDA+End</kbd> reads it).</li>
-  <li><kbd>Escape</kbd>, <kbd>Enter</kbd> or <kbd>Tab</kbd> stops exploring. Nothing you press while exploring
-      changes the document.</li>
+  <li><kbd>Escape</kbd>, <kbd>Enter</kbd> or <kbd>Tab</kbd> leaves the equation (&ldquo;Left the equation&rdquo;).
+      Nothing you press while exploring changes the document.</li>
 </ul>
 <h3 id="where-equations-come-from-and-go">Where equations come from and go</h3>
 <ul>
