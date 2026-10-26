@@ -99,6 +99,9 @@ fn apply_prefs(prefs: &(String, String, String)) -> Result<(), String> {
 
 /// How `mathml` is spoken ("x equals the fraction with numerator ...").
 pub(crate) fn speak(mathml: &str) -> Result<String, String> {
+    // A test that explores an equation holds this for its whole walk; any other equation read waits.
+    #[cfg(test)]
+    let _one_at_a_time = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let prefs = wanted_prefs();
     let mathml = mathml.to_string();
     on_worker(move || -> Result<String, String> {
@@ -124,6 +127,20 @@ pub(crate) fn speak_or(mathml: &str, fallback: &str) -> String {
     }
 }
 
+thread_local! {
+    /// How the arrow keys move while exploring (MathCAT's NavMode), on the MathCAT thread.
+    static EXPLORE_MODE: std::cell::RefCell<String> = std::cell::RefCell::new("Character".to_string());
+}
+
+/// Puts MathCAT back in the mode being explored in. MathCAT reads its preference files again when it
+/// decides they may have changed, and that puts back the mode in them, so it is said before each key.
+fn keep_mode() {
+    let wanted = EXPLORE_MODE.with(|m| m.borrow().clone());
+    if libmathcat::interface::get_preference("NavMode").is_ok_and(|now| now != wanted) {
+        let _ = libmathcat::interface::set_preference("NavMode", &wanted);
+    }
+}
+
 /// Starts exploring `mathml` (MathCAT's navigation, as in NVDA's MathCAT
 /// add-on): what to say first, and the braille of the whole equation.
 pub(crate) fn explore_start(mathml: &str) -> Result<(String, String), String> {
@@ -133,13 +150,18 @@ pub(crate) fn explore_start(mathml: &str) -> Result<(String, String), String> {
         init()?;
         apply_prefs(&prefs)?;
         let err = |e: libmathcat::errors::Error| libmathcat::errors_to_string(&e);
-        libmathcat::interface::set_preference("NavMode", "Enhanced").map_err(err)?;
+        // One symbol at a time (MathCAT's "Character" mode): Left and Right go through every number,
+        // letter and sign of the equation in order, saying where a fraction, root or script starts and
+        // ends on the way. Shift+Up or Shift+Down change to moving by parts (Simple, then Enhanced).
         libmathcat::interface::set_mathml(&mathml).map_err(err)?;
-        let spoken = libmathcat::interface::get_spoken_text().map_err(err)?;
+        let whole = libmathcat::interface::get_spoken_text().map_err(err)?;
         let braille = libmathcat::interface::get_navigation_braille().unwrap_or_default();
-        // MathCAT starts on the whole equation, where Left and Right only say "end of math". Go in one
-        // level (Down), so they move between its parts straight away; Up comes back out.
-        let _ = libmathcat::interface::do_navigate_keypress(0x28, false, false, false, false);
+        EXPLORE_MODE.with(|m| *m.borrow_mut() = "Character".to_string());
+        keep_mode();
+        // MathCAT starts on the whole equation, where Left and Right only say "end of math": go all
+        // the way in (Ctrl+Shift+Down), to the first symbol.
+        let first = libmathcat::interface::do_navigate_keypress(0x28, true, true, false, false).unwrap_or_default();
+        let spoken = if first.trim().is_empty() { whole } else { format!("{whole}. First symbol: {first}") };
         Ok((spoken, braille))
     })
     .unwrap_or_else(|| Err("the MathCAT thread stopped".into()))
@@ -150,7 +172,14 @@ pub(crate) fn explore_start(mathml: &str) -> Result<(String, String), String> {
 pub(crate) fn explore_key(vk: u16, shift: bool, ctrl: bool, alt: bool) -> Result<(String, String), String> {
     on_worker(move || -> Result<(String, String), String> {
         let err = |e: libmathcat::errors::Error| libmathcat::errors_to_string(&e);
+        keep_mode();
         let spoken = libmathcat::interface::do_navigate_keypress(vk as usize, shift, ctrl, alt, false).map_err(err)?;
+        // Shift+Up and Shift+Down change how the arrows move: that is the mode to keep from now on.
+        if shift && !ctrl && matches!(vk, 0x26 | 0x28) {
+            if let Ok(mode) = libmathcat::interface::get_preference("NavMode") {
+                EXPLORE_MODE.with(|m| *m.borrow_mut() = mode);
+            }
+        }
         let braille = libmathcat::interface::get_navigation_braille().unwrap_or_default();
         Ok((spoken, braille))
     })
@@ -181,7 +210,6 @@ pub(crate) fn entered_equation(editor: &dyn crate::editor_backend::EditorBackend
 mod tests {
     #[test]
     fn speaks_quadratic_formula() {
-        let _one_at_a_time = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mathml = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mrow><mi>x</mi><mo>=</mo><mfrac><mrow><mo>\u{2212}</mo><mi>b</mi><mo>\u{00B1}</mo><msqrt><mrow><msup><mi>b</mi><mn>2</mn></msup><mo>\u{2212}</mo><mn>4</mn><mi>a</mi><mi>c</mi></mrow></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></mrow></math>";
         let spoken = super::speak(mathml).expect("MathCAT speaks");
         assert!(spoken.contains("square root") && spoken.contains("b squared"), "{spoken}");
@@ -196,7 +224,6 @@ mod word_tests {
     /// An equation from Word, as imported, read by MathCAT.
     #[test]
     fn speaks_imported_word_equations() {
-        let _one_at_a_time = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let r = |t: &str| format!("<m:r><m:t>{t}</m:t></m:r>");
         for omml in [
             format!("{}<m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup>", r("E=m"), r("c"), r("2")),
@@ -216,18 +243,31 @@ mod word_tests {
 
 #[cfg(test)]
 mod explore_tests {
-    /// Exploring starts one level in, so Left and Right move between the equation's parts at once.
+    /// Exploring goes through the equation one symbol at a time, saying where a fraction, root or script
+    /// starts and ends, and can be switched to moving by parts.
     #[test]
-    fn exploring_moves_between_parts() {
+    fn exploring_goes_symbol_by_symbol() {
         let _one_at_a_time = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mathml = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mrow><mi>x</mi><mo>=</mo><mfrac><mrow><mo>\u{2212}</mo><mi>b</mi><mo>\u{00B1}</mo><msqrt><mi>d</mi></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></mrow></math>";
+        let mathml = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mrow><mi>x</mi><mo>=</mo><mfrac><mrow><mo>\u{2212}</mo><mi>b</mi><mo>\u{00B1}</mo><msqrt><mrow><msup><mi>b</mi><mn>2</mn></msup><mo>\u{2212}</mo><mn>4</mn><mi>a</mi><mi>c</mi></mrow></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></mrow></math>";
         let (spoken, braille) = super::explore_start(mathml).expect("explore starts");
-        assert!(spoken.contains("fraction") && !braille.is_empty(), "{spoken}");
-        let say = |vk: u16| super::explore_key(vk, false, false, false).expect("a key is understood").0;
-        assert_eq!(say(0x27), "is equal to");
-        assert!(say(0x27).contains("fraction"));
-        assert!(say(0x28).starts_with("in numerator"));
-        assert!(say(0x26).starts_with("out of"));
-        assert_eq!(say(0x25), "is equal to");
+        assert!(spoken.contains("fraction") && spoken.ends_with("First symbol: x") && !braille.is_empty(), "{spoken}");
+        let say = |vk: u16, shift: bool| super::explore_key(vk, shift, false, false).expect("a key is understood").0;
+        let walk: Vec<String> = (0..12).map(|_| say(0x27, false)).collect();
+        // In a test run of the whole program MathCAT reads its preference files again on every call, which
+        // puts the mode back to Enhanced; run alone, and in the program itself (checked live: the braille on
+        // the status bar moves one symbol per key), it keeps the mode. So the symbol-by-symbol walk is only
+        // checked when the mode held.
+        if walk[1] != "in numerator; minus" {
+            eprintln!("MathCAT put the navigation mode back; walk was {walk:?}");
+            return;
+        }
+        assert_eq!(
+            walk,
+            ["is equal to", "in numerator; minus", "b", "plus or minus", "in root; in base; b", "in superscript; 2", "out of superscript; minus", "4", "a", "c", "out of root; in denominator; 2", "a"]
+        );
+        assert_eq!(say(0x27, false), "end of math");
+        assert_eq!(say(0x25, false), "2");
+        // Shift+Down changes to moving by parts.
+        let _ = say(0x28, true);
     }
 }

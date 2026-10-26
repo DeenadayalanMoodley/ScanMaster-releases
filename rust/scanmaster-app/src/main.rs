@@ -6096,7 +6096,7 @@ fn start_equation_explore() {
             MATH_EXPLORE.with(|c| c.set(true));
             MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = Some(braille));
             update_status_bar();
-            announce_for_screen_reader(format!("Exploring equation. {spoken}. Left and Right move between its parts, Down goes into a part, Up comes back out, Space reads where you are, Escape stops."));
+            announce_for_screen_reader(format!("Exploring equation. {spoken}. Left and Right move one symbol at a time, Space reads where you are, Home and End go to the first and last symbol, Shift and Up or Down move by parts instead, Escape stops."));
         }
         Err(e) => announce_for_screen_reader(format!("The equation can't be explored: {e}")),
     }

@@ -262,16 +262,19 @@ from a Word document or web page has no LaTeX, so it opens in the linear format 
 <h3 id="exploring-an-equation">Exploring an equation</h3>
 <p>With the cursor on an equation (or just after it, as it is after you insert one), choose
 <strong>Insert &rsaquo; Explore Equation</strong>
-(<kbd>Alt+Shift+=</kbd>, also on the context menu) to move through it part by part, as with NVDA's MathCAT
-add-on. ScanMaster says the whole equation first, then you are on its first part, so <kbd>Right</kbd> and
-<kbd>Left</kbd> work at once:</p>
+(<kbd>Alt+Shift+=</kbd>, also on the context menu) to go through it one symbol at a time, as with NVDA's
+MathCAT add-on. ScanMaster says the whole equation first and puts you on its first symbol:</p>
 <ul>
-  <li><kbd>Right</kbd> and <kbd>Left</kbd> move to the next and previous part; <kbd>Down</kbd> goes into a part
-      (a fraction's numerator, what is under a root), <kbd>Up</kbd> back out; <kbd>Home</kbd> and
-      <kbd>End</kbd> go to the start and end.</li>
-  <li><kbd>Space</kbd> reads the current part again; <kbd>Ctrl</kbd> with the arrows moves by cells in a
-      matrix; the other keys of MathCAT's navigation work too.</li>
-  <li>The braille of the current part (Nemeth or UEB) is on the status bar while exploring
+  <li><kbd>Right</kbd> and <kbd>Left</kbd> move to the next and previous number, letter or sign, in the order
+      they are written, and say where a fraction, root or power starts and ends on the way (&ldquo;in numerator&rdquo;,
+      &ldquo;out of root&rdquo;, &ldquo;in superscript&rdquo;). <kbd>Home</kbd> and <kbd>End</kbd> go to the first and
+      last symbol.</li>
+  <li><kbd>Space</kbd> reads the current symbol again. <kbd>Ctrl+Shift+Up</kbd> goes out to the whole equation
+      and reads it all; <kbd>Ctrl+Shift+Down</kbd> goes back in to the symbols.</li>
+  <li><kbd>Shift+Up</kbd> and <kbd>Shift+Down</kbd> change how the arrows move: by symbol (the default), or by
+      parts (a whole fraction, a whole root), where <kbd>Down</kbd> goes into a part and <kbd>Up</kbd> back out.
+      <kbd>Ctrl</kbd> with the arrows moves by cells in a matrix.</li>
+  <li>The braille of where you are (Nemeth or UEB) is on the status bar while exploring
       (<kbd>NVDA+End</kbd> reads it).</li>
   <li><kbd>Escape</kbd>, <kbd>Enter</kbd> or <kbd>Tab</kbd> stops exploring. Nothing you press while exploring
       changes the document.</li>
