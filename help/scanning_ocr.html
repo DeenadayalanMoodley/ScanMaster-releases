@@ -173,10 +173,16 @@ for particular situations:</p>
   <dd>The default. If the Docling add-on is installed, Auto uses Docling. Otherwise it checks each
   page: pages that contain text are extracted directly, and scanned pages are read with Windows OCR.</dd>
   <dt>Text extraction only</dt>
-  <dd>Takes the text already stored in the PDF. Very fast, but gives plain paragraphs: no headings,
-  lists, or tables, and pages with several columns can come out in the wrong order.</dd>
+  <dd>Takes the text already stored in the PDF. Very fast. Lines that were only wrapped at the page edge
+  are joined into paragraphs, short lines in capital letters become headings, and three or more rows of
+  figures with the same number of columns become a table. There are no lists or equations, and pages
+  with several columns can come out in the wrong order. A PDF whose hidden text is damaged (it
+  extracts as noise) is treated as scanned, and Auto reads it by OCR.</dd>
   <dt>Windows OCR, Tesseract, PaddleOCR</dt>
-  <dd>Read every page as a picture with the chosen OCR engine. Gives plain text for each page.</dd>
+  <dd>Read every page as a picture with the chosen OCR engine. Paragraphs, capital-letter headings and
+  tables of figures are found as for text extraction; equations are not recognised. For equations
+  choose Mathpix, Mistral or Datalab, which write them as LaTeX text. The line under the options in
+  the dialog says what the chosen method keeps.</dd>
   <dt>Docling (local, keeps headings and tables)</dt>
   <dd>Analyses the layout of each page on your own computer, for text PDFs and scans alike. You get a
   structured document: headings, bulleted and numbered lists, real tables, code examples, and

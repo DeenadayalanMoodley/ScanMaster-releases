@@ -313,7 +313,21 @@ fn method_engine_label(method: Method) -> &'static str {
 /// this port always selected index 0 outright, which only happens to
 /// pick English when the underlying language-pack list happens to be
 /// sorted that way.
+/// What the chosen import method keeps, so a user who needs tables or
+/// equations can pick an engine that has them (shown under the options).
+fn method_note(method: Method) -> &'static str {
+    match method {
+        Method::Auto => "Auto: uses the PDF's own text where it is readable and recognises the rest. Rows of figures become tables; equations are not kept.",
+        Method::Text => "Text only: uses the PDF's own text. Rows of figures become tables; headings are found only in capital letters; equations are not kept.",
+        Method::Windows | Method::Tesseract | Method::Paddle => "Recognises each page image. Rows of figures become tables; equations are not kept. For equations choose Mathpix, Mistral or Datalab.",
+        Method::Docling => "Docling keeps headings, lists and tables. Needs the Docling add-on from Plugin Manager.",
+        Method::Mathpix => "Mathpix is the engine for equations: they come back as LaTeX text, and tables are kept. Sends the document to the cloud service.",
+        Method::Mistral | Method::Datalab => "Keeps headings and tables, and writes formulas as LaTeX text where it finds them. Sends the document to the cloud service.",
+    }
+}
+
 fn repopulate_lang_combo(hwnd: HWND, method: Method) {
+    set_text(hwnd, PDF_ID_STATUS, method_note(method));
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT, CB_SETCURSEL};
         let Ok(combo) = GetDlgItem(Some(hwnd), PDF_ID_LANG_COMBO) else { return };
