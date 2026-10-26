@@ -1743,12 +1743,7 @@ impl LoadedNeural {
         let speed = 1.0 + (sapi_rate as f32) * 0.1;
         match self {
             LoadedNeural::Piper { inference, dll_path, data_root } => {
-                let sentences = crate::piper_espeak::phonemize(
-                    dll_path,
-                    data_root,
-                    &inference.config.espeak_voice,
-                    text,
-                )?;
+                let sentences = inference.phonemize(text, dll_path, data_root)?;
                 let length_scale_override = if speed > 0.0 { Some(1.0 / speed) } else { None };
                 let mut pcm = Vec::new();
                 for sentence in &sentences {

@@ -10,6 +10,10 @@
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
 
+/// MathCAT keeps one equation at a time, so tests that read or explore one take turns.
+#[cfg(test)]
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
 type Job = Box<dyn FnOnce() + Send>;
 
 static WORKER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
@@ -133,6 +137,9 @@ pub(crate) fn explore_start(mathml: &str) -> Result<(String, String), String> {
         libmathcat::interface::set_mathml(&mathml).map_err(err)?;
         let spoken = libmathcat::interface::get_spoken_text().map_err(err)?;
         let braille = libmathcat::interface::get_navigation_braille().unwrap_or_default();
+        // MathCAT starts on the whole equation, where Left and Right only say "end of math". Go in one
+        // level (Down), so they move between its parts straight away; Up comes back out.
+        let _ = libmathcat::interface::do_navigate_keypress(0x28, false, false, false, false);
         Ok((spoken, braille))
     })
     .unwrap_or_else(|| Err("the MathCAT thread stopped".into()))
@@ -174,6 +181,7 @@ pub(crate) fn entered_equation(editor: &dyn crate::editor_backend::EditorBackend
 mod tests {
     #[test]
     fn speaks_quadratic_formula() {
+        let _one_at_a_time = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mathml = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mrow><mi>x</mi><mo>=</mo><mfrac><mrow><mo>\u{2212}</mo><mi>b</mi><mo>\u{00B1}</mo><msqrt><mrow><msup><mi>b</mi><mn>2</mn></msup><mo>\u{2212}</mo><mn>4</mn><mi>a</mi><mi>c</mi></mrow></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></mrow></math>";
         let spoken = super::speak(mathml).expect("MathCAT speaks");
         assert!(spoken.contains("square root") && spoken.contains("b squared"), "{spoken}");
@@ -188,6 +196,7 @@ mod word_tests {
     /// An equation from Word, as imported, read by MathCAT.
     #[test]
     fn speaks_imported_word_equations() {
+        let _one_at_a_time = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let r = |t: &str| format!("<m:r><m:t>{t}</m:t></m:r>");
         for omml in [
             format!("{}<m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup>", r("E=m"), r("c"), r("2")),
@@ -202,5 +211,23 @@ mod word_tests {
             eprintln!("{} -> {spoken}", scanmaster_core::math::mathml_to_linear(&mathml).unwrap());
             assert!(!spoken.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod explore_tests {
+    /// Exploring starts one level in, so Left and Right move between the equation's parts at once.
+    #[test]
+    fn exploring_moves_between_parts() {
+        let _one_at_a_time = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mathml = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mrow><mi>x</mi><mo>=</mo><mfrac><mrow><mo>\u{2212}</mo><mi>b</mi><mo>\u{00B1}</mo><msqrt><mi>d</mi></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></mrow></math>";
+        let (spoken, braille) = super::explore_start(mathml).expect("explore starts");
+        assert!(spoken.contains("fraction") && !braille.is_empty(), "{spoken}");
+        let say = |vk: u16| super::explore_key(vk, false, false, false).expect("a key is understood").0;
+        assert_eq!(say(0x27), "is equal to");
+        assert!(say(0x27).contains("fraction"));
+        assert!(say(0x28).starts_with("in numerator"));
+        assert!(say(0x26).starts_with("out of"));
+        assert_eq!(say(0x25), "is equal to");
     }
 }

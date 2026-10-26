@@ -41,6 +41,53 @@ impl XmlNode {
             .map(|(_, v)| v.as_str())
     }
 
+    /// The element as XML text, with `xmlns` as its default namespace when one is given (the tree
+    /// keeps local names only, so a namespace the element came with has to be said again).
+    pub fn to_xml_string(&self, xmlns: Option<&str>) -> String {
+        fn escape(s: &str, out: &mut String) {
+            for c in s.chars() {
+                match c {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '"' => out.push_str("&quot;"),
+                    _ => out.push(c),
+                }
+            }
+        }
+        fn write(n: &XmlNode, xmlns: Option<&str>, out: &mut String) {
+            out.push('<');
+            out.push_str(&n.name);
+            if let Some(ns) = xmlns {
+                out.push_str(" xmlns=\"");
+                escape(ns, out);
+                out.push('"');
+            }
+            for (k, v) in &n.attrs {
+                out.push(' ');
+                out.push_str(k);
+                out.push_str("=\"");
+                escape(v, out);
+                out.push('"');
+            }
+            if n.children.is_empty() && n.text.is_empty() {
+                out.push_str("/>");
+                return;
+            }
+            out.push('>');
+            escape(&n.text, out);
+            for c in &n.children {
+                write(c, None, out);
+            }
+            out.push_str("</");
+            out.push_str(&n.name);
+            out.push('>');
+        }
+        let mut out = String::new();
+        write(self, xmlns, &mut out);
+        out
+    }
+
     pub fn child(&self, name: &str) -> Option<&XmlNode> {
         self.children.iter().find(|c| c.name == name)
     }

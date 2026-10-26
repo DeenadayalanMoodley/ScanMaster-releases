@@ -6080,7 +6080,13 @@ thread_local! {
 /// current part, Enter (or Escape) to stop - with MathCAT saying each part,
 /// as NVDA's MathCAT add-on does; its braille is on the status bar.
 fn start_equation_explore() {
-    let mathml = with_active_editor(|e| e.math_at(e.selection().start)).flatten();
+    // The equation the cursor is in, or the one just before it (after Insert Equation, or after arrowing
+    // through one, the cursor is at its end, which is the start of whatever follows).
+    let mathml = with_active_editor(|e| {
+        let at = e.selection().start;
+        e.math_at(at).or_else(|| at.checked_sub(1).and_then(|before| e.math_at(before)))
+    })
+    .flatten();
     let Some(mathml) = mathml else {
         announce_for_screen_reader("The cursor is not on an equation.".into());
         return;
@@ -6090,7 +6096,7 @@ fn start_equation_explore() {
             MATH_EXPLORE.with(|c| c.set(true));
             MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = Some(braille));
             update_status_bar();
-            announce_for_screen_reader(format!("Exploring equation. {spoken}. Arrow keys move through it, Escape stops."));
+            announce_for_screen_reader(format!("Exploring equation. {spoken}. Left and Right move between its parts, Down goes into a part, Up comes back out, Space reads where you are, Escape stops."));
         }
         Err(e) => announce_for_screen_reader(format!("The equation can't be explored: {e}")),
     }

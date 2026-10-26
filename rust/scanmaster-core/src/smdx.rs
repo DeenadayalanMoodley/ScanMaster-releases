@@ -477,7 +477,16 @@ fn write_block<W: std::io::Write>(writer: &mut Writer<W>, b: &Block) -> std::io:
 fn write_run<W: std::io::Write>(writer: &mut Writer<W>, r: &Run) -> std::io::Result<()> {
     let mut attrs: Vec<(String, String)> = Vec::new();
     push_str_opt(&mut attrs, "char-style", &r.char_style);
-    push_str_opt(&mut attrs, "math", &r.math);
+    // An equation is stored as MathML, an element of its own in the MathML namespace (an older
+    // file kept it as the text of a `math` attribute, which is still read). MathML that does not
+    // parse stays in the attribute rather than being lost.
+    let math_xml = r.math.as_deref().and_then(|m| {
+        let node = crate::xmltree::parse(m.as_bytes()).ok()?;
+        (node.name == "math").then(|| node.to_xml_string(Some(MATHML_NS)))
+    });
+    if math_xml.is_none() {
+        push_str_opt(&mut attrs, "math", &r.math);
+    }
     push_str_opt(&mut attrs, "comment-id", &r.comment_id);
     push_str_opt(&mut attrs, "bookmark", &r.bookmark);
     push_str_opt(&mut attrs, "link", &r.link);
@@ -518,9 +527,18 @@ fn write_run<W: std::io::Write>(writer: &mut Writer<W>, r: &Run) -> std::io::Res
     writer
         .create_element("run")
         .with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .write_text_content(BytesText::new(&r.text))?;
+        .write_inner_content(|w| {
+            w.write_event(Event::Text(BytesText::new(&r.text)))?;
+            if let Some(xml) = &math_xml {
+                w.get_mut().write_all(xml.as_bytes())?;
+            }
+            Ok(())
+        })?;
     Ok(())
 }
+
+/// The namespace of MathML, which an equation's `<math>` element is in.
+const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 
 fn write_notes<W: std::io::Write>(writer: &mut Writer<W>, notes: &[Note]) -> std::io::Result<()> {
     writer
@@ -773,7 +791,10 @@ fn parse_run(e: &XmlNode) -> Run {
     Run {
         text: e.text.clone(),
         char_style: e.attr("char-style").map(str::to_string),
-        math: e.attr("math").filter(|m| !m.is_empty()).map(str::to_string),
+        math: e
+            .child("math")
+            .map(|m| m.to_xml_string(Some(MATHML_NS)))
+            .or_else(|| e.attr("math").filter(|m| !m.is_empty()).map(str::to_string)),
         comment_id: e.attr("comment-id").filter(|m| !m.is_empty()).map(str::to_string),
         bookmark: e.attr("bookmark").filter(|m| !m.is_empty()).map(str::to_string),
         link: e.attr("link").filter(|m| !m.is_empty()).map(str::to_string),
@@ -887,5 +908,36 @@ mod header_footer_sample {
         doc.pages[2].own_header_footer = true;
         doc.pages[2].header = block(vec![Run { text: "This page only".into(), bold: true, colour: Some("#C00000".into()), font_size: Some(36), ..Default::default() }], "left");
         std::fs::write(path, write_smdx(&doc).unwrap()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod equation_tests {
+    use super::*;
+
+    const MATHML: &str = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mrow><mi>x</mi><mo>=</mo><mfrac><mn>1</mn><mn>2</mn></mfrac><mo>&lt;</mo><mi>y</mi></mrow><annotation encoding=\"application/x-tex\">a &amp; b</annotation></math>";
+
+    #[test]
+    fn an_equation_is_stored_as_mathml_and_comes_back() {
+        let run = Run { text: "x = 1/2 < y".into(), math: Some(MATHML.into()), ..Default::default() };
+        let doc = Document { pages: vec![Page { blocks: vec![Block { runs: vec![run], ..Default::default() }], ..Default::default() }], ..Default::default() };
+        let xml = String::from_utf8(document_to_xml_bytes(&doc).unwrap()).unwrap();
+        assert!(xml.contains("<math xmlns=\"http://www.w3.org/1998/Math/MathML\">"), "{xml}");
+        assert!(xml.contains("<mfrac><mn>1</mn><mn>2</mn></mfrac>") && !xml.contains(" math=\""), "{xml}");
+        let back = read_smdx(&write_smdx(&doc).unwrap()).unwrap();
+        let r = &back.pages[0].blocks[0].runs[0];
+        assert_eq!(r.text, "x = 1/2 < y");
+        assert_eq!(r.math.as_deref(), Some(MATHML));
+    }
+
+    #[test]
+    fn an_older_file_with_the_equation_in_an_attribute_is_still_read() {
+        let xml = format!(
+            "<document xmlns=\"https://scanmaster.app/ns/doc/2\"><page number=\"1\"><paragraph><run math=\"{}\">x</run></paragraph></page></document>",
+            MATHML.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+        );
+        let doc = parse_document(&crate::xmltree::parse(xml.as_bytes()).unwrap()).unwrap();
+        let run = doc.pages[0].blocks[0].runs.iter().find(|r| r.math.is_some()).expect("the equation is read");
+        assert_eq!(run.math.as_deref(), Some(MATHML));
     }
 }

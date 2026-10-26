@@ -21,6 +21,7 @@ use std::path::Path;
 pub struct PiperInference {
     session: Session,
     pub config: PiperVoiceConfig,
+    frontend: Option<scanmaster_core::voicecreator_frontend::VoiceCreatorFrontend>,
 }
 
 impl PiperInference {
@@ -32,7 +33,25 @@ impl PiperInference {
             .map_err(|e| e.to_string())?
             .commit_from_file(onnx_path)
             .map_err(|e| format!("failed to load ONNX model {}: {e}", onnx_path.display()))?;
-        Ok(Self { session, config })
+        let metadata: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        let frontend = match metadata.get("phoneme_type").and_then(|v| v.as_str()).unwrap_or("espeak") {
+            "text" => {
+                let path = onnx_path.with_extension("frontend.json");
+                let data = std::fs::read_to_string(&path).map_err(|e| format!("Custom Piper voice requires matching frontend {}: {e}", path.display()))?;
+                Some(scanmaster_core::voicecreator_frontend::VoiceCreatorFrontend::parse(&data)?)
+            },
+            "espeak" => None,
+            _ => return Err("Unsupported Piper phoneme type".into()),
+        };
+        Ok(Self { session, config, frontend })
+    }
+
+    pub fn phonemize(&self, text: &str, dll_path: &Path, data_root: &Path) -> Result<Vec<Vec<String>>, String> {
+        if let Some(frontend) = &self.frontend {
+            Ok(vec![frontend.phonemize(text)?])
+        } else {
+            crate::piper_espeak::phonemize(dll_path, data_root, &self.config.espeak_voice, text)
+        }
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -48,6 +67,13 @@ impl PiperInference {
         speaker_id: Option<i64>,
         length_scale_override: Option<f32>,
     ) -> Result<Vec<f32>, String> {
+        if self.frontend.is_some() {
+            for symbol in ["^", "_", "$"].into_iter().chain(phonemes.iter().map(String::as_str)) {
+                if !self.config.phoneme_id_map.get(symbol).is_some_and(|ids| !ids.is_empty()) {
+                    return Err(format!("Custom frontend produced a symbol absent from the voice model: {symbol}"));
+                }
+            }
+        }
         let ids = phonemes_to_ids(phonemes, &self.config.phoneme_id_map);
         if ids.is_empty() {
             return Ok(Vec::new());

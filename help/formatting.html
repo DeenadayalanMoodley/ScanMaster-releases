@@ -252,9 +252,11 @@ with <strong>MathCAT</strong>, the same math speech engine as NVDA's MathCAT add
 (or <strong>Edit Equation</strong> on the context menu): the dialog opens with its LaTeX. An equation brought in
 from a Word document or web page has no LaTeX, so type it again to replace it.</p>
 <h3 id="exploring-an-equation">Exploring an equation</h3>
-<p>With the cursor on an equation, choose <strong>Insert &rsaquo; Explore Equation</strong>
+<p>With the cursor on an equation (or just after it, as it is after you insert one), choose
+<strong>Insert &rsaquo; Explore Equation</strong>
 (<kbd>Alt+Shift+=</kbd>, also on the context menu) to move through it part by part, as with NVDA's MathCAT
-add-on:</p>
+add-on. ScanMaster says the whole equation first, then you are on its first part, so <kbd>Right</kbd> and
+<kbd>Left</kbd> work at once:</p>
 <ul>
   <li><kbd>Right</kbd> and <kbd>Left</kbd> move to the next and previous part; <kbd>Down</kbd> goes into a part
       (a fraction's numerator, what is under a root), <kbd>Up</kbd> back out; <kbd>Home</kbd> and
@@ -282,8 +284,9 @@ add-on:</p>
       c; and denominator 2 a&rdquo;.</li>
   <li><strong>Reading aloud</strong> (Read All, Read From Cursor) and <strong>Save as Audio</strong> speak
       each equation the same way, in the voice of the paragraph or speaker it is in.</li>
-  <li>Equations are kept when you save as a Scan Master document (.smdx), a Word document (as Word
-      equations), HTML or EPUB (as MathML, which browsers, e-book readers and screen readers understand)
+  <li>Equations are kept when you save as a Scan Master document (.smdx, as MathML elements in the
+      MathML namespace), a Word document (as Word
+      equations, Office Math), HTML or EPUB (as MathML, which browsers, e-book readers and screen readers understand)
       and Markdown (as LaTeX). In a PDF an equation is tagged as a formula, with how MathCAT speaks it as
       its description, so screen readers read it properly (as PDF/UA requires). In plain text and RTF an
       equation is written as its one-line text.</li>
