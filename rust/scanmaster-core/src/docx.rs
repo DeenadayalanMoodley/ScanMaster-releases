@@ -2306,3 +2306,58 @@ mod tests {
         assert_eq!(round_tripped.metadata.title, "");
     }
 }
+
+#[cfg(test)]
+mod word_equation_sample {
+    use super::*;
+
+    /// Writes a Word file of varied equations to SCANMASTER_MATH_DOCX, for opening in Word.
+    #[test]
+    #[ignore]
+    fn write_equation_sample() {
+        let Ok(path) = std::env::var("SCANMASTER_MATH_DOCX") else { return };
+        let equations = [
+            (r"x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}", false),
+            (r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}", false),
+            (r"\int_0^1 x^2\,dx = \frac13", true),
+            (r"\sqrt[3]{x+1}", false),
+            (r"\begin{pmatrix} a & b \ c & d \end{pmatrix}", true),
+            (r"\hat{x} + \vec{v} + \overline{AB}", false),
+            (r"\lim_{x\to 0} \frac{\sin x}{x} = 1", false),
+            (r"\left( \frac{a}{b} \right)^2 \leq \alpha_1 + \beta_{ij}", false),
+            (r"\overline{AB} + \underline{CD} + \bar{x}", false),
+            (r"\overbrace{a+b+c}^{n} + \underbrace{d+e}_{m}", false),
+            (r"\mathbb{R} \neq \emptyset, \mathrm{d}x, \boxed{y}", false),
+        ];
+        let blocks = equations
+            .iter()
+            .map(|(latex, display)| {
+                let mathml = crate::math::latex_to_mathml(latex, *display).expect("converts");
+                let text = crate::math::mathml_to_linear(&mathml).unwrap_or_default();
+                Block { block_kind: BlockType::Paragraph, runs: vec![Run { text, math: Some(mathml), ..Default::default() }], ..Default::default() }
+            })
+            .collect();
+        let doc = Document { pages: vec![crate::Page { blocks, ..Default::default() }], ..Default::default() };
+        std::fs::write(path, write_docx(&doc).unwrap()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod word_equation_readback {
+    use super::*;
+
+    /// Reads SCANMASTER_MATH_DOCX_IN (a file Word saved) and prints each equation.
+    #[test]
+    #[ignore]
+    fn read_back_word_equations() {
+        let Ok(path) = std::env::var("SCANMASTER_MATH_DOCX_IN") else { return };
+        let doc = read_docx(&std::fs::read(path).unwrap(), "t").unwrap();
+        for b in &doc.pages[0].blocks {
+            for r in b.runs.iter().filter(|r| r.math.is_some()) {
+                let m = r.math.as_deref().unwrap();
+                let tags: std::collections::BTreeSet<&str> = ["mfrac", "msqrt", "mroot", "msub", "msup", "msubsup", "munder", "mover", "munderover", "mtable", "mo"].into_iter().filter(|t| m.contains(&format!("<{t}"))).collect();
+                println!("EQ {:?} {:?}", r.text, tags);
+            }
+        }
+    }
+}

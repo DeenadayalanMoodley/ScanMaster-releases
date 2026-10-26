@@ -485,6 +485,22 @@ fn om_scripts(n: &XmlNode, operand: Option<&XmlNode>) -> String {
         "mover" => {
             let over = child(1);
             let accent_char = over.filter(|o| o.name == "mo").map(|o| o.text.trim().to_string());
+            // A brace over something is Word's group character; a line over something long is its bar.
+            if let Some(c) = accent_char.as_deref() {
+                if c == "\u{23DE}" {
+                    return format!(
+                        "<m:groupChr><m:groupChrPr>{}{}{}</m:groupChrPr>{}</m:groupChr>",
+                        om_val("chr", c),
+                        om_val("pos", "top"),
+                        om_val("vertJc", "bot"),
+                        om_arg("e", base)
+                    );
+                }
+                let long_base = base.is_some_and(|b| b.name == "mrow" && b.children.len() > 1);
+                if long_base && matches!(c, "\u{00AF}" | "\u{203E}" | "\u{0305}" | "\u{0304}") {
+                    return format!("<m:bar><m:barPr>{}</m:barPr>{}</m:bar>", om_val("pos", "top"), om_arg("e", base));
+                }
+            }
             match accent_char {
                 Some(c) if n.attr("accent") == Some("true") || matches!(c.as_str(), "^" | "~" | "\u{00AF}" | "\u{02D9}" | "\u{00A8}" | "\u{2192}" | "\u{02C7}") => {
                     format!("<m:acc><m:accPr>{}</m:accPr>{}</m:acc>", om_val("chr", &combining_accent(&c)), om_arg("e", base))
@@ -492,7 +508,21 @@ fn om_scripts(n: &XmlNode, operand: Option<&XmlNode>) -> String {
                 _ => format!("<m:limUpp>{}{}</m:limUpp>", om_arg("e", base), om_arg("lim", over)),
             }
         }
-        "munder" => format!("<m:limLow>{}{}</m:limLow>", om_arg("e", base), om_arg("lim", child(1))),
+        "munder" => {
+            let under = child(1).filter(|o| o.name == "mo").map(|o| o.text.trim());
+            match under {
+                // A brace under something is Word's group character; a line under it is its bar.
+                Some("\u{23DF}") => format!(
+                    "<m:groupChr><m:groupChrPr>{}{}{}</m:groupChrPr>{}</m:groupChr>",
+                    om_val("chr", "\u{23DF}"),
+                    om_val("pos", "bot"),
+                    om_val("vertJc", "top"),
+                    om_arg("e", base)
+                ),
+                Some("\u{0332}" | "_" | "\u{0331}") => format!("<m:bar><m:barPr>{}</m:barPr>{}</m:bar>", om_val("pos", "bot"), om_arg("e", base)),
+                _ => format!("<m:limLow>{}{}</m:limLow>", om_arg("e", base), om_arg("lim", child(1))),
+            }
+        }
         _ => format!(
             "<m:limUpp><m:e><m:limLow>{}{}</m:limLow></m:e>{}</m:limUpp>",
             om_arg("e", base),
@@ -527,6 +557,9 @@ pub fn latex_to_mathml(latex: &str, display: bool) -> Result<String, String> {
     let converter = math_core::LatexToMathML::new(config).map_err(|e| format!("{:?}", e.0))?;
     let mode = if display { math_core::MathDisplay::Block } else { math_core::MathDisplay::Inline };
     let mathml = converter.convert_with_local_state(latex, mode).map_err(|e| e.to_string())?.mathml;
+    // `\overline` comes out with the combining LOW line (U+0332) over the text, which draws and speaks
+    // as an underline: put the overline character there. (An `munder` ends in `</munder>`, so it keeps its own.)
+    let mathml = mathml.replace("\u{332}</mo></mover>", "\u{203E}</mo></mover>");
     // Checked here, so a bad equation never reaches a document.
     if crate::xmltree::parse(mathml.as_bytes()).is_err() {
         return Err("the equation could not be converted".into());
@@ -911,5 +944,23 @@ mod tests {
         assert_eq!(tokens_to_mathml("3.14r", false), "<mn>3.14</mn><mi>r</mi>");
         assert!(mathml_to_linear("<p/>").is_none());
         assert!(mathml_to_linear("<math><mi>x</mi></math>").is_some());
+    }
+}
+
+#[cfg(test)]
+mod line_and_brace_tests {
+    /// Checked against Word itself (it reads them as a bar, a bar, an accent and group characters).
+    #[test]
+    fn lines_and_braces_go_to_word_as_bars_and_group_characters() {
+        let over = super::latex_to_mathml(r"\overline{AB}", false).unwrap();
+        assert!(over.contains("\u{203E}</mo></mover>") && !over.contains("\u{332}"), "{over}");
+        let omml = super::mathml_to_omml(&over).unwrap();
+        assert!(omml.contains("<m:bar><m:barPr><m:pos m:val=\"top\"/>"), "{omml}");
+        let under = super::mathml_to_omml(&super::latex_to_mathml(r"\underline{AB}", false).unwrap()).unwrap();
+        assert!(under.contains("<m:bar><m:barPr><m:pos m:val=\"bot\"/>"), "{under}");
+        let single = super::mathml_to_omml(&super::latex_to_mathml(r"\bar{x}", false).unwrap()).unwrap();
+        assert!(single.contains("<m:acc>"), "{single}");
+        let brace = super::mathml_to_omml(&super::latex_to_mathml(r"\overbrace{a+b}^{n}", false).unwrap()).unwrap();
+        assert!(brace.contains("<m:groupChr>") && brace.contains("<m:limUpp>"), "{brace}");
     }
 }
