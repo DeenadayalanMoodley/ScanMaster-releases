@@ -521,7 +521,7 @@ fn do_import(hwnd: HWND) {
     // back to the slower per-page path - the user picked this engine
     // explicitly and should know if it genuinely didn't work, same as
     // any other Import failure.
-    if let Some(mut cloud_call) = crate::ocr_cloud::cloud_document_mode(&to_engine_choice(effective_method)) {
+    if let Some(mut cloud_call) = to_engine_choice(effective_method).and_then(|engine| crate::ocr_cloud::cloud_document_mode(&engine)) {
         framework::hide_dialog(hwnd);
         let owner_hwnd = OWNER_HWND.with(|c| c.borrow().unwrap());
         let phase = if effective_method == Method::Docling { "Analysing pages with Docling" } else { "Sending document to cloud OCR" };
@@ -686,7 +686,7 @@ fn do_import(hwnd: HWND) {
     let phase_label = if method == Method::Text { "Extracting page" } else { "Recognising page" };
     let cancel_flag = super::pdf_progress::show_pdf_progress_dialog(owner_hwnd, "Importing PDF", &label, phase_label, total);
     let progress_hwnd_raw = super::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
-    let engine = to_engine_choice(effective_method);
+    let engine = to_engine_choice(effective_method).unwrap_or(crate::pdf_render::OcrEngineChoice::Windows);
 
     std::thread::spawn(move || {
         let progress_cb = |current: u32, total: u32| super::pdf_progress::report_progress(progress_hwnd_raw, current, total);
@@ -821,8 +821,11 @@ fn ocr_failure_warning(failed_pages: u32, total_pages: usize, first_error: Optio
     ))
 }
 
-fn to_engine_choice(method: Method) -> crate::pdf_render::OcrEngineChoice {
-    match method {
+/// `None` for the methods that run no OCR engine (text extraction, and Auto
+/// before it has been resolved). Callers used to hit an `unreachable!` here,
+/// which aborted the app on every text-only import.
+fn to_engine_choice(method: Method) -> Option<crate::pdf_render::OcrEngineChoice> {
+    Some(match method {
         Method::Windows => crate::pdf_render::OcrEngineChoice::Windows,
         Method::Tesseract => crate::pdf_render::OcrEngineChoice::Tesseract,
         Method::Paddle => crate::pdf_render::OcrEngineChoice::Paddle,
@@ -837,8 +840,8 @@ fn to_engine_choice(method: Method) -> crate::pdf_render::OcrEngineChoice {
             app_key: cloud_ocr_setting("prefs.ocr_mathpix_app_key"),
         },
         Method::Datalab => crate::pdf_render::OcrEngineChoice::Datalab { api_key: cloud_ocr_setting("prefs.ocr_datalab_key") },
-        Method::Auto | Method::Text => unreachable!("to_engine_choice only called after Auto resolution"),
-    }
+        Method::Auto | Method::Text => return None,
+    })
 }
 
 /// What Auto resolves to once every page has been individually classified
@@ -1227,6 +1230,14 @@ mod tests {
         let warning = ocr_failure_warning(584, 584, Some("Page 1: Mistral OCR HTTP 429: rate_limited")).unwrap();
         assert!(warning.contains("584 of 584"), "should report the failure count: {warning}");
         assert!(warning.contains("rate_limited"), "should include the first real error: {warning}");
+    }
+
+    #[test]
+    fn text_and_unresolved_auto_have_no_ocr_engine_instead_of_panicking() {
+        assert!(to_engine_choice(Method::Text).is_none());
+        assert!(to_engine_choice(Method::Auto).is_none());
+        assert!(to_engine_choice(Method::Windows).is_some());
+        assert!(to_engine_choice(Method::Tesseract).is_some());
     }
 
     #[test]
