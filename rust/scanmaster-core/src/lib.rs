@@ -25,6 +25,7 @@ pub mod lang_tags;
 pub mod limits;
 pub mod math;
 pub mod unicodemath;
+pub mod unicodemath_parse;
 pub mod logging;
 pub mod markdown;
 pub mod mobi;

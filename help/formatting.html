@@ -237,7 +237,15 @@ with <strong>MathCAT</strong>, the same math speech engine as NVDA's MathCAT add
 <h3 id="typing-an-equation">Typing an equation</h3>
 <ol>
   <li>Choose <strong>Insert &rsaquo; Equation…</strong> (<kbd>Alt+=</kbd>).</li>
-  <li>Type the equation in LaTeX, for example <code>x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}</code>. Simple
+  <li>Choose the format with the radio buttons <strong>LaTeX</strong> or <strong>Linear (as in Word)</strong>
+      (the one you used last is remembered). Linear is the text Word shows in its linear equation format, such as
+      <code>x=(-b&plusmn;&radic;(b^2-4ac))/2a</code>: <code>a/b</code> for a fraction, <code>x^2</code> and <code>x_i</code>
+      for scripts (<code>x^(n+1)</code> for more than one character), <code>&radic;(x)</code>, <code>&#8731;(x)</code> and
+      <code>&radic;(n&amp;x)</code> for roots, <code>&sum;_(i=1)^n&#9618;i</code> for a sum (the &#9618; says what it applies
+      to), <code>&#9632;(a&amp;b@c&amp;d)</code> for a matrix, <code>\alpha</code> or the symbol itself for Greek letters, and
+      <code>"text"</code> for words. Switching from LaTeX to linear turns what you typed into linear text; the other
+      way can't be done, so after changing linear text the LaTeX box is cleared (and it says so).</li>
+  <li>In LaTeX, type the equation, for example <code>x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}</code>. Simple
       equations are LaTeX already: <code>x^2 + y^2 = z^2</code>. Common pieces: <code>\frac{a}{b}</code>
       (fraction), <code>x^2</code> and <code>x_1</code> (powers and subscripts; use braces for more than one
       character, <code>x^{10}</code>), <code>\sqrt{x}</code> and <code>\sqrt[3]{x}</code> (roots),
@@ -250,7 +258,7 @@ with <strong>MathCAT</strong>, the same math speech engine as NVDA's MathCAT add
 </ol>
 <p>To change an equation, put the cursor on it and choose <strong>Insert &rsaquo; Equation…</strong> again
 (or <strong>Edit Equation</strong> on the context menu): the dialog opens with its LaTeX. An equation brought in
-from a Word document or web page has no LaTeX, so type it again to replace it.</p>
+from a Word document or web page has no LaTeX, so it opens in the linear format instead, and can be edited there.</p>
 <h3 id="exploring-an-equation">Exploring an equation</h3>
 <p>With the cursor on an equation (or just after it, as it is after you insert one), choose
 <strong>Insert &rsaquo; Explore Equation</strong>

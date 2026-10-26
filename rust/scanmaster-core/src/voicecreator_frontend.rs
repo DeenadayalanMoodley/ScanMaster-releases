@@ -53,9 +53,15 @@ static EXPANSION_PATTERNS: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| [
     r"^([+\-−]?(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+))([A-Za-z%°][A-Za-z0-9%°]*)$",
     r"^[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+(?:[.,][0-9]+)?$",
     r"^([0-9]*)[.,]([0-9]+)$",
+    r"^([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)([AaPp][Mm])$",
 ].iter().map(|p| regex::Regex::new(p).unwrap()).collect());
 fn text_expand(token: &str, data: &Value) -> Option<String> {
     let re = &EXPANSION_PATTERNS;
+    if let Some(m) = re[7].captures(token) {
+        let h: u32 = m[1].split(':').next()?.parse().ok()?;
+        if !(1..=12).contains(&h) { return None; }
+        return Some(format!("{} {}", text_expand(&m[1], data)?, data["Abbreviations"][m[2].to_uppercase()].as_str()?));
+    }
     let date_re = &re[0];
     let local_re = &re[1];
     let date = date_re.captures(token); let local = local_re.captures(token);
@@ -240,6 +246,7 @@ impl VoiceCreatorFrontend {
                 if !p.phones.is_empty() { parts.push(p.phones.clone()); } else { self.append_words(&p.spoken, &mut parts)?; }
                 i += p.tokens.len(); continue;
             }
+            if let Some(phones) = self.lexicon.get(&input[i].to_lowercase()) { parts.push(phones.clone()); i += 1; continue; }
             if let Some((pattern, words)) = self.abbreviations.iter().find(|(p,_)| matches(p, i)) { self.append_words(words, &mut parts)?; i += pattern.len(); continue; }
             let token = &input[i]; i += 1; let lower = token.to_lowercase();
             if let Some(phones) = self.lexicon.get(&lower) { parts.push(phones.clone()); continue; }
