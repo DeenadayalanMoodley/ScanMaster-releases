@@ -17,7 +17,7 @@ members = [
 # giving the update checker special-case logic to treat the two as
 # separate tracks) keeps exactly one, always-correct comparison.
 [workspace.package]
-version = "2.32.0"
+version = "2.33.0"
 edition = "2021"
 # The newest Rust that any dependency in Cargo.lock asks for (kstring and math-core: 1.96), read
 # from `cargo metadata`. Day-to-day builds use the current stable compiler.

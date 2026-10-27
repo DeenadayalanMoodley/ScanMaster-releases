@@ -45,6 +45,7 @@ mod image_processing;
 mod page_viewer;
 mod effect_presets;
 mod ai_providers;
+mod cloud_tts;
 mod debug_console;
 mod provider_account;
 mod provider_rate;
@@ -3004,6 +3005,7 @@ fn run_app(
     // something real to replace - see `LIVE_HACCEL`'s own doc comment.
     LIVE_HACCEL.with(|cell| cell.set(Some(haccel)));
     MAIN_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd));
+    MAIN_HWND_RAW.store(hwnd.0 as usize, std::sync::atomic::Ordering::Relaxed);
     load_recent_files(hwnd);
 
     // Log the Phase F backend selection. The tab factory
@@ -3190,6 +3192,7 @@ fn run_app(
                 || dialogs::split_convert::route_split_convert_is_dialog_message(&msg)
                 || dialogs::speaker_detect::route_speaker_detect_is_dialog_message(&msg)
                 || dialogs::library_add::route_library_add_is_dialog_message(&msg)
+                || dialogs::cloud_tts_edit::route_cloud_tts_edit_is_dialog_message(&msg)
                 || dialogs::library::route_library_is_dialog_message(&msg)
                 || dialogs::bug_report::route_bug_report_is_dialog_message(&msg)
                 || dialogs::batch_document_convert::route_batch_document_convert_is_dialog_message(&msg)
@@ -6891,9 +6894,13 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
             "supertonic" => "Supertonic is",
             _ => "The chosen speech engine is",
         };
-        announce_for_screen_reader(format!(
-            "{name} not installed or has no voice here, so SAPI 5 is reading instead. Install it from Tools, Plugin Manager."
-        ));
+        if crate::cloud_tts::is_cloud_engine(&engine) {
+            announce_for_screen_reader("The cloud voice provider is not set up any more, so SAPI 5 is reading instead. Set it up in Preferences, Cloud TTS.".to_string());
+        } else {
+            announce_for_screen_reader(format!(
+                "{name} not installed or has no voice here, so SAPI 5 is reading instead. Install it from Tools, Plugin Manager."
+            ));
+        }
     }
     // The reading rate lives on this (UI) thread; the reading thread used
     // to read its own always-default copy, so neural voices ignored it.
@@ -7681,6 +7688,17 @@ pub(crate) fn synthesize_sapi5_to_wav_with_voice(text: &str, rate: i32, volume: 
 /// Real fix: this used to just `println!`, meaning background-thread
 /// completions (audio export success/failure, etc.) never reached a real
 /// user - this app has no console, so those messages were invisible.
+/// The main window's handle, for a background thread that must tell the user something.
+static MAIN_HWND_RAW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Tells the user why speech failed (a cloud voice with a wrong key, no network), from any thread.
+pub(crate) fn report_speech_error(text: &str) {
+    let hwnd_raw = MAIN_HWND_RAW.load(std::sync::atomic::Ordering::Relaxed);
+    if hwnd_raw != 0 {
+        post_message_box(hwnd_raw, text, "Speech");
+    }
+}
+
 fn post_message_box(hwnd_raw: usize, text: &str, title: &str) {
     println!("[scanmaster-app] {title}: {text}");
     PENDING_MESSAGE_BOX.post((text.to_string(), title.to_string()));

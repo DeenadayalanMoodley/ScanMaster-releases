@@ -777,6 +777,7 @@ fn populate_voices(hwnd: HWND) {
                             voice_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(index as isize);
                             let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&voice_item as *const _ as isize)));
                             VOICE_IDS.with(|c| c.borrow_mut().push(("kokoro".to_string(), voice_id.to_string())));
+                            ALL_VOICES.with(|c| c.borrow_mut().push((voice_id.to_string(), voice_id.to_string())));
                         }
                     }
                 }
@@ -871,8 +872,50 @@ fn populate_voices(hwnd: HWND) {
                 }
             }
         }
+
+        // Cloud voices: one root per provider set up in Preferences > Cloud
+        // TTS, its voices grouped by language. A voice is saved in a profile
+        // with the engine `cloud:<id>`, so reading and audio export find it.
+        for provider in crate::cloud_tts::providers() {
+            let engine_key = provider.engine();
+            let voices = provider.voices_or_builtin();
+            let root = tree_insert(tree, 0, &provider.name, -1);
+            if voices.is_empty() {
+                tree_insert(tree, root, "No voices yet. In Preferences, Cloud TTS, choose Edit, then Save, to fetch them.", -1);
+                continue;
+            }
+            let mut by_language: std::collections::BTreeMap<String, Vec<&scanmaster_core::cloud_tts::CloudVoice>> = std::collections::BTreeMap::new();
+            for voice in &voices {
+                let group = if voice.language.is_empty() { "Voices".to_string() } else { bcp47_language_group(&voice.language) };
+                by_language.entry(group).or_default().push(voice);
+            }
+            let flat = by_language.len() == 1 && by_language.contains_key("Voices");
+            for (language, list) in by_language {
+                let parent = if flat { root } else { tree_insert(tree, root, &language, -1) };
+                for voice in list {
+                    let index = VOICE_IDS.with(|c| c.borrow().len());
+                    tree_insert(tree, parent, &crate::cloud_tts::voice_label(voice), index as isize);
+                    VOICE_IDS.with(|c| c.borrow_mut().push((engine_key.clone(), voice.id.clone())));
+                    ALL_VOICES.with(|c| c.borrow_mut().push((format!("{} ({})", voice.name, provider.name), voice.id.clone())));
+                }
+            }
+        }
     }
     refresh_elem_voice_combo(hwnd);
+}
+
+/// Adds a row to the voice tree under `parent` (0 = a root), returning its handle.
+/// `lparam` is the row's index in `VOICE_IDS`, or -1 for a heading.
+fn tree_insert(tree: HWND, parent: isize, text: &str, lparam: isize) -> isize {
+    use windows::Win32::UI::Controls::{TVIF_PARAM, TVIF_TEXT, TVINSERTSTRUCTW, TVM_INSERTITEMW};
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+    let mut wide = framework::to_wide(text);
+    let mut item = TVINSERTSTRUCTW::default();
+    item.hParent = HTREEITEM(parent);
+    item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+    item.Anonymous.item.pszText = windows::core::PWSTR(wide.as_mut_ptr());
+    item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(lparam);
+    unsafe { SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize))).0 }
 }
 
 /// Looks up the real voice ID for a `TVITEMW`'s `lParam` (the

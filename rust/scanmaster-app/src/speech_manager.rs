@@ -924,6 +924,13 @@ pub(crate) fn speak_multi_engine_with_tracking(
     let _ = producer.join();
     unsafe { windows::Win32::System::Com::CoUninitialize() };
 
+    // A cloud voice that failed before anything was heard: say why (a wrong key, no network).
+    if let (true, Some(e)) = (crate::cloud_tts::is_cloud_engine(&engine), failed_first.as_ref()) {
+        if !cancel.load(Ordering::Relaxed) {
+            crate::report_speech_error(&format!("The cloud voice could not speak.\n\n{e}"));
+        }
+    }
+
     // A SAPI voice that can't render into memory still reads the old way.
     if engine == "sapi5" && failed_first.is_some() && !cancel.load(Ordering::Relaxed) {
         scanmaster_core::logging::log_warn("Speech", "SAPI rendering failed; reading directly with the voice");
@@ -1008,6 +1015,7 @@ fn render_chunks(
     let mut sapi_voices: std::collections::HashMap<Option<String>, (crate::sapi5::SapiRenderer, i32)> = std::collections::HashMap::new();
     let mut neural: Option<LoadedNeural> = None;
     let mut neural_voice = voice_id.clone();
+    let cloud = crate::cloud_tts::provider_for_engine(engine);
     // SAPI speech tags still open (a tag can span pieces).
     let mut open_tags: Vec<String> = Vec::new();
     let mut pending_pause = 0i32;
@@ -1139,6 +1147,13 @@ fn render_chunks(
                 }
                 join_parts(&parts, |t| model.synthesize(t, rate)).map(|(pcm, r)| (pcm, r, Vec::new()))
             }
+            e if crate::cloud_tts::is_cloud_engine(e) => match &cloud {
+                Some(provider) => {
+                    let voice = crate::cloud_tts::voice_or_first(provider, chunk_voice.as_deref());
+                    join_parts(&parts, |t| crate::cloud_tts::synthesize(provider, &voice, t, rate)).map(|(pcm, r)| (pcm, r, Vec::new()))
+                }
+                None => Err("The cloud voice provider is not set up any more. Set it up in Preferences, Cloud TTS.".to_string()),
+            },
             other => Err(format!("unknown speech engine {other:?}")),
         };
         let (pcm, sample_rate, words) = match rendered {
@@ -1453,8 +1468,36 @@ pub(crate) fn speak_async(text: &str) {
         "piper" => speak_async_neural(text, NeuralEngine::Piper),
         "kokoro" => speak_async_neural(text, NeuralEngine::Kokoro),
         "supertonic" => speak_async_neural(text, NeuralEngine::Supertonic),
+        e if crate::cloud_tts::is_cloud_engine(e) => speak_async_cloud(text, e),
         _ => speak_async_sapi5(text), // fallback
     }
+}
+
+/// A cloud voice (Preferences > Cloud TTS): asks the service for the audio,
+/// then plays it as the other engines' audio is. A failure is said aloud
+/// (a wrong key, no network) and SAPI 5 reads instead.
+fn speak_async_cloud(text: &str, engine: &str) {
+    let Some(provider) = crate::cloud_tts::provider_for_engine(engine) else {
+        crate::announce_for_screen_reader("The cloud voice provider is not set up any more, so SAPI 5 is reading instead. Set it up in Preferences, Cloud TTS.".to_string());
+        speak_async_sapi5(text);
+        return;
+    };
+    let rate = SPEECH_RATE.with(|c| c.get());
+    let output = live_speech_output();
+    let chosen = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice"));
+    let voice = crate::cloud_tts::voice_or_first(&provider, chosen.as_deref());
+    let text = text.to_string();
+    std::thread::spawn(move || match crate::cloud_tts::synthesize(&provider, &voice, &text, rate) {
+        Ok((pcm, sample_rate)) => {
+            if let Err(e) = play_wav_bytes_cancellable(&pcm_to_wav(&pcm, sample_rate), &AtomicBool::new(false), &output) {
+                scanmaster_core::logging::log_warn("Speech", &format!("{} playback failed: {e}", provider.name));
+            }
+        }
+        Err(e) => {
+            scanmaster_core::logging::log_warn("Speech", &format!("{e}"));
+            crate::report_speech_error(&format!("The cloud voice could not speak.\n\n{e}"));
+        }
+    });
 }
 
 /// SAPI5 speech — the default engine.
@@ -1599,6 +1642,7 @@ pub(crate) fn engine_is_ready(engine: &str) -> bool {
                 _ => speech_dir.join("supertonic").join("onnx").join("tts.json").exists(),
             }
         }
+        e if crate::cloud_tts::is_cloud_engine(e) => crate::cloud_tts::is_ready(e),
         _ => false, // sapi5 (or anything unrecognized) uses the plain SAPI5 path, not this one
     }
 }
@@ -2371,6 +2415,13 @@ pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
         }
     }
 
+    // Cloud voices (Preferences > Cloud TTS), named with their provider.
+    for provider in crate::cloud_tts::providers() {
+        for voice in provider.voices_or_builtin() {
+            out.push((format!("{} ({})", crate::cloud_tts::voice_label(&voice), provider.name), voice.id));
+        }
+    }
+
     out
 }
 
@@ -2414,6 +2465,7 @@ pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
                 }
             }
         }
+        e if crate::cloud_tts::is_cloud_engine(e) => crate::cloud_tts::voice_list(e),
         _ => Vec::new(),
     }
 }
@@ -2424,7 +2476,7 @@ pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
 /// SAPI5 is always offered (it's the OS-builtin fallback with no
 /// availability check of its own, same convention `start_tracked_speech`
 /// already uses).
-pub(crate) fn available_engines() -> Vec<(&'static str, &'static str)> {
+pub(crate) fn available_engines() -> Vec<(String, String)> {
     let all = [
         ("sapi5", "SAPI5"),
         ("winrt", "Windows (WinRT)"),
@@ -2432,7 +2484,14 @@ pub(crate) fn available_engines() -> Vec<(&'static str, &'static str)> {
         ("kokoro", "Kokoro"),
         ("supertonic", "Supertonic"),
     ];
-    all.into_iter().filter(|(id, _)| *id == "sapi5" || engine_is_ready(id)).collect()
+    let mut engines: Vec<(String, String)> = all
+        .into_iter()
+        .filter(|(id, _)| *id == "sapi5" || engine_is_ready(id))
+        .map(|(id, label)| (id.to_string(), label.to_string()))
+        .collect();
+    // One per cloud provider that is set up (Preferences > Cloud TTS).
+    engines.extend(crate::cloud_tts::providers().into_iter().filter(|p| p.check().is_ok()).map(|p| (p.engine(), p.name)));
+    engines
 }
 
 #[cfg(test)]

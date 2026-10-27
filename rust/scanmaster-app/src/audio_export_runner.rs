@@ -163,6 +163,8 @@ struct RenderContext {
     /// Whether the export is stereo: some voice (the profile's, or a style's) is not in the centre. Decided once
     /// for the whole export, so every chapter's file has the same channels.
     stereo: bool,
+    /// The cloud provider when the engine is one (Preferences > Cloud TTS).
+    cloud: Option<scanmaster_core::cloud_tts::CloudProvider>,
 }
 
 impl RenderContext {
@@ -195,9 +197,10 @@ impl RenderContext {
         let (pause_sentence_ms, pause_paragraph_ms) = crate::speech_manager::read_pause_prefs();
         let profile_id = settings.profile_id;
         let stereo = profile_pan != 0.0 || styles.values().any(|s| s.pan != 0.0);
+        let cloud = crate::cloud_tts::provider_for_engine(&settings.engine);
         Self {
             settings, home_dir, neural: Mutex::new(Default::default()), profile_id, styles, engine_voices,
-            profile_effects, pause_sentence_ms, pause_paragraph_ms, profile_pan, stereo,
+            profile_effects, pause_sentence_ms, pause_paragraph_ms, profile_pan, stereo, cloud,
         }
     }
 
@@ -288,6 +291,11 @@ impl RenderContext {
                     model.set_voice(&self.home_dir, voice);
                 }
                 crate::speech_manager::join_parts(&parts, |t| model.synthesize(t, rate))?
+            }
+            engine if crate::cloud_tts::is_cloud_engine(engine) => {
+                let provider = self.cloud.as_ref().ok_or("The cloud voice provider is not set up any more. Set it up in Preferences, Cloud TTS.")?;
+                let voice = crate::cloud_tts::voice_or_first(provider, voice_id);
+                crate::speech_manager::join_parts(&parts, |t| crate::cloud_tts::synthesize(provider, &voice, t, rate))?
             }
             _ => {
                 // SAPI applies the volume itself.
@@ -1331,5 +1339,59 @@ mod pan_tests {
         let (samples, _, channels) = ctx.render_chapter(&chapter, &AtomicBool::new(false)).unwrap();
         assert_eq!(channels, 1);
         assert!(!samples.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod cloud_export_tests {
+    use super::*;
+    use crate::cloud_tts::test_support::{serve, wav};
+    use scanmaster_core::cloud_tts::{CloudProvider, Kind};
+
+    /// Audio export with a cloud voice: each paragraph is asked of the
+    /// service in the chosen voice, and the answers are joined into the file.
+    #[test]
+    fn an_export_with_a_cloud_voice_asks_the_service_for_each_paragraph_and_writes_the_audio() {
+        let (address, seen) = serve(vec![(200, wav()), (200, wav()), (200, wav())]);
+        *crate::cloud_tts::TEST_PROVIDERS.lock().unwrap() = Some(vec![CloudProvider {
+            id: "t1".into(),
+            kind: Kind::OpenAiCompatible,
+            name: "Mock".into(),
+            endpoint: format!("{address}/v1"),
+            model: String::new(),
+            api_key: String::new(),
+            voices: scanmaster_core::cloud_tts::voices_from_text("af_mock, am_mock"),
+        }]);
+        let block = |t: &str| Block { runs: vec![scanmaster_core::Run { text: t.into(), ..Default::default() }], ..Default::default() };
+        let doc = Document {
+            pages: vec![scanmaster_core::dom::Page { blocks: vec![block("First paragraph."), block("Second paragraph."), block("Third paragraph.")], ..Default::default() }],
+            ..Default::default()
+        };
+        let settings = AudioRenderSettings {
+            format: AudioFormat::Wav,
+            split_mode: AudioSplitMode::SingleFile,
+            heading_level: 1,
+            pages_per_file: 1,
+            engine: "cloud:t1".into(),
+            voice_id: Some("am_mock".into()),
+            rate: 0,
+            volume: 100,
+            bitrate: "128k".into(),
+            priority: AudioExportPriority::VeryLow,
+            use_per_style: false,
+            profile_id: None,
+        };
+        let out = std::env::temp_dir().join(format!("sm_cloud_export_{}.wav", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let result = render_document_to_audio(&doc, &settings, AudioOutputTarget::SingleFile(out.clone()), &AtomicBool::new(false), &|_, _| {});
+        *crate::cloud_tts::TEST_PROVIDERS.lock().unwrap() = None;
+        result.unwrap();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 3, "one request per paragraph: {requests:?}");
+        assert!(requests.iter().all(|r| r.starts_with("POST /v1/audio/speech ") && r.contains("\"voice\":\"am_mock\"")), "{requests:?}");
+        let audio = scanmaster_core::audio_export::read_wav(&std::fs::read(&out).unwrap()).unwrap();
+        // Three answers of 480 samples at 24 kHz, plus the pauses between paragraphs.
+        assert!(audio.samples.len() >= 3 * 480 && audio.sample_rate == 24000, "{} samples at {}", audio.samples.len(), audio.sample_rate);
+        let _ = std::fs::remove_file(&out);
     }
 }

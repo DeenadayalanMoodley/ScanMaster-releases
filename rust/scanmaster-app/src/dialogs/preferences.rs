@@ -213,7 +213,7 @@ pub(crate) const PREF_ID_RECOVERY_COPIES: i32 = 4535;
 pub(crate) const PREF_ID_PDF_STRICT: i32 = 4536;
 
 // Effect Presets page (4540 block): see `effect_presets_page`.
-const EFFECT_PRESETS_PAGE: usize = 9;
+const EFFECT_PRESETS_PAGE: usize = 10;
 
 /// Real bug found via a live screenshot of this dialog: every page's
 /// static labels and group-box titles were created with control ID `0`
@@ -260,6 +260,8 @@ const PAGE_IDS: &[&[i32]] = &[
       PREF_ID_SPEECH_TRACK_INSERTION,
       5340, 5342, PREF_ID_MATH_STYLE, 5344, PREF_ID_MATH_VERBOSITY, 5346, PREF_ID_MATH_BRAILLE, 5350, PREF_ID_MATH_WORD, 5352, PREF_ID_MATH_NAV,
       5347, PREF_ID_COMMENT_FEEDBACK],
+    // Cloud TTS
+    super::cloud_tts_page::PAGE_IDS,
     // Effect Presets
     super::effect_presets_page::PAGE_IDS,
     // Earcons
@@ -281,7 +283,7 @@ const PAGE_IDS: &[&[i32]] = &[
 
 const CATEGORIES: &[&str] = &[
     "General", "Appearance", "Languages", "Spelling", "Grammar",
-    "OCR", "Cloud OCR", "Scanning", "Speech", "Effect Presets", "Earcons",
+    "OCR", "Cloud OCR", "Scanning", "Speech", "Cloud TTS", "Effect Presets", "Earcons",
     "Keyboard", "Autocorrect", "AI", "AI Tasks", "Advanced",
 ];
 
@@ -602,7 +604,8 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "Speech", 0, x, y, 200, 18, 4734);
     framework::control(hwnd, instance, &static_class, "&Engine:", 0, x, y+30, 60, 18, 4735);
     let spk_eng = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+28, 150, 200, PREF_ID_SPEECH_ENGINE);
-    populate_combo(spk_eng, &["SAPI5", "WinRT", "Piper", "Kokoro", "Supertonic"]);
+    let _ = spk_eng;
+    refill_engine_combo(hwnd, None);
     framework::control(hwnd, instance, &static_class, "Chunk &granularity:", 0, x, y+60, 100, 18, 4736);
     let spk_chunk = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+110, y+58, 150, 200, PREF_ID_SPEECH_CHUNK);
     populate_combo(spk_chunk, &["Sentence", "Character", "Word", "Line", "Paragraph", "Page", "Section"]);
@@ -663,6 +666,9 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "E&xplore equations by:", 0, x, y+516, 150, 18, 5352);
     let math_nav = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+155, y+514, 240, 200, PREF_ID_MATH_NAV);
     populate_combo(math_nav, &MATH_NAV.map(|m| m.1));
+
+    // ── Cloud TTS page ──
+    super::cloud_tts_page::create(hwnd, instance, x);
 
     // ── Effect Presets page ──
     super::effect_presets_page::create(hwnd, instance, x);
@@ -759,6 +765,62 @@ fn populate_combo(combo: HWND, items: &[&str]) {
 }
 
 thread_local! {
+    /// Parallel to `PREF_ID_SPEECH_ENGINE`'s items: the engine name each
+    /// row stands for (`sapi5`, ..., `cloud:<id>` for a provider set up in
+    /// Cloud TTS).
+    static PREF_ENGINE_IDS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Fills the Engine list: the built-in engines, then each cloud provider.
+/// `select` is the engine to show as chosen; `None` keeps what is chosen now.
+pub(crate) fn refill_engine_combo(hwnd: HWND, select: Option<String>) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_RESETCONTENT, CB_SETCURSEL};
+    let Ok(combo) = (unsafe { GetDlgItem(Some(hwnd), PREF_ID_SPEECH_ENGINE) }) else { return };
+    let keep = select.or_else(|| selected_engine_id(hwnd));
+    let mut choices: Vec<(String, String)> = [("sapi5", "SAPI5"), ("winrt", "WinRT"), ("piper", "Piper"), ("kokoro", "Kokoro"), ("supertonic", "Supertonic")]
+        .into_iter()
+        .map(|(id, label)| (id.to_string(), label.to_string()))
+        .collect();
+    choices.extend(crate::cloud_tts::providers().into_iter().map(|p| (p.engine(), format!("Cloud: {}", p.name))));
+    unsafe {
+        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+        for (_, label) in &choices {
+            let wide = framework::to_wide(label);
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+        }
+        if let Some(index) = keep.and_then(|k| choices.iter().position(|(id, _)| *id == k)) {
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(index)), Some(LPARAM(0)));
+        }
+    }
+    PREF_ENGINE_IDS.with(|c| *c.borrow_mut() = choices.into_iter().map(|(id, _)| id).collect());
+}
+
+/// After a cloud provider was added, changed or removed: the Engine list
+/// offers the providers, and the Voice list their voices. The chosen engine
+/// and voice stay chosen where they still exist.
+pub(crate) fn refresh_speech_lists(hwnd: HWND) {
+    let voice = selected_voice_id(hwnd);
+    refill_engine_combo(hwnd, None);
+    populate_voice_combo(hwnd);
+    if let Some(v) = voice {
+        set_voice_combo_sel_by_id(hwnd, &v);
+    }
+}
+
+/// The engine name of the chosen row of the Engine list.
+fn selected_engine_id(hwnd: HWND) -> Option<String> {
+    let sel = get_combo_sel_raw(hwnd, PREF_ID_SPEECH_ENGINE)?;
+    PREF_ENGINE_IDS.with(|c| c.borrow().get(sel).cloned())
+}
+
+fn get_combo_sel_raw(hwnd: HWND, id: i32) -> Option<usize> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
+    let combo = unsafe { GetDlgItem(Some(hwnd), id) }.ok()?;
+    let sel = unsafe { SendMessageW(combo, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 };
+    (sel >= 0).then_some(sel as usize)
+}
+
+thread_local! {
     /// Parallel to `PREF_ID_SPEECH_VOICE`'s items (index-for-index) - the
     /// real id each row needs `prefs.speech_voice` to hold (SAPI5 token,
     /// WinRT display name, Kokoro voice id - see `speech_manager::
@@ -844,6 +906,7 @@ fn load_all_settings(hwnd: HWND) {
     super::effect_presets_page::load(hwnd);
     super::earcons_page::load(hwnd);
     super::ai_tasks_page::load(hwnd);
+    super::cloud_tts_page::load(hwnd);
     // General
     set_text(hwnd, PREF_ID_ZOOM_BOX, &db.get_setting_int("prefs.zoom", 100).to_string());
     set_text(hwnd, PREF_ID_LINES_BOX, &db.get_setting_int("prefs.lines_per_scroll", 3).to_string());
@@ -900,7 +963,7 @@ fn load_all_settings(hwnd: HWND) {
         set_check(hwnd, PREF_ID_SCAN_CLEANUP_FIRST + i as i32, db.get_setting_bool(key, false));
     }
     // Speech
-    set_combo_sel_by_text(hwnd, PREF_ID_SPEECH_ENGINE, &db.get_setting("prefs.speech_engine").unwrap_or_else(|| "sapi5".to_string()));
+    refill_engine_combo(hwnd, Some(db.get_setting("prefs.speech_engine").unwrap_or_else(|| "sapi5".to_string()).to_lowercase()));
     // Stored as Speech Settings (and the C# app) store it - the numeric tag
     // - but older builds saved the name, so both are understood.
     let chunk = db.get_setting("prefs.speech_chunk_granularity").unwrap_or_default().trim().to_lowercase();
@@ -1044,7 +1107,9 @@ fn save_all_settings(hwnd: HWND) {
         let _ = db.set_setting_bool(key, get_check(hwnd, PREF_ID_SCAN_CLEANUP_FIRST + i as i32));
     }
     // Speech
-    let _ = db.set_setting("prefs.speech_engine", &get_combo_text(hwnd, PREF_ID_SPEECH_ENGINE).to_lowercase());
+    if let Some(engine) = selected_engine_id(hwnd) {
+        let _ = db.set_setting("prefs.speech_engine", &engine);
+    }
     let _ = db.set_setting_int("prefs.speech_chunk_granularity", CHUNK_TAGS.get(get_combo_sel(hwnd, PREF_ID_SPEECH_CHUNK)).map_or(4, |t| t.0));
     if let Some(voice_id) = selected_voice_id(hwnd) {
         let _ = db.set_setting("prefs.speech_voice", &voice_id);
@@ -1170,6 +1235,9 @@ unsafe extern "system" fn preferences_wndproc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            if super::cloud_tts_page::on_command(hwnd, id, code) {
+                return LRESULT(0);
+            }
             if super::ai_tasks_page::on_command(hwnd, id, code) {
                 return LRESULT(0);
             }

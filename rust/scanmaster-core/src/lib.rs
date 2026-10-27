@@ -17,6 +17,7 @@ pub mod ai;
 pub mod ai_structure;
 pub mod app_paths;
 pub mod audio_resample;
+pub mod cloud_tts;
 pub mod download_verify;
 pub mod html;
 pub mod image_classes;

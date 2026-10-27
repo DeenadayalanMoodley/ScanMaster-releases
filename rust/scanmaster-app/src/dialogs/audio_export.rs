@@ -125,7 +125,7 @@ thread_local! {
     /// can recover the real token id from a selection index without
     /// re-deriving the list.
     static CURRENT_VOICES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
-    static CURRENT_ENGINES: std::cell::RefCell<Vec<(&'static str, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CURRENT_ENGINES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Speech profiles currently listed in `AE_ID_PROFILE_COMBO`, index
     /// `i` in the combo corresponding to `CURRENT_PROFILES[i]` (index 0
     /// in the combo is always the synthetic "(Custom)" entry, with no

@@ -1,0 +1,266 @@
+//! Cloud text-to-speech: the providers saved in Preferences > Cloud TTS and
+//! speaking through them. What each service takes and sends is in
+//! `scanmaster_core::cloud_tts`; this sends the requests.
+
+use std::time::Duration;
+
+use scanmaster_core::cloud_tts::{self as core, CloudProvider, CloudVoice, HttpRequest};
+
+const SETTING: &str = "prefs.cloud_tts_providers";
+
+/// Tests set the providers here instead of in the settings database.
+#[cfg(test)]
+pub(crate) static TEST_PROVIDERS: std::sync::Mutex<Option<Vec<CloudProvider>>> = std::sync::Mutex::new(None);
+const USER_AGENT: &str = "ScanMaster-Rust/0.0.1 (+https://github.com/DeenadayalanMoodley/ScanMaster-releases)";
+
+/// The providers saved in Preferences, in the order added.
+pub(crate) fn providers() -> Vec<CloudProvider> {
+    #[cfg(test)]
+    if let Some(list) = TEST_PROVIDERS.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return list;
+    }
+    crate::preferences_db_for_dialogs().and_then(|db| db.get_setting(SETTING)).map(|json| core::providers_from_json(&json)).unwrap_or_default()
+}
+
+pub(crate) fn save_providers(list: &[CloudProvider]) -> Result<(), String> {
+    let db = crate::preferences_db_for_dialogs().ok_or("The settings could not be opened.")?;
+    db.set_setting(SETTING, &core::providers_to_json(list))
+}
+
+/// The provider an engine name (`cloud:c1`) stands for.
+pub(crate) fn provider_for_engine(engine: &str) -> Option<CloudProvider> {
+    let id = core::provider_id_of_engine(engine)?;
+    providers().into_iter().find(|p| p.id == id)
+}
+
+pub(crate) fn is_cloud_engine(engine: &str) -> bool {
+    core::provider_id_of_engine(engine).is_some()
+}
+
+/// Whether reading with this engine can be tried: the provider is still set up.
+pub(crate) fn is_ready(engine: &str) -> bool {
+    provider_for_engine(engine).is_some_and(|p| p.check().is_ok())
+}
+
+/// `(voice name, voice id)` for a provider, as the pickers list them.
+pub(crate) fn voice_list(engine: &str) -> Vec<(String, String)> {
+    provider_for_engine(engine).map(|p| p.voices_or_builtin().into_iter().map(|v| (voice_label(&v), v.id)).collect()).unwrap_or_default()
+}
+
+/// How a voice is named in lists: its name, with the gender when known.
+pub(crate) fn voice_label(v: &CloudVoice) -> String {
+    if v.gender.is_empty() { v.name.clone() } else { format!("{} ({})", v.name, v.gender) }
+}
+
+/// The voice to use when none (or one of another engine) is chosen.
+pub(crate) fn voice_or_first(p: &CloudProvider, chosen: Option<&str>) -> String {
+    let voices = p.voices_or_builtin();
+    chosen.filter(|c| voices.iter().any(|v| v.id == *c)).map(str::to_string).or_else(|| voices.first().map(|v| v.id.clone())).unwrap_or_default()
+}
+
+fn agent(timeout: u64) -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(timeout))).http_status_as_error(false).build().into()
+}
+
+/// Sends one request: `(status, body)`. The key is taken out of any error
+/// (Google's is part of the address).
+fn send(req: &HttpRequest, key: &str, timeout: u64) -> Result<(u16, Vec<u8>), String> {
+    let agent = agent(timeout);
+    let hide = |text: String| if key.len() >= 6 { text.replace(key, "…") } else { text };
+    let result = if req.method == "GET" {
+        let mut r = agent.get(&req.url).header("User-Agent", USER_AGENT);
+        for (n, v) in &req.headers {
+            r = r.header(n, v);
+        }
+        r.call()
+    } else {
+        let mut r = agent.post(&req.url).header("User-Agent", USER_AGENT);
+        for (n, v) in &req.headers {
+            r = r.header(n, v);
+        }
+        r.send(&req.body[..])
+    };
+    let mut response = result.map_err(|e| hide(e.to_string()))?;
+    let status = response.status().as_u16();
+    // Up to 5 minutes of speech is about 14 MB.
+    let body = response.body_mut().with_config().limit(96 * 1024 * 1024).read_to_vec().map_err(|e| hide(e.to_string()))?;
+    Ok((status, body))
+}
+
+fn http_error(p: &CloudProvider, status: u16, body: &[u8]) -> String {
+    let mut text = format!("{} answered {status}: {}", p.name, core::error_message(body));
+    if status == 401 || status == 403 {
+        text.push_str(" Check the API key in Preferences > Cloud TTS.");
+    }
+    text
+}
+
+/// The service's voices (the built-in list for one that has none to ask for).
+pub(crate) fn fetch_voices(p: &CloudProvider) -> Result<Vec<CloudVoice>, String> {
+    p.check()?;
+    let Some(req) = core::voices_request(p) else { return Ok(core::builtin_voices(p.kind)) };
+    let (status, body) = send(&req, &p.api_key, 30).map_err(|e| format!("{} could not be reached: {e}", p.name))?;
+    if !(200..300).contains(&status) {
+        return Err(http_error(p, status, &body));
+    }
+    core::parse_voices(p.kind, &body)
+}
+
+/// Speaks `text` in `voice` at the app's `rate`; mono samples and their rate.
+/// Long text goes in pieces; a busy or failing service is tried again a few
+/// times (it may be limiting how many requests are made at once).
+pub(crate) fn synthesize(p: &CloudProvider, voice: &str, text: &str, rate: i32) -> Result<(Vec<f32>, u32), String> {
+    let mut pcm = Vec::new();
+    let mut sample_rate = 24000;
+    for piece in core::split_text(text, p.kind.max_bytes()) {
+        let req = core::synth_request(p, voice, &piece, rate)?;
+        let mut delay = 1;
+        let mut attempt = 1;
+        let body = loop {
+            let outcome = send(&req, &p.api_key, 90);
+            let retry = match &outcome {
+                Ok((status, _)) => *status == 429 || *status >= 500,
+                Err(_) => true,
+            };
+            if !retry || attempt == 5 {
+                match outcome {
+                    Ok((status, body)) if (200..300).contains(&status) => break body,
+                    Ok((status, body)) => return Err(http_error(p, status, &body)),
+                    Err(e) => return Err(format!("{} could not be reached: {e}", p.name)),
+                }
+            }
+            scanmaster_core::logging::log_warn("Speech", &format!("{}: try {attempt} of 5 failed, trying again", p.name));
+            std::thread::sleep(Duration::from_secs(delay));
+            delay *= 2;
+            attempt += 1;
+        };
+        let (part, r) = core::parse_audio(p.kind, &body)?;
+        sample_rate = r;
+        pcm.extend(part);
+    }
+    if pcm.is_empty() {
+        return Err(format!("{} sent no audio.", p.name));
+    }
+    Ok((pcm, sample_rate))
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    pub(crate) fn wav() -> Vec<u8> {
+        let data: Vec<u8> = (0..480i16).flat_map(|s| (s * 10).to_le_bytes()).collect();
+        let mut w = b"RIFF".to_vec();
+        w.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        for v in [16u32.to_le_bytes().to_vec(), 1u16.to_le_bytes().to_vec(), 1u16.to_le_bytes().to_vec(), 24000u32.to_le_bytes().to_vec(), 48000u32.to_le_bytes().to_vec(), 2u16.to_le_bytes().to_vec(), 16u16.to_le_bytes().to_vec()] {
+            w.extend_from_slice(&v);
+        }
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        w.extend_from_slice(&data);
+        w
+    }
+
+    /// A local server answering each request with the next of `answers`
+    /// (status, body); the requests it got are collected.
+    pub(crate) fn serve(answers: Vec<(u16, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for (status, body) in answers {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    request.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&request).to_string();
+                    if let Some(split) = text.find("\r\n\r\n") {
+                        let length = text[..split].lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                        if request.len() >= split + 4 + length {
+                            break;
+                        }
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                }
+                log.lock().unwrap().push(String::from_utf8_lossy(&request).to_string());
+                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        (address, seen)
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scanmaster_core::cloud_tts::Kind;
+    use super::test_support::{serve, wav};
+    use std::net::TcpListener;
+
+    fn provider(kind: Kind, endpoint: &str) -> CloudProvider {
+        CloudProvider { id: "c1".into(), kind, name: "Mock".into(), endpoint: endpoint.into(), model: String::new(), api_key: "SECRETKEY".into(), voices: Vec::new() }
+    }
+
+    #[test]
+    fn a_compatible_server_is_asked_and_its_audio_read() {
+        let (address, seen) = serve(vec![(200, wav())]);
+        let mut p = provider(Kind::OpenAiCompatible, &format!("{address}/v1"));
+        p.api_key.clear();
+        let (pcm, rate) = synthesize(&p, "af_bella", "Hello there.", 0).unwrap();
+        assert_eq!((pcm.len(), rate), (480, 24000));
+        let request = seen.lock().unwrap()[0].clone();
+        assert!(request.starts_with("POST /v1/audio/speech "), "{request}");
+        assert!(request.contains("\"voice\":\"af_bella\"") && request.contains("Hello there."));
+    }
+
+    #[test]
+    fn a_busy_service_is_tried_again() {
+        let (address, seen) = serve(vec![(429, br#"{"detail":"Too many concurrent requests"}"#.to_vec()), (200, wav())]);
+        let p = provider(Kind::OpenAiCompatible, &format!("{address}/v1"));
+        assert!(synthesize(&p, "x", "Hi.", 0).is_ok());
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_refused_key_gives_the_services_message_and_a_hint_without_retrying() {
+        let (address, seen) = serve(vec![(401, br#"{"error":{"message":"Incorrect API key provided"}}"#.to_vec())]);
+        let p = provider(Kind::OpenAi, &address);
+        let e = synthesize(&p, "nova", "Hi.", 0).unwrap_err();
+        assert!(e.contains("Incorrect API key provided") && e.contains("Preferences > Cloud TTS"), "{e}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn voices_are_fetched_and_the_key_never_appears_in_an_error() {
+        let (address, seen) = serve(vec![(200, br#"{"voices":[{"voice_id":"v1","name":"Ana","labels":{"gender":"female"}}]}"#.to_vec())]);
+        let voices = fetch_voices(&provider(Kind::ElevenLabs, &address)).unwrap();
+        assert_eq!(voices[0].id, "v1");
+        let request = seen.lock().unwrap()[0].to_lowercase();
+        assert!(request.starts_with("get /v1/voices ") && request.contains("xi-api-key: secretkey"));
+        // Nothing listens here: the error must not show the key that is part of Google's address.
+        let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gone = format!("http://{}", dead.local_addr().unwrap());
+        drop(dead);
+        let e = fetch_voices(&provider(Kind::Google, &gone)).unwrap_err();
+        assert!(!e.contains("SECRETKEY"), "{e}");
+    }
+
+    #[test]
+    fn a_voice_that_is_not_the_providers_falls_back_to_its_first() {
+        let p = provider(Kind::OpenAi, "");
+        assert_eq!(voice_or_first(&p, Some("nova")), "nova");
+        assert_eq!(voice_or_first(&p, Some("af_sarah")), "alloy");
+        assert_eq!(voice_or_first(&p, None), "alloy");
+    }
+}

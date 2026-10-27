@@ -42,6 +42,7 @@
 <li><a href="#speech">Speech</a><ul>
 <li><a href="#mathematics-equations">Mathematics (equations)</a></li>
 </ul></li>
+<li><a href="#cloud-tts">Cloud TTS</a></li>
 <li><a href="#effect-presets">Effect Presets</a></li>
 <li><a href="#earcons">Earcons</a></li>
 <li><a href="#scanning">Scanning</a></li>
@@ -266,6 +267,27 @@ preferences database and sent only to the named provider's endpoint.</p>
   (the default: a real fraction bar, root sign and so on) or <strong>Linear (text)</strong> (the equation as one
   line of text, Word's UnicodeMath, which Word builds up when you ask it to).</dd>
 </dl>
+
+<h2 id="cloud-tts">Cloud TTS</h2>
+<p>The cloud voice services you use for reading and for audio. Their voices appear in Speech Settings, can be
+saved in speech profiles, and are used by Read All, Read From Cursor and Save as Audio. Changes on this page are
+saved at once, not when you choose OK. The service bills you for the speech it makes.</p>
+<dl>
+  <dt>Providers</dt>
+  <dd>The services you added, each with its kind and how many voices it offers. Press <kbd>Enter</kbd> or
+  double-click to edit one.</dd>
+  <dt>Add and Edit</dt>
+  <dd>Open the window where you choose the <strong>Service</strong> (OpenAI, OpenAI-compatible server,
+  ElevenLabs, Microsoft Azure Speech, Google Cloud Text-to-Speech or Deepgram Aura), a <strong>Name</strong>, the
+  <strong>API key</strong> (kept on this computer, protected, and sent only to that service), the
+  <strong>Server address</strong> (the region for Azure; for your own server, its address ending with
+  <code>/v1</code>; empty for the others) and, where the service has several, the <strong>Model</strong>. For
+  your own server you can type the <strong>Voice names</strong>, separated by commas, or leave it empty to ask
+  the server. Save fetches the service's voices; to fetch them again later, choose Edit, then Save.</dd>
+  <dt>Remove</dt>
+  <dd>Takes a service away. Speech profiles that used its voices read with SAPI 5 until you choose another voice.</dd>
+</dl>
+<p>The Speech page's Engine list also offers each service you added, as &ldquo;Cloud: name&rdquo;.</p>
 
 <h2 id="effect-presets">Effect Presets</h2>
 <p>Named settings for the eight voice effects (Reverb, Echo, Compression, Chorus, Distortion, Flanger,
