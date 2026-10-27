@@ -20,6 +20,9 @@ qt-editor = ["dep:scanmaster-qt-host"]
 
 [dependencies]
 scanmaster-core = { path = "../scanmaster-core" }
+# Japanese word readings for Kokoro (see kokoro_japanese.rs).
+vibrato = "0.5"
+zstd = "0.13"
 scanmaster-qt-host = { path = "../scanmaster-qt-host", optional = true }
 serde = { version = "1", features = ["derive"] }
 base64 = "0.22"

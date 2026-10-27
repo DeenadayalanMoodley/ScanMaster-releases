@@ -20,6 +20,8 @@ pub mod bantu;
 pub mod chinese;
 pub mod espeak_map;
 pub mod g2p;
+pub mod japanese;
+pub mod japanese_table;
 pub mod language;
 pub mod normalize;
 pub mod phonemizer;

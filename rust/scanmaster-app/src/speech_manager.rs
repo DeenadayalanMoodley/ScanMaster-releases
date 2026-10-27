@@ -1767,7 +1767,8 @@ impl LoadedNeural {
                 let piper_dir = std::path::Path::new(home_dir).join("speech").join("piper");
                 let espeak: Option<std::sync::Arc<dyn scanmaster_core::kokoro::espeak_map::Espeak>> =
                     crate::kokoro_espeak::KokoroEspeak::in_dir(&piper_dir).map(|e| std::sync::Arc::new(e) as _);
-                let phonemizer = scanmaster_core::kokoro::KokoroPhonemizer::new(lang, espeak)?;
+                let reader = if lang == scanmaster_core::kokoro::language::Lang::Ja { Some(crate::kokoro_japanese::shared()?) } else { None };
+                let phonemizer = scanmaster_core::kokoro::KokoroPhonemizer::new_with_reader(lang, espeak, reader)?;
                 Ok(LoadedNeural::Kokoro { inference, phonemizer, voice_id: resolved_voice_id })
             }
             NeuralEngine::Supertonic => {
@@ -1930,7 +1931,7 @@ fn kokoro_phoneme_pieces(g2p: &scanmaster_core::kokoro::KokoroPhonemizer, text: 
     let cut = cut_after(&|c| matches!(c, ',' | ';' | ':' | '–' | '—' | '，' | '；' | '：' | '、'))
         .or_else(|| cut_after(&|c| c.is_whitespace()))
         // Chinese has no spaces: cut between two characters near the middle.
-        .or_else(|| cut_after(&|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+        .or_else(|| cut_after(&|c| ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{4e00}'..='\u{9fff}').contains(&c)));
     match cut {
         Some(i) => {
             let mut out = kokoro_phoneme_pieces(g2p, text[..i].trim());
@@ -2944,6 +2945,7 @@ mod kokoro_tests {
             ("if_sara", "it", "Ciao, come stai? Oggi è il 27/10/2026 e siamo a Roma."),
             ("pf_dora", "pt", "Olá, tudo bem? Hoje é 27/10/2026 e estamos em São Paulo."),
             ("zf_xiaoxiao", "zh", "你好，世界。今天是2026年10月27日，现在3:45。我喜欢吃苹果，价格是50%的折扣，一共¥100。"),
+            ("jf_alpha", "ja", "こんにちは、お元気ですか。今日は2026年10月27日、午後3:45です。私はリンゴを食べました。価格は50%引きで、全部で100円です。"),
             ("if_sara@zu", "zu", "Sawubona, unjani? Namuhla mhlaka-27 ku-Okthoba 2026, ngineminyaka engu-12."),
             ("ef_dora@xh", "xh", "Molo, unjani? Namhlanje ngumhla wama-27 kuOktobha 2026."),
             ("pm_alex@tn", "tn", "Dumela, o tsogile jang? Gompieno ke la 27 Diphalane 2026."),

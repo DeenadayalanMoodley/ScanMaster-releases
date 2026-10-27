@@ -68,10 +68,9 @@ impl Lang {
         matches!(self, Lang::EnUs | Lang::EnGb)
     }
 
-    /// Whether ScanMaster can phonemise the language. Japanese needs a
-    /// reading dictionary of its own and is not done yet.
+    /// Whether ScanMaster can phonemise the language (every one of Kokoro's now).
     pub fn is_supported(self) -> bool {
-        !matches!(self, Lang::Ja)
+        true
     }
 
     /// The name espeak-ng knows the language by.
@@ -135,8 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn only_japanese_is_left_out() {
-        assert!(Lang::Es.is_supported() && Lang::Hi.is_supported() && Lang::Zh.is_supported());
-        assert!(!Lang::Ja.is_supported());
+    fn every_language_is_supported() {
+        assert!(Lang::Es.is_supported() && Lang::Hi.is_supported() && Lang::Zh.is_supported() && Lang::Ja.is_supported());
     }
 }

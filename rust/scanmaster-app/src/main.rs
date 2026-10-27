@@ -47,6 +47,7 @@ mod effect_presets;
 mod ai_providers;
 mod cloud_tts;
 mod kokoro_espeak;
+mod kokoro_japanese;
 mod debug_console;
 mod provider_account;
 mod provider_rate;

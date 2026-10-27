@@ -8,6 +8,7 @@ use super::bantu::BantuPhonemizer;
 use super::chinese::ChinesePhonemizer;
 use super::espeak_map::{english_fallback, other_language, Espeak};
 use super::g2p::KokoroG2P;
+use super::japanese::{JapanesePhonemizer, JapaneseReader};
 use super::language::Lang;
 use super::normalize::normalize;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ pub struct KokoroPhonemizer {
     english: Option<KokoroG2P>,
     bantu: Option<BantuPhonemizer>,
     chinese: Option<ChinesePhonemizer>,
+    japanese: Option<JapanesePhonemizer>,
     espeak: Option<Arc<dyn Espeak>>,
 }
 
@@ -24,6 +26,11 @@ impl KokoroPhonemizer {
     /// `espeak` is espeak-ng when it is installed (it comes with the Piper add-on). English
     /// works without it, but then says a word its dictionary lacks letter by letter.
     pub fn new(lang: Lang, espeak: Option<Arc<dyn Espeak>>) -> Result<Self, String> {
+        Self::new_with_reader(lang, espeak, None)
+    }
+
+    /// `reader` is the Japanese dictionary's analyser, needed for Japanese voices.
+    pub fn new_with_reader(lang: Lang, espeak: Option<Arc<dyn Espeak>>, reader: Option<Arc<dyn JapaneseReader>>) -> Result<Self, String> {
         if !lang.is_supported() {
             return Err(format!("Kokoro's {} voices are not supported yet.", lang.display_name()));
         }
@@ -32,7 +39,15 @@ impl KokoroPhonemizer {
             if let Some(e) = &espeak {
                 g2p = g2p.with_fallback(english_fallback(e.clone(), lang == Lang::EnGb));
             }
-            return Ok(Self { lang, english: Some(g2p), bantu: None, chinese: None, espeak });
+            return Ok(Self { lang, english: Some(g2p), bantu: None, chinese: None, japanese: None, espeak });
+        }
+        if lang == Lang::Ja {
+            let reader = reader.ok_or("Japanese voices need the Japanese dictionary, which is missing.")?;
+            let mut english = super::load_bundled_g2p_for(false)?;
+            if let Some(e) = &espeak {
+                english = english.with_fallback(english_fallback(e.clone(), false));
+            }
+            return Ok(Self { lang, english: None, bantu: None, chinese: None, japanese: Some(JapanesePhonemizer::new(reader, Some(english))), espeak });
         }
         if lang == Lang::Zh {
             // Latin words inside Chinese text are said in English.
@@ -40,10 +55,10 @@ impl KokoroPhonemizer {
             if let Some(e) = &espeak {
                 english = english.with_fallback(english_fallback(e.clone(), false));
             }
-            return Ok(Self { lang, english: None, bantu: None, chinese: Some(ChinesePhonemizer::new(Some(english))), espeak });
+            return Ok(Self { lang, english: None, bantu: None, chinese: Some(ChinesePhonemizer::new(Some(english))), japanese: None, espeak });
         }
         if lang.is_bantu() {
-            return Ok(Self { lang, english: None, bantu: Some(BantuPhonemizer::new(lang)?), chinese: None, espeak: None });
+            return Ok(Self { lang, english: None, bantu: Some(BantuPhonemizer::new(lang)?), chinese: None, japanese: None, espeak: None });
         }
         if espeak.is_none() {
             return Err(format!(
@@ -51,7 +66,7 @@ impl KokoroPhonemizer {
                 lang.display_name()
             ));
         }
-        Ok(Self { lang, english: None, bantu: None, chinese: None, espeak })
+        Ok(Self { lang, english: None, bantu: None, chinese: None, japanese: None, espeak })
     }
 
     pub fn lang(&self) -> Lang {
@@ -66,6 +81,9 @@ impl KokoroPhonemizer {
         }
         if let Some(chinese) = &self.chinese {
             return chinese.phonemize(&text);
+        }
+        if let Some(japanese) = &self.japanese {
+            return japanese.phonemize(&text);
         }
         match (&self.english, &self.espeak) {
             (Some(g2p), _) => g2p.phonemize(&text),
@@ -118,7 +136,7 @@ mod tests {
         let e = KokoroPhonemizer::new(Lang::Fr, None).err().unwrap();
         assert!(e.contains("Piper"), "{e}");
         let e = KokoroPhonemizer::new(Lang::Ja, Some(Arc::new(Fake))).err().unwrap();
-        assert!(e.contains("not supported"), "{e}");
+        assert!(e.contains("dictionary"), "{e}");
         assert!(KokoroPhonemizer::new(Lang::EnUs, None).is_ok(), "English needs no espeak");
     }
 }
