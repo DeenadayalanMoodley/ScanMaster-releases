@@ -260,10 +260,19 @@ fn percent_encode(s: &str) -> String {
 /// The request that lists the service's voices; `None` when it has no such
 /// list (its voices are built in, or typed).
 pub fn voices_request(p: &CloudProvider) -> Option<HttpRequest> {
+    voices_request_at(p, 0)
+}
+
+/// How many voices Mistral is asked for at a time.
+pub const MISTRAL_VOICES_PER_PAGE: usize = 100;
+
+/// `voices_request` for the page of a long list that starts at `offset`
+/// (only Mistral lists its voices in pages).
+pub fn voices_request_at(p: &CloudProvider, offset: usize) -> Option<HttpRequest> {
     let base = p.base();
     match p.kind {
         Kind::OpenAi | Kind::Deepgram => None,
-        Kind::Mistral => Some(HttpRequest::get(format!("{base}/audio/voices?page_size=100"), bearer(p))),
+        Kind::Mistral => Some(HttpRequest::get(format!("{base}/audio/voices?limit={MISTRAL_VOICES_PER_PAGE}&offset={offset}"), bearer(p))),
         Kind::OpenAiCompatible => Some(HttpRequest::get(format!("{base}/audio/voices"), bearer(p))),
         Kind::ElevenLabs => Some(HttpRequest::get(format!("{base}/v1/voices"), vec![header("xi-api-key", p.api_key.trim())])),
         Kind::Azure => Some(HttpRequest::get(format!("{base}/cognitiveservices/voices/list"), vec![header("Ocp-Apim-Subscription-Key", p.api_key.trim())])),
@@ -348,6 +357,15 @@ fn text_of(v: &serde_json::Value, key: &str) -> String {
 
 fn title_gender(g: &str) -> String {
     capitalise(&g.to_lowercase())
+}
+
+/// For Mistral's paged voice list: how many voices one answer holds and how
+/// many the service says there are in all.
+pub fn mistral_page_counts(body: &[u8]) -> (usize, Option<usize>) {
+    let json: serde_json::Value = serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+    let count = json.get("items").or_else(|| json.get("data")).and_then(|l| l.as_array()).map_or(0, |l| l.len());
+    let total = json.get("total").and_then(|t| t.as_u64()).map(|t| t as usize);
+    (count, total)
 }
 
 /// The voices in a service's answer to `voices_request`, sorted by language
@@ -766,7 +784,9 @@ mod tests {
         let answer = serde_json::json!({ "audio_data": base64::engine::general_purpose::STANDARD.encode(tiny_wav()) }).to_string();
         let (pcm, rate) = parse_audio(Kind::Mistral, answer.as_bytes()).unwrap();
         assert_eq!((pcm.len(), rate), (2, 24000));
-        assert_eq!(voices_request(&p).unwrap().url, "https://api.mistral.ai/v1/audio/voices?page_size=100");
+        assert_eq!(voices_request(&p).unwrap().url, "https://api.mistral.ai/v1/audio/voices?limit=100&offset=0");
+        assert_eq!(voices_request_at(&p, 200).unwrap().url, "https://api.mistral.ai/v1/audio/voices?limit=100&offset=200");
+        assert_eq!(mistral_page_counts(br#"{"items":[{"id":"a"},{"id":"b"}],"total":56}"#), (2, Some(56)));
     }
 
     #[test]
