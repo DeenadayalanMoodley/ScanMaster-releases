@@ -16,6 +16,8 @@
 //! the espeak-ng out-of-vocabulary fallback are both out of scope, same as
 //! the C# original.
 
+pub mod bantu;
+pub mod chinese;
 pub mod espeak_map;
 pub mod g2p;
 pub mod language;

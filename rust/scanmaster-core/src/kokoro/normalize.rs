@@ -25,7 +25,9 @@ pub fn normalize(text: &str, lang: Lang) -> String {
     match lang {
         Lang::EnUs | Lang::EnGb => english(text, lang == Lang::EnGb),
         Lang::Es | Lang::Fr | Lang::It | Lang::PtBr => numeric_dates(text, lang),
-        Lang::Hi | Lang::Ja | Lang::Zh => text.to_string(),
+        // The Nguni and Tswana rules read numbers and dates themselves.
+        // Chinese reads its own numbers (see `chinese`).
+        Lang::Hi | Lang::Ja | Lang::Zh | Lang::Zu | Lang::Xh | Lang::Tn => text.to_string(),
     }
 }
 

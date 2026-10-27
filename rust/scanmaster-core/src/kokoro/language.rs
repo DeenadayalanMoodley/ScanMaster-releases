@@ -13,11 +13,25 @@ pub enum Lang {
     PtBr,
     Ja,
     Zh,
+    /// isiZulu, isiXhosa and Setswana, read by a Spanish or Italian voice (see `bantu`).
+    Zu,
+    Xh,
+    Tn,
 }
 
 impl Lang {
-    /// The language of a Kokoro voice id; `None` for an id that does not follow Kokoro's naming.
+    /// The language a Kokoro voice id reads: `ef_dora` reads Spanish, `if_sara@zu` reads isiZulu
+    /// with the Italian voice; `None` for an id that does not follow Kokoro's naming.
     pub fn of_voice(id: &str) -> Option<Lang> {
+        if let Some((base, suffix)) = id.split_once('@') {
+            Lang::of_voice(base)?;
+            return match suffix {
+                "zu" => Some(Lang::Zu),
+                "xh" => Some(Lang::Xh),
+                "tn" => Some(Lang::Tn),
+                _ => None,
+            };
+        }
         let mut chars = id.chars();
         let (lang, gender, sep) = (chars.next()?, chars.next()?, chars.next()?);
         if sep != '_' || !matches!(gender, 'f' | 'm') {
@@ -37,14 +51,27 @@ impl Lang {
         })
     }
 
+    /// The voice Kokoro's model is given: the id without a language suffix.
+    pub fn model_voice(id: &str) -> &str {
+        id.split_once('@').map_or(id, |(base, _)| base)
+    }
+
+    /// The Kokoro voices that read isiZulu, isiXhosa or Setswana: those of the languages whose
+    /// vowels are closest to theirs (five clean vowels).
+    pub const BANTU_BASE_VOICES: [&'static str; 8] = ["ef_dora", "em_alex", "em_santa", "if_sara", "im_nicola", "pf_dora", "pm_alex", "pm_santa"];
+
+    pub fn is_bantu(self) -> bool {
+        matches!(self, Lang::Zu | Lang::Xh | Lang::Tn)
+    }
+
     pub fn is_english(self) -> bool {
         matches!(self, Lang::EnUs | Lang::EnGb)
     }
 
-    /// Whether ScanMaster can phonemise the language. Japanese and Chinese need
-    /// dictionaries of their own (word splitting and readings) and are not done yet.
+    /// Whether ScanMaster can phonemise the language. Japanese needs a
+    /// reading dictionary of its own and is not done yet.
     pub fn is_supported(self) -> bool {
-        !matches!(self, Lang::Ja | Lang::Zh)
+        !matches!(self, Lang::Ja)
     }
 
     /// The name espeak-ng knows the language by.
@@ -59,6 +86,7 @@ impl Lang {
             Lang::PtBr => "pt-BR",
             Lang::Ja => "ja",
             Lang::Zh => "cmn",
+            Lang::Zu | Lang::Xh | Lang::Tn => "",
         }
     }
 
@@ -74,6 +102,9 @@ impl Lang {
             Lang::PtBr => "Portuguese (Brazil)",
             Lang::Ja => "Japanese",
             Lang::Zh => "Chinese",
+            Lang::Zu => "isiZulu (approximate)",
+            Lang::Xh => "isiXhosa (approximate)",
+            Lang::Tn => "Setswana (approximate)",
         }
     }
 }
@@ -93,13 +124,19 @@ mod tests {
         assert_eq!(Lang::of_voice("pf_dora"), Some(Lang::PtBr));
         assert_eq!(Lang::of_voice("jf_alpha"), Some(Lang::Ja));
         assert_eq!(Lang::of_voice("zm_yunxi"), Some(Lang::Zh));
+        assert_eq!(Lang::of_voice("if_sara@zu"), Some(Lang::Zu));
+        assert_eq!(Lang::of_voice("ef_dora@xh"), Some(Lang::Xh));
+        assert_eq!(Lang::of_voice("pm_alex@tn"), Some(Lang::Tn));
+        assert_eq!(Lang::of_voice("if_sara@fr"), None);
+        assert_eq!(Lang::model_voice("if_sara@zu"), "if_sara");
+        assert_eq!(Lang::model_voice("af_heart"), "af_heart");
         assert_eq!(Lang::of_voice("heart"), None);
         assert_eq!(Lang::of_voice("xx_y"), None);
     }
 
     #[test]
-    fn only_japanese_and_chinese_are_left_out() {
-        assert!(Lang::Es.is_supported() && Lang::Hi.is_supported());
-        assert!(!Lang::Ja.is_supported() && !Lang::Zh.is_supported());
+    fn only_japanese_is_left_out() {
+        assert!(Lang::Es.is_supported() && Lang::Hi.is_supported() && Lang::Zh.is_supported());
+        assert!(!Lang::Ja.is_supported());
     }
 }

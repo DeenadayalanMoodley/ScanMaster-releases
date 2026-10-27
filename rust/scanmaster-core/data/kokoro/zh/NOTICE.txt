@@ -1,0 +1,9 @@
+Reading data for Kokoro's Chinese phonemiser (built by scripts/build-zh-data.py).
+
+chars.tsv, phrases.tsv  - from pypinyin 0.55.0 (pinyin_dict.json, phrases_dict.json).
+                          MIT License, Copyright (c) 2016 mozillazg, 闲耘. https://github.com/mozillazg/python-pinyin
+words.tsv               - word frequencies from jieba 0.42.1 (dict.txt).
+                          MIT License, Copyright (c) 2013 Sun Junyi. https://github.com/fxsjy/jieba
+
+The pinyin-to-sound tables in src/kokoro/chinese.rs follow misaki (Apache-2.0, hexgrad) which adapts
+pinyin-to-ipa (MIT, Stefan Taubert).

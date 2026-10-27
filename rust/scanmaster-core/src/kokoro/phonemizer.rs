@@ -4,6 +4,8 @@
 //! espeak-ng. Every text first has its numbers, dates and abbreviations
 //! written out (see `normalize`).
 
+use super::bantu::BantuPhonemizer;
+use super::chinese::ChinesePhonemizer;
 use super::espeak_map::{english_fallback, other_language, Espeak};
 use super::g2p::KokoroG2P;
 use super::language::Lang;
@@ -13,6 +15,8 @@ use std::sync::Arc;
 pub struct KokoroPhonemizer {
     lang: Lang,
     english: Option<KokoroG2P>,
+    bantu: Option<BantuPhonemizer>,
+    chinese: Option<ChinesePhonemizer>,
     espeak: Option<Arc<dyn Espeak>>,
 }
 
@@ -28,7 +32,18 @@ impl KokoroPhonemizer {
             if let Some(e) = &espeak {
                 g2p = g2p.with_fallback(english_fallback(e.clone(), lang == Lang::EnGb));
             }
-            return Ok(Self { lang, english: Some(g2p), espeak });
+            return Ok(Self { lang, english: Some(g2p), bantu: None, chinese: None, espeak });
+        }
+        if lang == Lang::Zh {
+            // Latin words inside Chinese text are said in English.
+            let mut english = super::load_bundled_g2p_for(false)?;
+            if let Some(e) = &espeak {
+                english = english.with_fallback(english_fallback(e.clone(), false));
+            }
+            return Ok(Self { lang, english: None, bantu: None, chinese: Some(ChinesePhonemizer::new(Some(english))), espeak });
+        }
+        if lang.is_bantu() {
+            return Ok(Self { lang, english: None, bantu: Some(BantuPhonemizer::new(lang)?), chinese: None, espeak: None });
         }
         if espeak.is_none() {
             return Err(format!(
@@ -36,7 +51,7 @@ impl KokoroPhonemizer {
                 lang.display_name()
             ));
         }
-        Ok(Self { lang, english: None, espeak })
+        Ok(Self { lang, english: None, bantu: None, chinese: None, espeak })
     }
 
     pub fn lang(&self) -> Lang {
@@ -46,6 +61,12 @@ impl KokoroPhonemizer {
     /// Kokoro's phonemes for `text`.
     pub fn phonemize(&self, text: &str) -> String {
         let text = normalize(text, self.lang);
+        if let Some(bantu) = &self.bantu {
+            return bantu.phonemize(&text);
+        }
+        if let Some(chinese) = &self.chinese {
+            return chinese.phonemize(&text);
+        }
         match (&self.english, &self.espeak) {
             (Some(g2p), _) => g2p.phonemize(&text),
             (None, Some(espeak)) => other_language(espeak.as_ref(), self.lang, &text),

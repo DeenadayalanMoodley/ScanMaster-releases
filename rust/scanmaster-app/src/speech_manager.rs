@@ -418,7 +418,8 @@ fn split_into_pause_chunks(text: &str) -> Vec<(i32, i32, bool)> {
             continue;
         }
         let next_is_space = units.get(i + 1).map(|&u| u == b' ' as u16 || u == b'\t' as u16).unwrap_or(true);
-        if matches!(ch, '.' | '!' | '?') && next_is_space {
+        // Full-width sentence ends (Chinese, Japanese, Hindi) need no space after them.
+        if matches!(ch, '。' | '！' | '？' | '।') || (matches!(ch, '.' | '!' | '?') && next_is_space) {
             let end = i + 1;
             chunks.push((chunk_start as i32, end as i32, false));
             chunk_start = end;
@@ -1752,7 +1753,7 @@ impl LoadedNeural {
                 }
                 let inference = crate::kokoro_inference::KokoroInference::load(&model, &voices)?;
                 let resolved_voice_id = voice_id
-                    .filter(|id| inference.voice_ids().contains(id))
+                    .filter(|id| inference.voice_ids().contains(&scanmaster_core::kokoro::language::Lang::model_voice(id)))
                     .map(str::to_string)
                     .unwrap_or_else(|| inference.voice_ids().first().copied().unwrap_or("af_heart").to_string());
                 let lang = scanmaster_core::kokoro::language::Lang::of_voice(&resolved_voice_id)
@@ -1817,7 +1818,7 @@ impl LoadedNeural {
                 for (i, sentence) in sentences.iter().enumerate() {
                     let pieces = kokoro_phoneme_pieces(phonemizer, sentence);
                     for (j, phonemes) in pieces.iter().enumerate() {
-                        let piece = inference.synthesize(phonemes, voice_id, speed)?;
+                        let piece = inference.synthesize(phonemes, scanmaster_core::kokoro::language::Lang::model_voice(voice_id), speed)?;
                         pcm.extend(trim_silence(piece, RATE, Vec::new()).0);
                         let gap = if j + 1 < pieces.len() {
                             0.12
@@ -1846,11 +1847,13 @@ impl LoadedNeural {
     /// voice) or `voice` isn't one of this engine's voices.
     pub(crate) fn set_voice(&mut self, home_dir: &str, voice: &str) -> bool {
         match self {
-            LoadedNeural::Kokoro { inference, voice_id, .. } => {
+            LoadedNeural::Kokoro { inference, voice_id, phonemizer } => {
                 if voice_id == voice {
                     return true;
                 }
-                if !inference.voice_ids().contains(&voice) {
+                // A voice that reads another language needs that language's phonemiser: load again.
+                let same_language = scanmaster_core::kokoro::language::Lang::of_voice(voice) == Some(phonemizer.lang());
+                if !same_language || !inference.voice_ids().contains(&scanmaster_core::kokoro::language::Lang::model_voice(voice)) {
                     return false;
                 }
                 *voice_id = voice.to_string();
@@ -1891,6 +1894,13 @@ pub(crate) fn kokoro_voice_ids(speech_dir: &std::path::Path) -> Vec<String> {
         .filter(|id| scanmaster_core::kokoro::language::Lang::of_voice(id).is_some_and(|l| l.is_supported()))
         .map(str::to_string)
         .collect();
+    // The Spanish, Italian and Portuguese voices can also read isiZulu, isiXhosa and Setswana (approximately).
+    let bantu: Vec<String> = ids
+        .iter()
+        .filter(|id| scanmaster_core::kokoro::language::Lang::BANTU_BASE_VOICES.contains(&id.as_str()))
+        .flat_map(|id| ["zu", "xh", "tn"].map(|code| format!("{id}@{code}")))
+        .collect();
+    ids.extend(bantu);
     ids.sort_unstable();
     ids
 }
@@ -1912,8 +1922,10 @@ fn kokoro_phoneme_pieces(g2p: &scanmaster_core::kokoro::KokoroPhonemizer, text: 
             .filter(|&i| !text[..i].trim().is_empty() && !text[i..].trim().is_empty())
             .min_by_key(|&i| i.abs_diff(mid))
     };
-    let cut = cut_after(&|c| matches!(c, ',' | ';' | ':' | '–' | '—'))
-        .or_else(|| cut_after(&|c| c.is_whitespace()));
+    let cut = cut_after(&|c| matches!(c, ',' | ';' | ':' | '–' | '—' | '，' | '；' | '：' | '、'))
+        .or_else(|| cut_after(&|c| c.is_whitespace()))
+        // Chinese has no spaces: cut between two characters near the middle.
+        .or_else(|| cut_after(&|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
     match cut {
         Some(i) => {
             let mut out = kokoro_phoneme_pieces(g2p, text[..i].trim());
@@ -2926,6 +2938,10 @@ mod kokoro_tests {
             ("hf_alpha", "hi", "नमस्ते, आप कैसे हैं? आज २७ अक्टूबर है।"),
             ("if_sara", "it", "Ciao, come stai? Oggi è il 27/10/2026 e siamo a Roma."),
             ("pf_dora", "pt", "Olá, tudo bem? Hoje é 27/10/2026 e estamos em São Paulo."),
+            ("zf_xiaoxiao", "zh", "你好，世界。今天是2026年10月27日，现在3:45。我喜欢吃苹果，价格是50%的折扣，一共¥100。"),
+            ("if_sara@zu", "zu", "Sawubona, unjani? Namuhla mhlaka-27 ku-Okthoba 2026, ngineminyaka engu-12."),
+            ("ef_dora@xh", "xh", "Molo, unjani? Namhlanje ngumhla wama-27 kuOktobha 2026."),
+            ("pm_alex@tn", "tn", "Dumela, o tsogile jang? Gompieno ke la 27 Diphalane 2026."),
         ];
         for (voice, name, text) in samples {
             let mut model = LoadedNeural::load(NeuralEngine::Kokoro, &home, Some(voice)).unwrap();
