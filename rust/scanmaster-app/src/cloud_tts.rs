@@ -137,7 +137,12 @@ pub(crate) fn fetch_voices(p: &CloudProvider) -> Result<Vec<CloudVoice>, String>
 pub(crate) fn synthesize(p: &CloudProvider, voice: &str, text: &str, rate: i32) -> Result<(Vec<f32>, u32), String> {
     let mut pcm = Vec::new();
     let mut sample_rate = 24000;
-    for piece in core::split_text(text, p.kind.max_bytes()) {
+    let text = core::speakable(text);
+    // Nothing but quotation marks: nothing to say, so a moment of silence rather than an error.
+    if text.trim().is_empty() {
+        return Ok((vec![0.0; 2400], sample_rate));
+    }
+    for piece in core::split_text(&text, p.kind.max_bytes()) {
         let req = core::synth_request(p, voice, &piece, rate)?;
         let mut delay = 1;
         let mut attempt = 1;

@@ -100,6 +100,11 @@ pub(crate) const SS_ID_PAN_SLIDER: i32 = 4240;
 pub(crate) const SS_ID_PAN_LABEL: i32 = 4241;
 pub(crate) const SS_ID_ELEM_PAN_SLIDER: i32 = 4242;
 pub(crate) const SS_ID_ELEM_PAN_LABEL: i32 = 4243;
+/// Speaks a sample in the voice, rate, pan and effects chosen for the element (before they are saved).
+pub(crate) const SS_ID_ELEM_TEST_BTN: i32 = 4244;
+/// Move the Element box to the next or previous Speaker style, for setting up one voice per speaker.
+pub(crate) const SS_ID_ELEM_NEXT_SPEAKER_BTN: i32 = 4245;
+pub(crate) const SS_ID_ELEM_PREV_SPEAKER_BTN: i32 = 4246;
 
 /// The words for a pan slider position: "Centre", "Left 30%", "Right 70%".
 pub(crate) fn pan_text(position: i32) -> String {
@@ -424,12 +429,15 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
         100, 38, 220, 200, SS_ID_ELEM_COMBO);
     populate_elem_combo(hwnd);
     elem_group.push(elem_combo);
+    elem_group.push(framework::control(hwnd, instance, &button_class, "Pre&vious Speaker", framework::PUSHBUTTON_STYLE, 330, 36, 150, 24, SS_ID_ELEM_PREV_SPEAKER_BTN));
+    elem_group.push(framework::control(hwnd, instance, &button_class, "Ne&xt Speaker", framework::PUSHBUTTON_STYLE, 486, 36, 130, 24, SS_ID_ELEM_NEXT_SPEAKER_BTN));
 
     elem_group.push(framework::control(hwnd, instance, &static_class, "Spea&ker:", 0, 24, 68, 70, 18, 0));
     let elem_voice_combo = framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
         100, 66, 300, 200, SS_ID_ELEM_VOICE_COMBO);
     elem_group.push(elem_voice_combo);
+    elem_group.push(framework::control(hwnd, instance, &button_class, "&Test Voice", framework::PUSHBUTTON_STYLE, 410, 65, 110, 24, SS_ID_ELEM_TEST_BTN));
 
     elem_group.push(framework::control(hwnd, instance, &static_class, "&Rate:", 0, 24, 96, 70, 18, 0));
     let elem_rate_slider = framework::control(hwnd, instance, &trackbar_class, "",
@@ -1027,6 +1035,87 @@ fn do_elem_list_selection_changed(hwnd: HWND) {
             }
         }
         load_elem_controls_for(hwnd, &element);
+    }
+}
+
+/// The Speaker styles in the Element box, in order.
+fn speaker_style_indices() -> Vec<usize> {
+    CURRENT_ELEM_NAMES.with(|c| {
+        c.borrow().iter().enumerate().filter(|(_, n)| n.to_lowercase().starts_with("speaker")).map(|(i, _)| i).collect()
+    })
+}
+
+/// Next Speaker / Previous Speaker: the Element box moves to the next (or previous) Speaker style,
+/// wrapping round, and its saved settings load. From any other element it goes to the first (or
+/// last) Speaker. Focus goes to the Speaker voice box, ready to choose that speaker's voice.
+fn do_elem_move_speaker(hwnd: HWND, forward: bool) {
+    let speakers = speaker_style_indices();
+    if speakers.is_empty() {
+        crate::announce_for_screen_reader("There are no Speaker styles.".to_string());
+        return;
+    }
+    let current = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
+        GetDlgItem(Some(hwnd), SS_ID_ELEM_COMBO).ok().map(|c| SendMessageW(c, CB_GETCURSEL, None, None).0).unwrap_or(-1)
+    };
+    let position = speakers.iter().position(|&i| i as isize == current);
+    let target = match (position, forward) {
+        (Some(p), true) => speakers[(p + 1) % speakers.len()],
+        (Some(p), false) => speakers[(p + speakers.len() - 1) % speakers.len()],
+        (None, true) => speakers.iter().copied().find(|&i| i as isize > current).unwrap_or(speakers[0]),
+        (None, false) => speakers.iter().copied().rev().find(|&i| (i as isize) < current).unwrap_or(speakers[speakers.len() - 1]),
+    };
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_SETCURSEL};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_ELEM_COMBO) {
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(target)), None);
+        }
+    }
+    if let Some(name) = selected_elem_name(hwnd) {
+        load_elem_controls_for(hwnd, &name);
+        let voice = selected_elem_voice_label(hwnd);
+        crate::announce_for_screen_reader(format!("{name}, {voice}"));
+    }
+    framework::focus_control(hwnd, SS_ID_ELEM_VOICE_COMBO);
+}
+
+/// The text of the Speaker voice box's selection.
+fn selected_elem_voice_label(hwnd: HWND) -> String {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL, CB_GETLBTEXT};
+        let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_ELEM_VOICE_COMBO) else { return String::new() };
+        let sel = SendMessageW(combo, CB_GETCURSEL, None, None).0;
+        if sel < 0 {
+            return String::new();
+        }
+        let mut buf = [0u16; 256];
+        let len = SendMessageW(combo, CB_GETLBTEXT, Some(windows::Win32::Foundation::WPARAM(sel as usize)), Some(windows::Win32::Foundation::LPARAM(buf.as_mut_ptr() as isize))).0.max(0) as usize;
+        String::from_utf16_lossy(&buf[..len.min(buf.len())])
+    }
+}
+
+/// Test Voice in the Document Elements tab: says a sample in the voice, rate, pan and effects set here.
+/// "(use profile default)" tests the voice chosen in the profile.
+fn do_elem_test(hwnd: HWND) {
+    let element = selected_elem_name(hwnd).unwrap_or_default();
+    let (engine, voice) = {
+        let id = selected_elem_voice_id(hwnd);
+        if id.is_empty() {
+            (get_selected_engine(hwnd), get_selected_voice_id(hwnd))
+        } else {
+            let engine = VOICE_IDS.with(|c| c.borrow().iter().find(|(_, v)| *v == id).map(|(e, _)| e.clone()));
+            (engine, Some(id))
+        }
+    };
+    let effects = CURRENT_ELEM_EFFECTS.with(|c| *c.borrow());
+    let rate = slider_get(hwnd, SS_ID_ELEM_RATE_SLIDER);
+    let pan = pan_of_position(slider_get(hwnd, SS_ID_ELEM_PAN_SLIDER));
+    let text = if element.is_empty() { "This is a test of the selected voice.".to_string() } else { format!("{element}. This is a test of this voice.") };
+    match voice {
+        Some(id) => crate::speech_manager::test_voice_styled(engine.as_deref().unwrap_or("sapi5"), &id, &text, effects, Some(rate).filter(|&r| r != 0), pan),
+        None => {
+            let _ = crate::speak_text_via_main(&text);
+        }
     }
 }
 
@@ -1676,6 +1765,9 @@ unsafe extern "system" fn speech_wndproc(
                 SS_ID_ELEM_COMBO if code == 1 => {
                     if let Some(elem) = selected_elem_name(hwnd) { load_elem_controls_for(hwnd, &elem); }
                 }
+                SS_ID_ELEM_TEST_BTN => do_elem_test(hwnd),
+                SS_ID_ELEM_NEXT_SPEAKER_BTN => do_elem_move_speaker(hwnd, true),
+                SS_ID_ELEM_PREV_SPEAKER_BTN => do_elem_move_speaker(hwnd, false),
                 SS_ID_ELEM_SAVE_BTN => do_elem_save(hwnd),
                 SS_ID_ELEM_RESET_BTN => reset_elem_controls(hwnd),
                 SS_ID_ELEM_DELETE_BTN => do_elem_delete(hwnd),

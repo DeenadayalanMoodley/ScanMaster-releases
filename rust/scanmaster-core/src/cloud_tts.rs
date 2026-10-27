@@ -629,6 +629,21 @@ pub fn error_message(body: &[u8]) -> String {
     if trimmed.chars().count() <= 200 { trimmed.to_string() } else { format!("{}…", trimmed.chars().take(200).collect::<String>()) }
 }
 
+/// `text` as it should be sent to a voice service: quotation marks and markup symbols are
+/// dropped, because the services read them aloud ("quote", "asterisk"). A quotation mark
+/// becomes a space, so the words either side stay apart; apostrophes in words are kept.
+pub fn speakable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '"' | '“' | '”' | '„' | '‟' | '«' | '»' | '‹' | '›' | '「' | '」' | '『' | '』' | '〝' | '〞' | '＂' => out.push(' '),
+            '*' | '_' | '~' | '`' | '^' | '|' | '\\' | '#' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// `text` in pieces of at most `max_bytes`, cut at sentence ends where
 /// possible (else between words, else anywhere).
 pub fn split_text(text: &str, max_bytes: usize) -> Vec<String> {
@@ -797,6 +812,13 @@ mod tests {
         assert!(ids.contains(&"gb_jane_neutral") && ids.contains(&"abc-123"), "{ids:?}");
         let fallback = parse_voices(Kind::Mistral, b"{}").unwrap();
         assert!(fallback.iter().any(|x| x.id == "voice_478"), "an unknown shape keeps the documented voices");
+    }
+
+    #[test]
+    fn quotation_marks_and_markup_are_not_sent_to_be_read_aloud() {
+        assert_eq!(speakable("He said \"hello\" and “bye”."), "He said  hello  and  bye .");
+        assert_eq!(speakable("It's *bold* and don’t"), "It's  bold  and don’t");
+        assert_eq!(speakable("\"\"").trim(), "");
     }
 
     #[test]

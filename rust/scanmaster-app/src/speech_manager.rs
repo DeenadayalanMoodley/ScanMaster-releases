@@ -765,6 +765,11 @@ fn plan_pieces(
 /// they can be heard before they're saved. Test Voice used to speak
 /// straight through the voice, without any effects.
 pub(crate) fn test_voice(engine: &str, voice_id: &str, text: &str, effects: scanmaster_core::audio_effects::VoiceEffectSettings) {
+    test_voice_styled(engine, voice_id, text, effects, None, 0.0);
+}
+
+/// `test_voice` with a document element's own rate (None = the profile's) and pan.
+pub(crate) fn test_voice_styled(engine: &str, voice_id: &str, text: &str, effects: scanmaster_core::audio_effects::VoiceEffectSettings, block_rate: Option<i32>, pan: f32) {
     let mut output = live_speech_output();
     output.set_effects(Some(effects));
     let rate = SPEECH_RATE.with(|c| c.get());
@@ -774,13 +779,13 @@ pub(crate) fn test_voice(engine: &str, voice_id: &str, text: &str, effects: scan
         rel_start: 0,
         rel_end: text.encode_utf16().count() as i32,
         voice_id: Some(voice_id.to_string()),
-        rate: None,
+        rate: block_rate,
         pause_before_ms: 0,
         pause_after_ms: 0,
         effects: Default::default(),
         math: None,
         say: None,
-        pan: 0.0,
+        pan,
     };
     let text = text.to_string();
     std::thread::spawn(move || speak_multi_engine_with_tracking(engine, text, 0, 0, cancel, output, rate, vec![block]));
