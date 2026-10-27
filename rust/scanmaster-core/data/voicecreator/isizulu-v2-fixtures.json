@@ -1,0 +1,166 @@
+[
+  {
+    "text": "0",
+    "spoken": "iqanda"
+  },
+  {
+    "text": "1 2 3",
+    "spoken": "kunye kubili kuthathu"
+  },
+  {
+    "text": "10 11 15",
+    "spoken": "ishumi ishumi nanye ishumi nanhlanu"
+  },
+  {
+    "text": "21 27 30 31",
+    "spoken": "amashumi amabili nanye amashumi amabili nesikhombisa amashumi amathathu amashumi amathathu nanye"
+  },
+  {
+    "text": "99",
+    "spoken": "amashumi ayisishiyagalolunye nesishiyagalolunye"
+  },
+  {
+    "text": "100",
+    "spoken": "kunye iqanda iqanda"
+  },
+  {
+    "text": "0123",
+    "spoken": "iqanda kunye kubili kuthathu"
+  },
+  {
+    "text": "12.5",
+    "spoken": null
+  },
+  {
+    "text": "1,234",
+    "spoken": null
+  },
+  {
+    "text": "2026-10-25",
+    "spoken": null
+  },
+  {
+    "text": "08:30",
+    "spoken": null
+  },
+  {
+    "text": "R5",
+    "spoken": null
+  },
+  {
+    "text": "5kg",
+    "spoken": null
+  },
+  {
+    "text": "USA",
+    "spoken": null
+  },
+  {
+    "text": "Dr. Mkhize",
+    "spoken": "udokotela Mkhize",
+    "overrides": [
+      {
+        "Text": "Dr.",
+        "SpokenText": "udokotela",
+        "Pronunciation": "",
+        "Evidence": "Synthetic expansion fixture; not native certification",
+        "Reviewer": "Test",
+        "Reviewed": true
+      }
+    ]
+  },
+  {
+    "text": "AM",
+    "spoken": "ekuseni",
+    "overrides": [
+      {
+        "Text": "AM",
+        "SpokenText": "ekuseni",
+        "Pronunciation": "",
+        "Evidence": "Test fixture following Mozilla examples",
+        "Reviewer": "Test",
+        "Reviewed": true
+      }
+    ]
+  },
+  {
+    "text": "AM",
+    "spoken": null,
+    "overrides": [
+      {
+        "Text": "AM",
+        "SpokenText": "ekuseni",
+        "Pronunciation": "",
+        "Evidence": "Unreviewed draft",
+        "Reviewer": "",
+        "Reviewed": false
+      }
+    ]
+  },
+  {
+    "text": "sawubona muntu",
+    "phones": "sáwuɓɔna múntʼu",
+    "overrides": [
+      {
+        "Text": "sawubona",
+        "SpokenText": "",
+        "Pronunciation": "a",
+        "Evidence": "Synthetic precedence test",
+        "Reviewer": "Test",
+        "Reviewed": true
+      },
+      {
+        "Text": "sawubona muntu",
+        "SpokenText": "",
+        "Pronunciation": "sáwuɓɔna múntʼu",
+        "Evidence": "Synthetic tone marks for representation testing only; NOT a verified isiZulu tone transcription",
+        "Reviewer": "Test",
+        "Reviewed": true
+      }
+    ]
+  },
+  {
+    "text": "sawubona",
+    "phones": "sàwuɓɔnaː",
+    "overrides": [
+      {
+        "Text": "sawubona",
+        "SpokenText": "",
+        "Pronunciation": "sàwuɓɔnaː",
+        "Evidence": "Synthetic low tone/length marks, not a verified pronunciation",
+        "Reviewer": "Test",
+        "Reviewed": true
+      }
+    ]
+  },
+  {
+    "text": "café",
+    "phones": "kafe",
+    "overrides": [
+      {
+        "Text": "café",
+        "SpokenText": "",
+        "Pronunciation": "kafe",
+        "Evidence": "Synthetic loanword override fixture",
+        "Reviewer": "Test",
+        "Reviewed": true
+      }
+    ]
+  },
+  {
+    "text": ".5",
+    "spoken": null
+  },
+  {
+    "text": "5 kg",
+    "spoken": null
+  },
+  {
+    "text": "R 5",
+    "spoken": null
+  },
+  {
+    "text": "5 min",
+    "spoken": null
+  }
+]

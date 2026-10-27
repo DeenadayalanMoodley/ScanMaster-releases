@@ -1,0 +1,1363 @@
+{
+  "SchemaVersion": 1,
+  "Engine": "isixhosa-nwu-v1",
+  "Language": "xh-ZA",
+  "Source": "https://github.com/NWU-MuST/za_lex/tree/master/data/xho",
+  "License": "CC BY 3.0",
+  "SourceSha256": "ed9de198e806cf020d23eff7b341e394c51c8bc6a4827d6404198f049c023b0a",
+  "Rules": [
+    {
+      "Input": "nyh",
+      "Output": "ɲʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "tsh",
+      "Output": "t͡ʃʼ",
+      "Before": "n",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "tsh",
+      "Output": "t͡ʃʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "tyh",
+      "Output": "cʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "bh",
+      "Output": "bʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "ch",
+      "Output": "ǀʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "dl",
+      "Output": "ɮ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "dy",
+      "Output": "ɟ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "gc",
+      "Output": "ɡ͡ǀ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "gq",
+      "Output": "ɡ͡ǃ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "gr",
+      "Output": "ɣ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "gx",
+      "Output": "ɡ͡ǁ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "hl",
+      "Output": "ɬ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "kh",
+      "Output": "kʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "kr",
+      "Output": "k͡xʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "a",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "b",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "c",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "d",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "e",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "f",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "g",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "h",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "i",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "j",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "k",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "m",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "n",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "o",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "p",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "q",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "r",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "s",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "t",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "u",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "v",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "w",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "x",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "y",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "z",
+      "Reprocess": false
+    },
+    {
+      "Input": "mh",
+      "Output": "mʰ",
+      "Before": "",
+      "After": "$",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "a",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "b",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "c",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "d",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "e",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "f",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "g",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "h",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "i",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "j",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "k",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "m",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "n",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "o",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "p",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "q",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "r",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "s",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "t",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "u",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "v",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "w",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "x",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "y",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "z",
+      "Reprocess": false
+    },
+    {
+      "Input": "nh",
+      "Output": "nʰ",
+      "Before": "",
+      "After": "$",
+      "Reprocess": false
+    },
+    {
+      "Input": "ny",
+      "Output": "ɲ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "ph",
+      "Output": "pʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "qh",
+      "Output": "ǃʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "rh",
+      "Output": "x",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "sh",
+      "Output": "ʃ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "th",
+      "Output": "tʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "tl",
+      "Output": "t͡ɬʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "ts",
+      "Output": "t͡sʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "ty",
+      "Output": "cʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "vh",
+      "Output": "v",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "xh",
+      "Output": "ǁʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "kc",
+      "Output": "c",
+      "Before": "",
+      "After": "",
+      "Reprocess": true
+    },
+    {
+      "Input": "kq",
+      "Output": "q",
+      "Before": "",
+      "After": "",
+      "Reprocess": true
+    },
+    {
+      "Input": "kx",
+      "Output": "x",
+      "Before": "",
+      "After": "",
+      "Reprocess": true
+    },
+    {
+      "Input": "hh",
+      "Output": "h",
+      "Before": "",
+      "After": "",
+      "Reprocess": true
+    },
+    {
+      "Input": "qg",
+      "Output": "gq",
+      "Before": "",
+      "After": "",
+      "Reprocess": true
+    },
+    {
+      "Input": "a",
+      "Output": "a",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "b",
+      "Output": "ɓ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "c",
+      "Output": "ǀ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "d",
+      "Output": "d",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "e",
+      "Output": "ɛ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "f",
+      "Output": "f",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "g",
+      "Output": "ɡ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "h",
+      "Output": "h",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "i",
+      "Output": "i",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "j",
+      "Output": "d͡ʒ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "k",
+      "Output": "kʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "l",
+      "Output": "l",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "m",
+      "Output": "m",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "n",
+      "Output": "ŋ",
+      "Before": "",
+      "After": "g",
+      "Reprocess": false
+    },
+    {
+      "Input": "n",
+      "Output": "n",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "o",
+      "Output": "ɔ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "p",
+      "Output": "pʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "q",
+      "Output": "ǃ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "r",
+      "Output": "r",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "s",
+      "Output": "s",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "t",
+      "Output": "tʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "u",
+      "Output": "u",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "v",
+      "Output": "v",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "w",
+      "Output": "w",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "x",
+      "Output": "ǁ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "y",
+      "Output": "j",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "z",
+      "Output": "z",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    }
+  ],
+  "PostRules": [
+    {
+      "Input": "sf",
+      "Output": "saf",
+      "Before": "a",
+      "After": "a",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sɛf",
+      "Before": "a",
+      "After": "ɛ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sif",
+      "Before": "a",
+      "After": "i",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sɔf",
+      "Before": "a",
+      "After": "ɔ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "suf",
+      "Before": "a",
+      "After": "u",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "a",
+      "After": "s",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "a",
+      "After": "v",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "a",
+      "After": "w",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "a",
+      "After": "n",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "a",
+      "After": "p",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "a",
+      "After": "ʰ",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "a",
+      "After": "ʼ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "saf",
+      "Before": "ɛ",
+      "After": "a",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sɛf",
+      "Before": "ɛ",
+      "After": "ɛ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sif",
+      "Before": "ɛ",
+      "After": "i",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sɔf",
+      "Before": "ɛ",
+      "After": "ɔ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "suf",
+      "Before": "ɛ",
+      "After": "u",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɛ",
+      "After": "s",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɛ",
+      "After": "v",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɛ",
+      "After": "w",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɛ",
+      "After": "n",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɛ",
+      "After": "p",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɛ",
+      "After": "ʰ",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɛ",
+      "After": "ʼ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "saf",
+      "Before": "i",
+      "After": "a",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sɛf",
+      "Before": "i",
+      "After": "ɛ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sif",
+      "Before": "i",
+      "After": "i",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sɔf",
+      "Before": "i",
+      "After": "ɔ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "suf",
+      "Before": "i",
+      "After": "u",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "i",
+      "After": "s",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "i",
+      "After": "v",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "i",
+      "After": "w",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "i",
+      "After": "n",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "i",
+      "After": "p",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "i",
+      "After": "ʰ",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "i",
+      "After": "ʼ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "saf",
+      "Before": "ɔ",
+      "After": "a",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sɛf",
+      "Before": "ɔ",
+      "After": "ɛ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sif",
+      "Before": "ɔ",
+      "After": "i",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sɔf",
+      "Before": "ɔ",
+      "After": "ɔ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "suf",
+      "Before": "ɔ",
+      "After": "u",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɔ",
+      "After": "s",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɔ",
+      "After": "v",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɔ",
+      "After": "w",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɔ",
+      "After": "n",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɔ",
+      "After": "p",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɔ",
+      "After": "ʰ",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "ɔ",
+      "After": "ʼ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "saf",
+      "Before": "u",
+      "After": "a",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sɛf",
+      "Before": "u",
+      "After": "ɛ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sif",
+      "Before": "u",
+      "After": "i",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "sɔf",
+      "Before": "u",
+      "After": "ɔ",
+      "AtEnd": false
+    },
+    {
+      "Input": "sf",
+      "Output": "suf",
+      "Before": "u",
+      "After": "u",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "u",
+      "After": "s",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "u",
+      "After": "v",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "u",
+      "After": "w",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "u",
+      "After": "n",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "u",
+      "After": "p",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "u",
+      "After": "ʰ",
+      "AtEnd": false
+    },
+    {
+      "Input": "j",
+      "Output": "ji",
+      "Before": "u",
+      "After": "ʼ",
+      "AtEnd": false
+    },
+    {
+      "Input": "dh",
+      "Output": "d",
+      "Before": "",
+      "After": "a",
+      "AtEnd": false
+    },
+    {
+      "Input": "dh",
+      "Output": "d",
+      "Before": "",
+      "After": "ɛ",
+      "AtEnd": false
+    },
+    {
+      "Input": "dh",
+      "Output": "d",
+      "Before": "",
+      "After": "i",
+      "AtEnd": false
+    },
+    {
+      "Input": "dh",
+      "Output": "d",
+      "Before": "",
+      "After": "ɔ",
+      "AtEnd": false
+    },
+    {
+      "Input": "dh",
+      "Output": "d",
+      "Before": "",
+      "After": "u",
+      "AtEnd": false
+    },
+    {
+      "Input": "jh",
+      "Output": "j",
+      "Before": "",
+      "After": "a",
+      "AtEnd": false
+    },
+    {
+      "Input": "jh",
+      "Output": "j",
+      "Before": "",
+      "After": "ɛ",
+      "AtEnd": false
+    },
+    {
+      "Input": "jh",
+      "Output": "j",
+      "Before": "",
+      "After": "i",
+      "AtEnd": false
+    },
+    {
+      "Input": "jh",
+      "Output": "j",
+      "Before": "",
+      "After": "ɔ",
+      "AtEnd": false
+    },
+    {
+      "Input": "jh",
+      "Output": "j",
+      "Before": "",
+      "After": "u",
+      "AtEnd": false
+    },
+    {
+      "Input": "zh",
+      "Output": "z",
+      "Before": "",
+      "After": "a",
+      "AtEnd": false
+    },
+    {
+      "Input": "zh",
+      "Output": "z",
+      "Before": "",
+      "After": "ɛ",
+      "AtEnd": false
+    },
+    {
+      "Input": "zh",
+      "Output": "z",
+      "Before": "",
+      "After": "i",
+      "AtEnd": false
+    },
+    {
+      "Input": "zh",
+      "Output": "z",
+      "Before": "",
+      "After": "ɔ",
+      "AtEnd": false
+    },
+    {
+      "Input": "zh",
+      "Output": "z",
+      "Before": "",
+      "After": "u",
+      "AtEnd": false
+    },
+    {
+      "Input": "ɡ͡ǁh",
+      "Output": "ɡ͡ǁ",
+      "Before": "",
+      "After": "a",
+      "AtEnd": false
+    },
+    {
+      "Input": "ɡ͡ǁh",
+      "Output": "ɡ͡ǁ",
+      "Before": "",
+      "After": "ɛ",
+      "AtEnd": false
+    },
+    {
+      "Input": "ɡ͡ǁh",
+      "Output": "ɡ͡ǁ",
+      "Before": "",
+      "After": "i",
+      "AtEnd": false
+    },
+    {
+      "Input": "ɡ͡ǁh",
+      "Output": "ɡ͡ǁ",
+      "Before": "",
+      "After": "ɔ",
+      "AtEnd": false
+    },
+    {
+      "Input": "ɡ͡ǁh",
+      "Output": "ɡ͡ǁ",
+      "Before": "",
+      "After": "u",
+      "AtEnd": false
+    },
+    {
+      "Input": "hm",
+      "Output": "m",
+      "Before": "",
+      "After": "",
+      "AtEnd": false
+    },
+    {
+      "Input": "kʼɡ",
+      "Output": "k͡xʼ",
+      "Before": "",
+      "After": "",
+      "AtEnd": false
+    },
+    {
+      "Input": "ŋɡ",
+      "Output": "ŋ",
+      "Before": "",
+      "After": "",
+      "AtEnd": true
+    }
+  ]
+}

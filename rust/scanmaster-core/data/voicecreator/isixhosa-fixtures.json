@@ -1,0 +1,138 @@
+[
+  {
+    "text": "Molo.",
+    "phones": "mɔlɔ ."
+  },
+  {
+    "text": "Molweni!",
+    "phones": "mɔlwɛni !"
+  },
+  {
+    "text": "isiXhosa",
+    "phones": "isiǁʰɔsa"
+  },
+  {
+    "text": "Ndiyabulela.",
+    "phones": "ndijaɓulɛla ."
+  },
+  {
+    "text": "Uxolo.",
+    "phones": "uǁɔlɔ ."
+  },
+  {
+    "text": "Unjani?",
+    "phones": "und͡ʒani ?"
+  },
+  {
+    "text": "c ch gc q qh gq x xh gx",
+    "phones": "ǀ ǀʰ ɡ͡ǀ ǃ ǃʰ ɡ͡ǃ ǁ ǁʰ ɡ͡ǁ"
+  },
+  {
+    "text": "nc nq nx ngc ngq ngx",
+    "phones": "nǀ nǃ nǁ ŋɡ͡ǀ ŋɡ͡ǃ ŋɡ͡ǁ"
+  },
+  {
+    "text": "nch nqh nxh",
+    "phones": "nǀʰ nǃʰ nǁʰ"
+  },
+  {
+    "text": "bh b mb",
+    "phones": "bʰ ɓ mɓ"
+  },
+  {
+    "text": "ty tyh dy ny nyh",
+    "phones": "cʼ cʰ ɟ ɲ ɲʰ"
+  },
+  {
+    "text": "rh gr kr",
+    "phones": "x ɣ k͡xʼ"
+  },
+  {
+    "text": "mh nh mhl nhl",
+    "phones": "mʰ nʰ mɬ nɬ"
+  },
+  {
+    "text": "mha mhe mhi mho mhu nha nhe nhi nho nhu",
+    "phones": "mʰa mʰɛ mʰi mʰɔ mʰu nʰa nʰɛ nʰi nʰɔ nʰu"
+  },
+  {
+    "text": "tsh ntsha ntsh",
+    "phones": "t͡ʃʰ nt͡ʃʼa nt͡ʃʼ"
+  },
+  {
+    "text": "ph th kh tl ts sh hl dl vh",
+    "phones": "pʰ tʰ kʰ t͡ɬʼ t͡sʼ ʃ ɬ ɮ v"
+  },
+  {
+    "text": "ng ngq nga ngc ngx",
+    "phones": "ŋ ŋɡ͡ǃ ŋɡa ŋɡ͡ǀ ŋɡ͡ǁ"
+  },
+  {
+    "text": "kc kq kx kch kqh kxh qg hh hhh",
+    "phones": "ǀ ǃ ǁ ǀʰ ǃʰ ǁʰ ɡ͡ǃ h h"
+  },
+  {
+    "text": "mhhl nhhl ngqg",
+    "phones": "mʰɬ nʰɬ ŋɡ͡ǃɡ"
+  },
+  {
+    "text": "aa ee ii oo uu ll mm",
+    "phones": "aa ɛɛ ii ɔɔ uu ll mm"
+  },
+  {
+    "text": "asfa esfe isfi osfo usfu",
+    "phones": "asafa ɛsɛfɛ isifi ɔsɔfɔ usufu"
+  },
+  {
+    "text": "ayva eywa iyna oypa uypha",
+    "phones": "ajiva ɛjiwa ijina ɔjipʼa ujipʰa"
+  },
+  {
+    "text": "adha ajha azha agxha",
+    "phones": "ada ad͡ʒha aza aɡ͡ǁa"
+  },
+  {
+    "text": "hma hm kga kg ng",
+    "phones": "ma m k͡xʼa k͡xʼ ŋ"
+  },
+  {
+    "text": "(ISIXHOSA)",
+    "phones": "isiǁʰɔsa"
+  },
+  {
+    "text": "  molo   uxolo  ",
+    "phones": "mɔlɔ uǁɔlɔ"
+  },
+  {
+    "text": "ewe hayi enkosi",
+    "phones": "ɛwɛ haji ɛnkʼɔsi"
+  },
+  {
+    "text": "123",
+    "phones": null
+  },
+  {
+    "text": "café",
+    "phones": null
+  },
+  {
+    "text": "Zulu🙂",
+    "phones": null
+  },
+  {
+    "text": "sawu-bona",
+    "phones": null
+  },
+  {
+    "text": "abc_",
+    "phones": null
+  },
+  {
+    "text": "u'ntu",
+    "phones": null
+  },
+  {
+    "text": "21 kg",
+    "phones": null
+  }
+]

@@ -1,0 +1,50 @@
+SETSWANA PHONEMISER - setswana-nwu-v1
+
+Pronunciation source: NWU-MuST za_lex data/tsn, CC BY 3.0.
+https://github.com/NWU-MuST/za_lex/tree/master/data/tsn
+Original author: Daniel van Niekerk. Original ICU source is preserved in
+setswana-icu.txt; see setswana-COPYRIGHT.txt for the complete data attribution.
+Source SHA-256: e904f1bb7e8566fd5750f77813079e1c3825a58259f09e813112ea5962b0ecdd
+Port: C#, Python and Rust. The rule order, cursor spelling rewrites and the
+contextual s rule are preserved. Input is lowercased and normalized to NFC;
+output is Unicode NFD IPA. ê, ô and š are accepted in composed/decomposed form.
+One intentional safety difference: upstream q/x deletion is not used in unseen
+words. Those words fail explicitly until a reviewed pronunciation is supplied.
+Apostrophes/hyphens and foreign accents likewise need reviewed entries/phrases.
+
+The unmarked e/o vowels follow the broad NWU inventory; the frontend does not
+predict the vowel distinctions or tone absent from ordinary writing. Written
+ê/ô distinctions are respected. This is not an automatic tone model. Reviewed
+contextual IPA can carry tone and vowel length into training and playback.
+
+Text handling has independent Setswana data, not Nguni number words or joins.
+Counting 0-999 uses standalone/constructed counting forms. Thousands and millions
+are composed through 999999999 with the conjunction le and scale forms. Larger
+and leading-zero integers use digit reading, up to 64 digits. Fractional digits
+retain zeros. Both dot/comma are decimal; only spaces group thousands.
+Dates use ISO or explicit day/month/four-digit-year conventions. Time, currency,
+percent and supported duration symbols use technical labels before the number;
+they do not claim natural sentence-level noun agreement or idiomatic time.
+Currencies R/ZAR and P/BWP are labels only: no conversions are performed.
+The currency and counting constructions require independent native review.
+
+Counting sources (terminology/conventions adapted, no copied lesson prose):
+UNISA Theme 3, Numbers, Days, Months and Quantities:
+https://unisa.ac.za/static/corporate_web/Content/UnisaOpen/freeOnlineCourse/PDF/Setswana/Learn%20online%20Setswana%20-%20Theme%203.pdf
+NWU Language Directorate multilingual booklet, counting section:
+https://services.nwu.ac.za/sites/services.nwu.ac.za/files/files/language-directorate/multilingual_language_booklet.pdf
+Identifying and naming number digits in Setswana, SA Journal of African Languages:
+https://doi.org/10.1080/02572117.2024.2322306
+DSAC Multilingual Mathematics Dictionary (decimal terminology/zero):
+https://www.dsac.gov.za/sites/default/files/2024-10/Multilingual%20Mathematics%20Dictionary%20Grade%20R%20-%206.pdf
+DBE CAPS Setswana Home Language (time terminology and sk. abbreviation):
+https://www.education.gov.za/Portals/0/CD/National%20Curriculum%20Statements%20and%20Vocational/CAPS%20SETSWANA%20HL%20GRADES%20R-3%20FS.pdf
+Months: Unicode CLDR tn.xml, Unicode-3.0 (see UNICODE-LICENSE.txt):
+https://github.com/unicode-org/cldr/blob/main/common/main/tn.xml
+Source locale hash is recorded in setswana-text.json.
+
+Profiles tn-ZA and tn-BW select the same broad baseline, with separate project
+dialect/review metadata. This does not certify South African/Botswana varieties.
+Changing dialect reopens reviewed evidence. No native-reviewed annotations or
+real trained Setswana voice were supplied or fabricated during implementation.
+Independent native listening and manual NVDA acceptance remain outstanding.

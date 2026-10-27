@@ -1709,7 +1709,7 @@ pub(crate) enum LoadedNeural {
     },
     Kokoro {
         inference: crate::kokoro_inference::KokoroInference,
-        g2p: scanmaster_core::kokoro::KokoroG2P,
+        phonemizer: scanmaster_core::kokoro::KokoroPhonemizer,
         voice_id: String,
     },
     Supertonic {
@@ -1755,8 +1755,14 @@ impl LoadedNeural {
                     .filter(|id| inference.voice_ids().contains(id))
                     .map(str::to_string)
                     .unwrap_or_else(|| inference.voice_ids().first().copied().unwrap_or("af_heart").to_string());
-                let g2p = scanmaster_core::kokoro::load_bundled_g2p()?;
-                Ok(LoadedNeural::Kokoro { inference, g2p, voice_id: resolved_voice_id })
+                let lang = scanmaster_core::kokoro::language::Lang::of_voice(&resolved_voice_id)
+                    .ok_or_else(|| format!("{resolved_voice_id} is not a Kokoro voice ScanMaster knows."))?;
+                // espeak-ng comes with the Piper add-on; Kokoro uses it for non-English voices and for English words its dictionary lacks.
+                let piper_dir = std::path::Path::new(home_dir).join("speech").join("piper");
+                let espeak: Option<std::sync::Arc<dyn scanmaster_core::kokoro::espeak_map::Espeak>> =
+                    crate::kokoro_espeak::KokoroEspeak::in_dir(&piper_dir).map(|e| std::sync::Arc::new(e) as _);
+                let phonemizer = scanmaster_core::kokoro::KokoroPhonemizer::new(lang, espeak)?;
+                Ok(LoadedNeural::Kokoro { inference, phonemizer, voice_id: resolved_voice_id })
             }
             NeuralEngine::Supertonic => {
                 let speech_dir = std::path::Path::new(home_dir).join("speech");
@@ -1795,7 +1801,7 @@ impl LoadedNeural {
                 }
                 Ok((pcm, inference.sample_rate()))
             }
-            LoadedNeural::Kokoro { inference, g2p, voice_id } => {
+            LoadedNeural::Kokoro { inference, phonemizer, voice_id } => {
                 // A sentence at a time, as Piper does: Kokoro takes at most
                 // 510 phonemes per call and used to cut a longer paragraph
                 // off there. A sentence that is still too long is split at
@@ -1809,7 +1815,7 @@ impl LoadedNeural {
                 let mut pcm = Vec::new();
                 let sentences = sentences(text);
                 for (i, sentence) in sentences.iter().enumerate() {
-                    let pieces = kokoro_phoneme_pieces(g2p, sentence);
+                    let pieces = kokoro_phoneme_pieces(phonemizer, sentence);
                     for (j, phonemes) in pieces.iter().enumerate() {
                         let piece = inference.synthesize(phonemes, voice_id, speed)?;
                         pcm.extend(trim_silence(piece, RATE, Vec::new()).0);
@@ -1874,10 +1880,25 @@ pub(crate) fn sentences(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The Kokoro voices ScanMaster can speak, sorted: every voice in the pack whose language it can
+/// phonemise (all but Japanese and Chinese).
+pub(crate) fn kokoro_voice_ids(speech_dir: &std::path::Path) -> Vec<String> {
+    let voices = speech_dir.join("kokoro").join("voices-v1.0.bin");
+    let Ok(pack) = scanmaster_core::kokoro::KokoroVoicePack::load(&voices) else { return Vec::new() };
+    let mut ids: Vec<String> = pack
+        .voice_ids()
+        .into_iter()
+        .filter(|id| scanmaster_core::kokoro::language::Lang::of_voice(id).is_some_and(|l| l.is_supported()))
+        .map(str::to_string)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// Kokoro's phonemes for `text` in pieces it can take in one call (at most
 /// 510 phonemes): split at the comma, semicolon, colon or dash nearest the
 /// middle, or else between the words nearest the middle, until each fits.
-fn kokoro_phoneme_pieces(g2p: &scanmaster_core::kokoro::KokoroG2P, text: &str) -> Vec<String> {
+fn kokoro_phoneme_pieces(g2p: &scanmaster_core::kokoro::KokoroPhonemizer, text: &str) -> Vec<String> {
     const MAX: usize = 500;
     let phonemes = g2p.phonemize(text);
     if phonemes.chars().count() <= MAX {
@@ -2389,14 +2410,9 @@ pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
         let kokoro_voices = speech_dir.join("kokoro").join("voices-v1.0.bin");
         if kokoro_model.exists() {
             if let Ok(pack) = scanmaster_core::kokoro::KokoroVoicePack::load(&kokoro_voices) {
-                let mut ids: Vec<&str> = pack
-                    .voice_ids()
-                    .into_iter()
-                    .filter(|id| matches!(&id[..id.len().min(2)], "af" | "am" | "bf" | "bm"))
-                    .collect();
-                ids.sort_unstable();
-                for id in ids {
-                    out.push((format!("{id} (Kokoro)"), id.to_string()));
+                let _ = &pack;
+                for id in kokoro_voice_ids(&speech_dir) {
+                    out.push((format!("{id} (Kokoro)"), id));
                 }
             }
         }
@@ -2453,15 +2469,8 @@ pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
                 "piper" => piper_voice_ids(&speech_dir).into_iter().map(|id| (id.clone(), id)).collect(),
                 "supertonic" => supertonic_voice_ids(&speech_dir).into_iter().map(|id| (id.clone(), id)).collect(),
                 _ => {
-                    let model = speech_dir.join("kokoro").join("kokoro-v1.0.onnx");
-                    let voices = speech_dir.join("kokoro").join("voices-v1.0.bin");
-                    if !model.exists() { return Vec::new(); }
-                    let Ok(pack) = scanmaster_core::kokoro::KokoroVoicePack::load(&voices) else { return Vec::new() };
-                    let mut ids: Vec<&str> = pack.voice_ids().into_iter()
-                        .filter(|id| matches!(&id[..id.len().min(2)], "af" | "am" | "bf" | "bm"))
-                        .collect();
-                    ids.sort_unstable();
-                    ids.into_iter().map(|id| (id.to_string(), id.to_string())).collect()
+                    if !speech_dir.join("kokoro").join("kokoro-v1.0.onnx").exists() { return Vec::new(); }
+                    kokoro_voice_ids(&speech_dir).into_iter().map(|id| (id.clone(), id)).collect()
                 }
             }
         }
@@ -2900,6 +2909,63 @@ mod kokoro_tests {
         assert!(l_secs > s_secs * ratio * 0.7, "long paragraph cut short");
         assert!(longest_inner_gap(&l_pcm, rate) < 0.8);
         std::fs::write(std::env::temp_dir().join("kokoro_long.wav"), scanmaster_core::audio_export::write_wav(&l_pcm, rate)).unwrap();
+    }
+
+    /// Real Kokoro model + espeak-ng: each language's voice speaks a sample
+    /// with a date; the audio is written to SM_KOKORO_OUT (or the temp dir).
+    #[test]
+    #[ignore]
+    fn kokoro_speaks_every_language() {
+        let Ok(home) = std::env::var("SM_KOKORO_HOME") else { return };
+        let out = std::path::PathBuf::from(std::env::var("SM_KOKORO_OUT").unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned()));
+        let samples = [
+            ("af_heart", "en_us", "Doctor Smith met us on October 27, 2026 at 3:45 pm. It cost $5.50."),
+            ("bf_emma", "en_gb", "The meeting is on 27/10/2026 at half past nine."),
+            ("ef_dora", "es", "Hola, ¿cómo estás? Hoy es 27/10/2026 y estamos en Madrid."),
+            ("ff_siwis", "fr", "Bonjour, comment allez-vous ? Nous sommes le 27/10/2026 à Paris."),
+            ("hf_alpha", "hi", "नमस्ते, आप कैसे हैं? आज २७ अक्टूबर है।"),
+            ("if_sara", "it", "Ciao, come stai? Oggi è il 27/10/2026 e siamo a Roma."),
+            ("pf_dora", "pt", "Olá, tudo bem? Hoje é 27/10/2026 e estamos em São Paulo."),
+        ];
+        for (voice, name, text) in samples {
+            let mut model = LoadedNeural::load(NeuralEngine::Kokoro, &home, Some(voice)).unwrap();
+            let (pcm, rate) = model.synthesize(text, 0).unwrap();
+            let secs = pcm.len() as f64 / rate as f64;
+            println!("{voice}: {secs:.1}s for {} characters", text.chars().count());
+            assert!(secs > 1.5 && pcm.iter().any(|s| s.abs() > 0.05), "{voice} said nothing");
+            std::fs::write(out.join(format!("kokoro_{name}.wav")), scanmaster_core::audio_export::write_wav(&pcm, rate)).unwrap();
+        }
+    }
+
+    /// Real espeak-ng (needs SM_KOKORO_HOME holding speech\piper with the
+    /// Piper add-on installed): every language's phonemiser says a sample
+    /// text with a date, and every phoneme it produces is one Kokoro knows.
+    #[test]
+    #[ignore]
+    fn kokoro_phonemises_every_supported_language_with_real_espeak() {
+        use scanmaster_core::kokoro::language::Lang;
+        let Ok(home) = std::env::var("SM_KOKORO_HOME") else { return };
+        let piper = std::path::Path::new(&home).join("speech").join("piper");
+        let samples = [
+            (Lang::EnUs, "Dr. Smith met Zorblax on October 27, 2026 at 3:45 pm. It cost $5.50, or 12% more."),
+            (Lang::EnGb, "The schedule changed on 27/10/2026; Zorblax was not told."),
+            (Lang::Es, "Hola, ¿cómo estás? El 27/10/2026 llegamos a Madrid, y cuesta 5 euros."),
+            (Lang::Fr, "Bonjour, comment allez-vous ? Le 27/10/2026, nous sommes arrivés à Paris."),
+            (Lang::Hi, "नमस्ते, आप कैसे हैं? आज २७ अक्टूबर है।"),
+            (Lang::It, "Ciao, come stai? Il 27/10/2026 siamo arrivati a Roma."),
+            (Lang::PtBr, "Olá, tudo bem? Em 27/10/2026 chegamos a São Paulo."),
+        ];
+        for (lang, text) in samples {
+            let espeak: std::sync::Arc<dyn scanmaster_core::kokoro::espeak_map::Espeak> =
+                std::sync::Arc::new(crate::kokoro_espeak::KokoroEspeak::in_dir(&piper).expect("Piper add-on with espeak-ng"));
+            let p = scanmaster_core::kokoro::KokoroPhonemizer::new(lang, Some(espeak)).unwrap();
+            let ps = p.phonemize(text);
+            println!("{lang:?}: {ps}");
+            let ids = scanmaster_core::kokoro::vocab::tokenize(&ps);
+            let dropped: Vec<char> = ps.chars().filter(|c| scanmaster_core::kokoro::vocab::tokenize(&c.to_string()).is_empty()).collect();
+            println!("   {} phonemes, unknown to Kokoro: {dropped:?}", ids.len());
+            assert!(!ps.contains('❓') && ids.len() > 10, "{lang:?}: {ps}");
+        }
     }
 }
 

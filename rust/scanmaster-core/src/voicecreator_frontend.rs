@@ -17,7 +17,7 @@ pub struct VoiceCreatorFrontend {
 }
 struct Phrase { tokens: Vec<String>, spoken: String, phones: String }
 fn validate_text_data(data: &Value, language: &str, large: bool) -> Result<(), String> {
-    if data["Mode"].as_str() != Some(if large { "nguni-text-v2" } else { "nguni-text-v1" }) || data["Language"].as_str() != Some(language)
+    if data["Mode"].as_str() != Some(if language == "tn" { "setswana-text-v1" } else if large { "nguni-text-v2" } else { "nguni-text-v1" }) || data["Language"].as_str() != Some(language)
         || data["Digits"].as_array().map(Vec::len) != Some(10) || data["Months"].as_array().map(Vec::len) != Some(12) { return Err("Text normalization mismatch".into()); }
     for key in ["Digits", "Months"] {
         if data[key].as_array().unwrap().iter().any(|v| v.as_str().is_none_or(|s| s.is_empty())) { return Err("Invalid text labels".into()); }
@@ -57,7 +57,7 @@ fn text_number(token: &str, data: &Value) -> Option<String> {
             let append = |out: &mut String, text: &str, prefix: &str, link: Option<&str>| {
                 if out.is_empty() { out.push_str(text); }
                 else {
-                    let joined = link.map(str::to_string).unwrap_or_else(|| if text.starts_with('i') { format!("ne{}", &text[1..]) } else if text.starts_with('a') { format!("na{}", &text[1..]) } else { format!("na{text}") });
+                    let joined = link.map(str::to_string).unwrap_or_else(|| if let Some(join) = data["JoinWord"].as_str() { format!("{join} {text}") } else if text.starts_with('i') { format!("ne{}", &text[1..]) } else if text.starts_with('a') { format!("na{}", &text[1..]) } else { format!("na{text}") });
                     out.push(' '); out.push_str(prefix); out.push_str(&joined);
                 }
             };
@@ -83,6 +83,7 @@ static EXPANSION_PATTERNS: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| [
     r"^[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+(?:[.,][0-9]+)?$",
     r"^([0-9]*)[.,]([0-9]+)$",
     r"^([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)([AaPp][Mm])$",
+    r"^(BWP|ZAR|P|R)[ ]*([+\-−]?(?:[0-9]+(?:[ .,\u00a0\u202f][0-9]+)*|[.,][0-9]+))$",
 ].iter().map(|p| regex::Regex::new(p).unwrap()).collect());
 fn text_expand(token: &str, data: &Value) -> Option<String> {
     let re = &EXPANSION_PATTERNS;
@@ -111,7 +112,7 @@ fn text_expand(token: &str, data: &Value) -> Option<String> {
         if h > 23 || minute > 59 || s > 59 { return None; }
         return Some(format!("{} {} {} {}{}", data["Labels"]["Hour"].as_str()?, text_number(&h.to_string(), data)?, data["Labels"]["Minute"].as_str()?, text_number(&minute.to_string(), data)?, if m.get(3).is_some() { format!(" {} {}", data["Labels"]["Second"].as_str()?, text_number(&s.to_string(), data)?) } else { String::new() }));
     }
-    if let Some(m) = re[3].captures(token) {
+    if let Some(m) = re[if data["Language"].as_str() == Some("tn") { 8 } else { 3 }].captures(token) {
         return Some(format!("{} {}", data["Currencies"][&m[1]].as_str()?, text_expand(&m[2], data)?));
     }
     if let Some(m) = re[4].captures(token) {
@@ -139,17 +140,17 @@ impl VoiceCreatorFrontend {
         let root: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let engine = root["engine"].as_str().ok_or("Missing frontend engine")?;
         let rules = match engine {
-            "isizulu-nwu-v1" | "isizulu-nwu-v2" | "isizulu-nwu-v3" | "isizulu-nwu-v4" | "isixhosa-nwu-v1" | "isixhosa-nwu-v2" | "isixhosa-nwu-v3" => {
+            "isizulu-nwu-v1" | "isizulu-nwu-v2" | "isizulu-nwu-v3" | "isizulu-nwu-v4" | "isixhosa-nwu-v1" | "isixhosa-nwu-v2" | "isixhosa-nwu-v3" | "setswana-nwu-v1" => {
                 let language = root["Language"].as_str().unwrap_or("").to_lowercase();
-                let allowed = if engine.starts_with("isixhosa-") { ["xh", "xh-za"] } else { ["zu", "zu-za"] };
+                let allowed: &[&str] = if engine == "setswana-nwu-v1" { &["tn", "tn-za", "tn-bw", "tsn"] } else if engine.starts_with("isixhosa-") { &["xh", "xh-za"] } else { &["zu", "zu-za"] };
                 if !allowed.contains(&language.as_str()) { return Err("Frontend language mismatch".into()); }
                 let mut rules = Vec::new();
                 for r in root["rules"].as_array().ok_or("Missing pronunciation rules")? {
                     let get = |k: &str| r[k].as_str().map(str::to_owned).ok_or_else(|| format!("Invalid rule {k}"));
                     let input = get("Input")?;
-                    if input.is_empty() || !input.bytes().all(|b| b.is_ascii_lowercase()) { return Err("Invalid rule input".into()); }
+                    if input.is_empty() || !input.chars().all(|c| c.is_ascii_lowercase() || engine == "setswana-nwu-v1" && "êôš".contains(c)) { return Err("Invalid rule input".into()); }
                     let output = get("Output")?;
-                    let reprocess = engine.starts_with("isixhosa-") && r["Reprocess"].as_bool().ok_or("Missing rewrite flag")?;
+                    let reprocess = (engine.starts_with("isixhosa-") || engine == "setswana-nwu-v1") && r["Reprocess"].as_bool().ok_or("Missing rewrite flag")?;
                     if reprocess && (!output.bytes().all(|b| b.is_ascii_lowercase()) || output.len() > input.len()) { return Err("Invalid spelling rewrite".into()); }
                     rules.push((input, output, get("Before")?, get("After")?, reprocess));
                 }
@@ -180,10 +181,10 @@ impl VoiceCreatorFrontend {
             if lexicon.insert(word, phones.clone()).is_some_and(|p| p != phones) { return Err("Conflicting reviewed pronunciations".into()); }
         }
         let mut overrides = Vec::new();
-        let enhanced = matches!(engine, "isizulu-nwu-v3" | "isizulu-nwu-v4" | "isixhosa-nwu-v2" | "isixhosa-nwu-v3");
+        let enhanced = matches!(engine, "isizulu-nwu-v3" | "isizulu-nwu-v4" | "isixhosa-nwu-v2" | "isixhosa-nwu-v3" | "setswana-nwu-v1");
         let normalization = if engine == "isizulu-nwu-v2" || enhanced {
             let n = &root["normalization"];
-            if enhanced { validate_text_data(n, if engine.starts_with("isixhosa-") { "xh" } else { "zu" }, engine == "isizulu-nwu-v4" || engine == "isixhosa-nwu-v3")?; }
+            if enhanced { validate_text_data(n, if engine == "setswana-nwu-v1" { "tn" } else if engine.starts_with("isixhosa-") { "xh" } else { "zu" }, matches!(engine, "isizulu-nwu-v4" | "isixhosa-nwu-v3" | "setswana-nwu-v1"))?; }
             else if n["Mode"].as_str() != Some("counting-0-99-otherwise-digits-v1") || n["Digits"].as_array().map(Vec::len) != Some(10) || !n["Numbers"].is_object() { return Err("Unsupported isiZulu normalization".into()); }
             let mut seen = HashMap::new();
             for e in root["overrides"].as_array().ok_or("Missing text overrides")? {
@@ -193,7 +194,8 @@ impl VoiceCreatorFrontend {
                 let spoken = e["SpokenText"].as_str().ok_or("Missing spoken expansion")?.to_string();
                 let phones: String = e["Pronunciation"].as_str().ok_or("Missing phrase pronunciation")?.nfd().collect();
                 if tokens.is_empty() || tokens.len() > 32 || spoken.trim().is_empty() == phones.trim().is_empty() || e["Evidence"].as_str().unwrap_or("").trim().is_empty() || e["Reviewer"].as_str().unwrap_or("").trim().is_empty() { return Err("Invalid reviewed text override".into()); }
-                if !spoken.is_empty() && !regex::Regex::new(r"^[A-Za-z]+(?: +[A-Za-z]+)*$").unwrap().is_match(&spoken) { return Err("Invalid spoken expansion".into()); }
+                let spoken_pattern = if engine == "setswana-nwu-v1" { r"^[\p{L}\p{M}]+(?: +[\p{L}\p{M}]+)*$" } else { r"^[A-Za-z]+(?: +[A-Za-z]+)*$" };
+                if !spoken.is_empty() && !regex::Regex::new(spoken_pattern).unwrap().is_match(&spoken) { return Err("Invalid spoken expansion".into()); }
                 let value = (spoken.to_lowercase(), phones.clone());
                 if seen.insert(tokens.clone(), value.clone()).is_some_and(|old| old != value) { return Err("Conflicting text overrides".into()); }
                 overrides.push(Phrase { tokens, spoken, phones });
@@ -214,8 +216,11 @@ impl VoiceCreatorFrontend {
 
     fn word(&self, word: &str) -> Option<String> {
         let rules = self.rules.as_ref()?;
-        if word.is_empty() || !word.bytes().all(|c| c.is_ascii_lowercase()) { return None; }
-        let mut word = if self.post_rules.is_some() { word.to_string() } else { word.replace("qg", "gq") };
+        let setswana = self.engine == "setswana-nwu-v1";
+        let normalized: String = word.nfc().collect();
+        let word = normalized.as_str();
+        if word.is_empty() || !word.chars().all(|c| c.is_ascii_lowercase() || setswana && "êôš".contains(c)) || setswana && word.contains(['q','x']) { return None; }
+        let mut word = if self.post_rules.is_some() || setswana { word.to_string() } else { word.replace("qg", "gq") };
         let mut output = String::new();
         let mut i = 0;
         let mut remaining = 2 * word.len() + 1;
@@ -234,7 +239,7 @@ impl VoiceCreatorFrontend {
                     output.push_str(phones); i += input.len();
                 } else { let c = first[i..].chars().next()?; output.push(c); i += c.len_utf8(); }
             }
-        } else {
+        } else if !setswana {
             for vowel in "aɛiɔu".chars() { output = output.replace(&format!("ɡh{vowel}"), &format!("ɡ{vowel}")); }
         }
         Some(output.nfd().collect())
@@ -327,6 +332,26 @@ impl VoiceCreatorFrontend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_setswana_fixtures() {
+        let rules: Value=serde_json::from_str(include_str!("../data/voicecreator/setswana.json")).unwrap();
+        let data: Value=serde_json::from_str(include_str!("../data/voicecreator/setswana-text.json")).unwrap();
+        let base=serde_json::json!({"engine":"setswana-nwu-v1","Language":"tn-ZA","rules":rules["Rules"],"normalization":data,"overrides":[],"entries":[]});
+        let f=VoiceCreatorFrontend::parse(&base.to_string()).unwrap();
+        for source in [include_str!("../data/voicecreator/setswana-fixtures.json"),include_str!("../data/voicecreator/setswana-text-fixtures.json")] {
+            let fixtures:Value=serde_json::from_str(source).unwrap();
+            for fixture in fixtures.as_array().unwrap() {
+                let mut front=base.clone(); front["overrides"]=fixture.get("overrides").cloned().unwrap_or(serde_json::json!([]));
+                let expected=fixture["phones"].as_str().map(|s|s.nfd().collect::<String>()).or_else(||fixture["spoken"].as_str().map(|s|s.split_whitespace().map(|w|f.word(w).unwrap()).collect::<Vec<_>>().join(" ")));
+                let actual=VoiceCreatorFrontend::parse(&front.to_string()).unwrap().phonemize(fixture["text"].as_str().unwrap());
+                match expected {Some(phones)=>assert_eq!(actual.unwrap().concat(),phones,"{}",fixture["text"]),None=>assert!(actual.is_err(),"{}",fixture["text"])}
+            }
+        }
+        for code in ["tn","tn-ZA","tn-BW","tsn"] {let mut front=base.clone();front["Language"]=serde_json::json!(code);assert!(VoiceCreatorFrontend::parse(&front.to_string()).is_ok());}
+        let mut wrong=base.clone(); wrong["Language"]=serde_json::json!("zu-ZA"); assert!(VoiceCreatorFrontend::parse(&wrong.to_string()).is_err());
+        let mut reviewed=base; reviewed["entries"]=serde_json::json!([{"Word":"qx","Pronunciation":"a","Reviewed":true}]);
+        assert_eq!(VoiceCreatorFrontend::parse(&reviewed.to_string()).unwrap().phonemize("qx").unwrap(),vec!["a"]);
+    }
     #[test]
     fn shared_large_number_fixtures() {
         let fixtures: Value = serde_json::from_str(include_str!("../data/voicecreator/nguni-large-number-fixtures.json")).unwrap();

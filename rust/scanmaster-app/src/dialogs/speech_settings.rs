@@ -712,72 +712,28 @@ fn populate_voices(hwnd: HWND) {
         // itself uses for `voice_ids()` - deliberately NOT loading the
         // ~300 MB ONNX model just to populate a list of names in a
         // settings dialog.
-        // Real gap closed here, user-reported: a flat list of all 54
-        // Kokoro voices mixed English in with Spanish/French/Hindi/
-        // Italian/Japanese/Portuguese/Chinese voices, indistinguishable
-        // by anything but the two-letter ID prefix - genuinely misleading
-        // given `KokoroInference`'s own phonemizer
-        // (`scanmaster_core::kokoro::g2p`) is an English-only port (see
-        // that module's own doc comment/`addon_catalog::build_kokoro`'s
-        // description: "English fully supported; other languages ...
-        // unverified") - selecting e.g. `jf_nezumi` (Japanese) would run
-        // real English G2P rules over Japanese-intended input and produce
-        // garbled speech, not a real Japanese voice. Restructured to a
-        // real `Kokoro -> English -> <voice>` branch, filtered to just
-        // the `af_`/`am_` (American English) and `bf_`/`bm_` (British
-        // English) ID prefixes - Kokoro-82M's own real naming convention
-        // (confirmed against the real `voices-v1.0.bin` pack loaded
-        // above the other language prefixes are `ef_`/`em_` Spanish,
-        // `hf_`/`hm_` Hindi, `if_`/`im_` Italian, `jf_`/`jm_` Japanese,
-        // `pf_`/`pm_` Portuguese, `zf_`/`zm_` Chinese). Only one language
-        // branch exists for now since only English has a working
-        // phonemizer at all; a real second branch could be added later if
-        // this port ever gains non-English G2P support, not attempted
-        // here. Sorted alphabetically - `voice_ids()` returns `HashMap`
-        // iteration order, which is unstable/effectively random run to
-        // run, a poor fit for a list a user has to browse and remember.
+        // Kokoro: its voices grouped by language (the first letter of a voice
+        // id says which). Spanish, French, Hindi, Italian and Brazilian
+        // Portuguese are phonemised by espeak-ng (from the Piper add-on);
+        // Japanese and Chinese are not supported yet and are left out.
         if let Ok(app_paths) = crate::app_paths_for_dialogs() {
             let model_dir = app_paths.home_directory.join("speech").join("kokoro");
-            let model = model_dir.join("kokoro-v1.0.onnx");
-            let voices_path = model_dir.join("voices-v1.0.bin");
-            if model.exists() {
-                if let Ok(pack) = scanmaster_core::kokoro::KokoroVoicePack::load(&voices_path) {
-                    let mut english_voices: Vec<&str> = pack.voice_ids().into_iter()
-                        .filter(|id| {
-                            let prefix = &id[..id.len().min(2)];
-                            matches!(prefix, "af" | "am" | "bf" | "bm")
-                        })
-                        .collect();
-                    english_voices.sort_unstable();
-
-                    if !english_voices.is_empty() {
-                        let mut engine_name = framework::to_wide("Kokoro");
-                        let mut item = TVINSERTSTRUCTW::default();
-                        item.hParent = HTREEITEM(0);
-                        item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
-                        item.Anonymous.item.pszText = windows::core::PWSTR(engine_name.as_mut_ptr());
-                        item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
-                        let eng_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize))).0;
-
-                        let mut lang_name = framework::to_wide("English");
-                        let mut lang_item = TVINSERTSTRUCTW::default();
-                        lang_item.hParent = HTREEITEM(eng_handle as isize);
-                        lang_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
-                        lang_item.Anonymous.item.pszText = windows::core::PWSTR(lang_name.as_mut_ptr());
-                        lang_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
-                        let lang_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&lang_item as *const _ as isize))).0;
-
-                        for voice_id in english_voices {
+            if model_dir.join("kokoro-v1.0.onnx").exists() {
+                let mut by_language: std::collections::BTreeMap<&'static str, Vec<String>> = std::collections::BTreeMap::new();
+                for id in crate::speech_manager::kokoro_voice_ids(&app_paths.home_directory.join("speech")) {
+                    if let Some(lang) = scanmaster_core::kokoro::language::Lang::of_voice(&id) {
+                        by_language.entry(lang.display_name()).or_default().push(id);
+                    }
+                }
+                if !by_language.is_empty() {
+                    let root = tree_insert(tree, 0, "Kokoro", -1);
+                    for (language, ids) in by_language {
+                        let parent = tree_insert(tree, root, language, -1);
+                        for voice_id in ids {
                             let index = VOICE_IDS.with(|c| c.borrow().len());
-                            let mut name_w = framework::to_wide(voice_id);
-                            let mut voice_item = TVINSERTSTRUCTW::default();
-                            voice_item.hParent = HTREEITEM(lang_handle as isize);
-                            voice_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
-                            voice_item.Anonymous.item.pszText = windows::core::PWSTR(name_w.as_mut_ptr());
-                            voice_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(index as isize);
-                            let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&voice_item as *const _ as isize)));
-                            VOICE_IDS.with(|c| c.borrow_mut().push(("kokoro".to_string(), voice_id.to_string())));
-                            ALL_VOICES.with(|c| c.borrow_mut().push((voice_id.to_string(), voice_id.to_string())));
+                            tree_insert(tree, parent, &voice_id, index as isize);
+                            VOICE_IDS.with(|c| c.borrow_mut().push(("kokoro".to_string(), voice_id.clone())));
+                            ALL_VOICES.with(|c| c.borrow_mut().push((voice_id.clone(), voice_id)));
                         }
                     }
                 }

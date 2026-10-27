@@ -1,0 +1,304 @@
+{
+  "SchemaVersion": 1,
+  "Engine": "isizulu-nwu-v1",
+  "Language": "zu-ZA",
+  "Source": "https://github.com/NWU-MuST/za_lex/tree/master/data/zul",
+  "License": "CC BY 3.0",
+  "SourceSha256": "56d5a2bb8e6dbc8557b2cf381cd222390929cd9b3533a337d4ea69e69d04ac1a",
+  "Rules": [
+    {
+      "Input": "tsh",
+      "Output": "t͡ʃʼ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "bh",
+      "Output": "b",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "ch",
+      "Output": "ǀʰ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "dl",
+      "Output": "ɮ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "gc",
+      "Output": "ɡ͡ǀ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "gq",
+      "Output": "ɡ͡ǃ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "gx",
+      "Output": "ɡ͡ǁ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "hh",
+      "Output": "ɦ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "hl",
+      "Output": "ɬ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "kh",
+      "Output": "kʰ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "kl",
+      "Output": "k͡ɬʼ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "ny",
+      "Output": "ɲ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "ph",
+      "Output": "pʰ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "qh",
+      "Output": "ǃʰ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "sh",
+      "Output": "ʃ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "th",
+      "Output": "tʰ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "xh",
+      "Output": "ǁʰ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "b",
+      "Output": "b",
+      "Before": "m",
+      "After": ""
+    },
+    {
+      "Input": "s",
+      "Output": "t͡sʼ",
+      "Before": "n",
+      "After": ""
+    },
+    {
+      "Input": "z",
+      "Output": "d͡z",
+      "Before": "n",
+      "After": ""
+    },
+    {
+      "Input": "n",
+      "Output": "ŋ",
+      "Before": "",
+      "After": "g"
+    },
+    {
+      "Input": "n",
+      "Output": "ŋ",
+      "Before": "",
+      "After": "k"
+    },
+    {
+      "Input": "n",
+      "Output": "ɲ",
+      "Before": "",
+      "After": "j"
+    },
+    {
+      "Input": "a",
+      "Output": "a",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "b",
+      "Output": "ɓ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "c",
+      "Output": "ǀ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "d",
+      "Output": "d",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "e",
+      "Output": "ɛ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "f",
+      "Output": "f",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "g",
+      "Output": "ɡ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "h",
+      "Output": "h",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "i",
+      "Output": "i",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "j",
+      "Output": "d͡ʒ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "k",
+      "Output": "k",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "l",
+      "Output": "l",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "m",
+      "Output": "m",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "n",
+      "Output": "n",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "o",
+      "Output": "ɔ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "p",
+      "Output": "pʼ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "q",
+      "Output": "ǃ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "r",
+      "Output": "r",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "s",
+      "Output": "s",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "t",
+      "Output": "tʼ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "u",
+      "Output": "u",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "v",
+      "Output": "v",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "w",
+      "Output": "w",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "x",
+      "Output": "ǁ",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "y",
+      "Output": "j",
+      "Before": "",
+      "After": ""
+    },
+    {
+      "Input": "z",
+      "Output": "z",
+      "Before": "",
+      "After": ""
+    }
+  ]
+}

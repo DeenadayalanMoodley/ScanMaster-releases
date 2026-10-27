@@ -1,0 +1,74 @@
+NGUNI TEXT NORMALIZATION - VERSIONS 1 AND 2
+
+Scope: experimental, context-free counting and technical field reading for
+isiZulu and isiXhosa. This is not a sentence-level morphological or tone model.
+
+Conventions
+Numbers 0-999 use constructed standalone counting forms. Larger integers and
+leading-zero identifiers use digit reading, with at most 64 digits. Hundreds
+combine hundred labels with counting forms; their full combinations have not
+been independently native-reviewed. They must not be treated as noun-class
+agreement rules. A native contributor can override an entire contextual phrase.
+Dot and comma both denote a decimal separator. Spaces/NBSP/narrow NBSP alone
+group thousands (for example 1 234,50). Thus 1,234 is a decimal, not 1234.
+Decimal fractional digits are retained individually, including trailing zeros.
+ISO YYYY-MM-DD and day/month/four-digit-year dates are supported and validated.
+Dates read day, localized month label, year; large years use digit reading.
+Time uses 24-hour HH:mm[:ss], read as explicit hour/minute/second fields, not
+idiomatic "quarter past/to" speech. AM/PM combinations require hours 1-12.
+Units and currency use a label followed by the amount to avoid claiming automatic
+noun-class concord. Unit symbols are case-sensitive. R/ZAR denote South African
+rands. Unsupported currencies, unknown acronyms, ratios, fractions, ranges and
+ambiguous identifiers need reviewed expansions. No currency conversion occurs.
+
+Sources
+Zulu counting conventions (adapted; variants exist):
+https://humanities.nwu.ac.za/sites/humanities.nwu.ac.za/files/files/music/Terminologies/Zulu-Counting.pdf
+Xhosa counting and hundred conjunction examples:
+https://www.education.gov.za/Portals/0/CD/Computer/2012%20ANA%20Grade%202%20IsiXhosa%20Maths%20Memo.pdf
+https://fundawande.org/img/cms/resources/BW%20Gr3%20Xhosa%20TG%20T1%20V3_WEB.pdf
+Zero and mathematical terminology:
+https://www.dsac.gov.za/sites/default/files/2024-10/Multilingual%20Mathematics%20Dictionary%20Grade%20R%20-%206.pdf
+Time field terminology:
+https://fundawande.org/img/cms/resources/BW%20Gr2%20isiXhosa%20LAB%20T3_V3_WEB.pdf
+Abbreviations and measurement terminology adapted from Mozilla localization guides:
+https://mozilla-l10n.github.io/styleguides/xh/
+https://mozilla-l10n.github.io/styleguides/zu/
+Mozilla styleguide contributors; CC BY-SA 4.0. The abbreviation/terminology
+adaptations in these language text tables are shared under the same licence:
+https://creativecommons.org/licenses/by-sa/4.0/
+Changes: speech expansions, lowercasing, technical field reading and table format.
+Month labels: Unicode CLDR xh.xml and zu.xml, downloaded 2026-10-26:
+https://github.com/unicode-org/cldr/tree/main/common/main
+Copyright Unicode, Inc.; Unicode-3.0. See UNICODE-LICENSE.txt.
+Locale source SHA-256 hashes are recorded in each language's text table.
+Code and existing NWU G2P source retain their own licences.
+
+Automatic tone prediction and dialect validation
+Neither the original NWU rules nor these additions predict tone from unmarked
+text. Reviewed phrase IPA may include tone marks and vowel length, preserved
+unchanged in the symbol map. Importing a candidate is not human approval.
+Changing dialect reopens evidence for review. Independent evaluation compares
+supplied references and does not itself certify the contributor or acoustic
+output. No native-speaker annotations or recordings have been fabricated.
+
+Larger numbers - version 2 (isizulu-nwu-v4 / isixhosa-nwu-v3)
+Separate -text-large.json tables preserve all version 1 number readings in older
+voices. The new version composes values through 999999999 using thousand/million
+groups and noun-class forms internal to those scale names. Zero groups are
+omitted; remainders retain their place value. Integers above that ceiling and
+leading-zero identifiers retain digit reading, up to 64 digits. Fractional digits
+remain individual digits. Signed values, currency amounts and date years use the
+same versioned integer function. This is constructed counting, not automatic
+agreement with arbitrary surrounding nouns; native review remains required.
+Examples used to check scale/conjunction conventions include:
+Zulu 14712 (thousand + hundred + tens):
+https://www.ombudcouncil.org.za/wp-content/uploads/2024/07/Ombud-Council-PAIA-Manual-030724-ISIZULU.pdf
+Xhosa thousands and place-value concords:
+https://www.wrc.org.za/wp-content/uploads/mdocs/TT-78-96.pdf
+https://www.gardenroute.gov.za/wp-content/uploads/2021/12/2021-11-25-Council-Agenda.pdf
+Research comparing Southern African place-value number names:
+https://journals.co.za/doi/10.1080/18117295.2024.2438452
+Constructed forms beyond those individual examples are candidate generalizations,
+not a native-reviewed corpus. Billions are not assigned a scale name: long/short
+scale terminology differs across resources. They fall back to explicit digits.

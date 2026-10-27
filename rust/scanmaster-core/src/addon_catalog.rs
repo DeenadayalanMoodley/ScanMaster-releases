@@ -132,7 +132,7 @@ fn build_kokoro() -> AddonDescriptor {
         id: "kokoro".to_string(),
         display_name: "Kokoro Neural TTS".to_string(),
         category: AddonCategory::SpeechEngine,
-        description: "Offline neural voices, 54 voices across US/GB English and other languages (English fully supported; other languages use the underlying model's own phonemes and are unverified). Downloads on demand instead of shipping in the installer.".to_string(),
+        description: "Offline neural voices in American and British English, Spanish, French, Hindi, Italian and Brazilian Portuguese (Japanese and Chinese are not offered yet). The non-English voices need the Piper add-on, which brings espeak-ng. Downloads on demand instead of shipping in the installer.".to_string(),
         root_dir: "speech/kokoro".to_string(),
         files: vec![
             AddonFile::new("kokoro-v1.0.onnx", format!("{BASE_URL}kokoro-v1.0.onnx"), "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5"),

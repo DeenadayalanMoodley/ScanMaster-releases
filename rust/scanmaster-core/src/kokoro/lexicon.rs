@@ -108,6 +108,8 @@ fn double_consonant_ing_re() -> &'static fancy_regex::Regex {
 pub struct KokoroLexicon {
     golds: HashMap<String, LexiconEntry>,
     silvers: HashMap<String, LexiconEntry>,
+    /// British English: other suffix sounds (-es, -ed, -ing), no flapped t.
+    british: bool,
 }
 
 fn currencies() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
@@ -144,7 +146,12 @@ fn lexicon_ords() -> &'static HashSet<u32> {
 
 impl KokoroLexicon {
     pub fn new(golds: HashMap<String, LexiconEntry>, silvers: HashMap<String, LexiconEntry>) -> Self {
-        Self { golds, silvers }
+        Self { golds, silvers, british: false }
+    }
+
+    /// The lexicon for British English (misaki's `gb_*` dictionaries).
+    pub fn new_british(golds: HashMap<String, LexiconEntry>, silvers: HashMap<String, LexiconEntry>) -> Self {
+        Self { golds, silvers, british: true }
     }
 
     pub fn get_nnp(&self, word: &str) -> (Option<String>, i32) {
@@ -298,7 +305,7 @@ impl KokoroLexicon {
         (Some(apply_stress(ps.as_deref(), stress)), rating)
     }
 
-    fn s_verb(stem: Option<&str>) -> Option<String> {
+    fn s_verb(&self, stem: Option<&str>) -> Option<String> {
         let stem = stem?;
         if stem.is_empty() {
             return None;
@@ -308,7 +315,7 @@ impl KokoroLexicon {
             return Some(format!("{stem}s"));
         }
         if "szʃʒʧʤ".contains(last) {
-            return Some(format!("{stem}ᵻz"));
+            return Some(format!("{stem}{}z", if self.british { 'ɪ' } else { 'ᵻ' }));
         }
         Some(format!("{stem}z"))
     }
@@ -327,10 +334,10 @@ impl KokoroLexicon {
         };
         let Some(stem) = stem else { return (None, 0) };
         let (stem_ps, rating) = self.lookup(&stem, Some(tag), stress, Some(ctx));
-        (Self::s_verb(stem_ps.as_deref()), rating)
+        (self.s_verb(stem_ps.as_deref()), rating)
     }
 
-    fn ed_verb(stem: Option<&str>) -> Option<String> {
+    fn ed_verb(&self, stem: Option<&str>) -> Option<String> {
         let stem = stem?;
         if stem.is_empty() {
             return None;
@@ -341,12 +348,12 @@ impl KokoroLexicon {
             return Some(format!("{stem}t"));
         }
         if last == 'd' {
-            return Some(format!("{stem}ᵻd"));
+            return Some(format!("{stem}{}d", if self.british { 'ɪ' } else { 'ᵻ' }));
         }
         if last != 't' {
             return Some(format!("{stem}d"));
         }
-        if chars.len() < 2 {
+        if self.british || chars.len() < 2 {
             return Some(format!("{stem}ɪd"));
         }
         if us_taus().contains(&chars[chars.len() - 2]) {
@@ -368,16 +375,20 @@ impl KokoroLexicon {
         };
         let Some(stem) = stem else { return (None, 0) };
         let (stem_ps, rating) = self.lookup(&stem, Some(tag), stress, Some(ctx));
-        (Self::ed_verb(stem_ps.as_deref()), rating)
+        (self.ed_verb(stem_ps.as_deref()), rating)
     }
 
-    fn ing_verb(stem: Option<&str>) -> Option<String> {
+    fn ing_verb(&self, stem: Option<&str>) -> Option<String> {
         let stem = stem?;
         if stem.is_empty() {
             return None;
         }
         let chars: Vec<char> = stem.chars().collect();
-        if chars.len() > 1 && *chars.last().unwrap() == 't' && us_taus().contains(&chars[chars.len() - 2]) {
+        if self.british {
+            if matches!(chars.last(), Some('ə' | 'ː')) {
+                return None;
+            }
+        } else if chars.len() > 1 && *chars.last().unwrap() == 't' && us_taus().contains(&chars[chars.len() - 2]) {
             let without_last: String = chars[..chars.len() - 1].iter().collect();
             return Some(format!("{without_last}ɾɪŋ"));
         }
@@ -398,7 +409,7 @@ impl KokoroLexicon {
         };
         let Some(stem) = stem else { return (None, 0) };
         let (stem_ps, rating) = self.lookup(&stem, Some(tag), stress, Some(ctx));
-        (Self::ing_verb(stem_ps.as_deref()), rating)
+        (self.ing_verb(stem_ps.as_deref()), rating)
     }
 
     pub fn get_word(&self, word: &str, tag: &str, stress: Option<f64>, ctx: &KokoroTokenContext) -> (Option<String>, i32) {
@@ -542,9 +553,9 @@ impl KokoroLexicon {
         let joined = result.iter().map(|(ps, _)| ps.clone().unwrap_or_default()).collect::<Vec<_>>().join(" ");
         let rating = result.iter().map(|(_, r)| *r).min().unwrap_or(0);
         match suffix.as_deref() {
-            Some("s") | Some("'s") => (Self::s_verb(Some(&joined)), rating),
-            Some("ed") | Some("'d") => (Self::ed_verb(Some(&joined)), rating),
-            Some("ing") => (Self::ing_verb(Some(&joined)), rating),
+            Some("s") | Some("'s") => (self.s_verb(Some(&joined)), rating),
+            Some("ed") | Some("'d") => (self.ed_verb(Some(&joined)), rating),
+            Some("ing") => (self.ing_verb(Some(&joined)), rating),
             _ => (Some(joined), rating),
         }
     }

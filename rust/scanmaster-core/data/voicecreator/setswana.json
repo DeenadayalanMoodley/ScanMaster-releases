@@ -1,0 +1,349 @@
+{
+  "SchemaVersion": 1,
+  "Engine": "setswana-nwu-v1",
+  "Language": "tn-ZA",
+  "Source": "https://github.com/NWU-MuST/za_lex/tree/master/data/tsn",
+  "License": "CC BY 3.0",
+  "SourceSha256": "e904f1bb7e8566fd5750f77813079e1c3825a58259f09e813112ea5962b0ecdd",
+  "Rules": [
+    {
+      "Input": "thl",
+      "Output": "tlh",
+      "Before": "",
+      "After": "",
+      "Reprocess": true
+    },
+    {
+      "Input": "tlhl",
+      "Output": "tlh",
+      "Before": "",
+      "After": "",
+      "Reprocess": true
+    },
+    {
+      "Input": "tllh",
+      "Output": "tlh",
+      "Before": "",
+      "After": "",
+      "Reprocess": true
+    },
+    {
+      "Input": "dd",
+      "Output": "d",
+      "Before": "",
+      "After": "",
+      "Reprocess": true
+    },
+    {
+      "Input": "pp",
+      "Output": "p",
+      "Before": "",
+      "After": "",
+      "Reprocess": true
+    },
+    {
+      "Input": "tlh",
+      "Output": "t͡lʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "tsh",
+      "Output": "t͡sʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "tšh",
+      "Output": "t͡ʃʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "kh",
+      "Output": "kʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "kg",
+      "Output": "k͡x",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "ng",
+      "Output": "ŋ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "ny",
+      "Output": "ɲ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "ph",
+      "Output": "pʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "sh",
+      "Output": "ʃ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "th",
+      "Output": "tʰ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "tl",
+      "Output": "t͡lʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "ts",
+      "Output": "t͡sʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "tš",
+      "Output": "t͡ʃʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "a",
+      "Output": "a",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "b",
+      "Output": "b",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "c",
+      "Output": "kʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "d",
+      "Output": "d",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "e",
+      "Output": "ɪ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "ê",
+      "Output": "ɛ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "f",
+      "Output": "f",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "g",
+      "Output": "x",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "h",
+      "Output": "h",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "i",
+      "Output": "i",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "j",
+      "Output": "d͡ʒ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "k",
+      "Output": "kʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "l",
+      "Output": "l",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "m",
+      "Output": "m",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "n",
+      "Output": "n",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "o",
+      "Output": "ʊ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "ô",
+      "Output": "ɔ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "p",
+      "Output": "pʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "q",
+      "Output": "",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "r",
+      "Output": "r",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "s",
+      "Output": "ʃ",
+      "Before": "aɛlɛ",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "s",
+      "Output": "s",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "š",
+      "Output": "ʃ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "t",
+      "Output": "tʼ",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "u",
+      "Output": "u",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "v",
+      "Output": "f",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "w",
+      "Output": "w",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "x",
+      "Output": "",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "y",
+      "Output": "j",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    },
+    {
+      "Input": "z",
+      "Output": "s",
+      "Before": "",
+      "After": "",
+      "Reprocess": false
+    }
+  ],
+  "InputAlphabet": "abcdefghijklmnopqrstuvwxyzêôš",
+  "RejectGraphs": "qx",
+  "Scope": "Broad untoned NWU transcription. Written ê/ô/š are preserved; unmarked vowel quality and tone are not predicted. Unlike upstream deletion rules, q/x require reviewed overrides."
+}

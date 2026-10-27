@@ -53,14 +53,24 @@ enum Word {
     Group(Vec<KokoroToken>),
 }
 
+/// Says a word the dictionary lacks (espeak-ng, when it is installed): its phonemes in Misaki's alphabet.
+pub type WordFallback = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 pub struct KokoroG2P {
     lexicon: KokoroLexicon,
     unk: String,
+    fallback: Option<WordFallback>,
 }
 
 impl KokoroG2P {
     pub fn new(lexicon: KokoroLexicon) -> Self {
-        Self { lexicon, unk: "❓".to_string() }
+        Self { lexicon, unk: "❓".to_string(), fallback: None }
+    }
+
+    /// A way to pronounce words the dictionary does not have (names, new or foreign words).
+    pub fn with_fallback(mut self, fallback: WordFallback) -> Self {
+        self.fallback = Some(fallback);
+        self
     }
 
     // ── Simplified tokenizer (stand-in for spaCy) ──────────────────────
@@ -372,10 +382,13 @@ impl KokoroG2P {
                     Some(ph) => sb.push_str(ph),
                     // A word the dictionary lacks (a name, a coined word) was dropped from the
                     // speech; it is spelled out letter by letter instead.
-                    None => match spell_out(&t.text) {
-                        Some(spelled) => sb.push_str(&spelled),
-                        None => sb.push_str(&self.unk),
-                    },
+                    None => {
+                        let said = self.fallback.as_ref().filter(|_| t.text.chars().any(|c| c.is_alphabetic())).and_then(|f| f(&t.text)).filter(|p| !p.trim().is_empty());
+                        match said.or_else(|| spell_out(&t.text)) {
+                            Some(spelled) => sb.push_str(&spelled),
+                            None => sb.push_str(&self.unk),
+                        }
+                    }
                 }
                 sb.push_str(&t.whitespace);
             }

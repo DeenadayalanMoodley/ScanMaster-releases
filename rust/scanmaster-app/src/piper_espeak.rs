@@ -253,6 +253,39 @@ fn phonemize_on_espeak_thread(
     Ok(sentences)
 }
 
+/// IPA for `text` as one string, with `^` between the halves of diphthongs and affricates and
+/// clauses joined by a space - the form Kokoro's phoneme tables expect. Safe to call from any thread.
+pub fn ipa_with_ties(dll_path: &Path, data_root: &Path, espeak_voice: &str, text: &str) -> Result<String, String> {
+    let dll_path = dll_path.to_path_buf();
+    let data_root = data_root.to_path_buf();
+    let espeak_voice = espeak_voice.to_string();
+    let text = text.to_string();
+    EspeakWorker::get().invoke(move || {
+        ensure_initialized(&dll_path, &data_root)?;
+        let lib = LIB.get().unwrap().as_ref().map_err(|e| e.clone())?;
+        let voice_c = CString::new(espeak_voice.as_str()).map_err(|e| format!("invalid voice name: {e}"))?;
+        if unsafe { (lib.set_voice_by_name)(voice_c.as_ptr()) } != 0 {
+            return Err(format!("espeak-ng: unknown voice '{espeak_voice}'"));
+        }
+        // IPA, with the tie character '^' (bit 7 and the character in bits 8-23).
+        let mode = PHONEMES_IPA | 0x80 | ((b'^' as c_int) << 8);
+        let mut buffer: Vec<u8> = text.as_bytes().to_vec();
+        buffer.push(0);
+        let mut cursor: *const c_void = buffer.as_ptr() as *const c_void;
+        let mut clauses: Vec<String> = Vec::new();
+        while !cursor.is_null() {
+            let result = unsafe { (lib.text_to_phonemes)(&mut cursor, CHARS_UTF8, mode) };
+            if !result.is_null() {
+                let clause = strip_lang_switches(&unsafe { CStr::from_ptr(result) }.to_string_lossy());
+                if !clause.trim().is_empty() {
+                    clauses.push(clause.trim().to_string());
+                }
+            }
+        }
+        Ok(clauses.join(" "))
+    })
+}
+
 /// Strips espeak-ng's `(lang)` inline language-switch markers - direct
 /// port of `PiperPhonemizer`'s `LangSwitchPattern` regex, done with plain
 /// string scanning instead of pulling in a regex dependency for one simple

@@ -16,7 +16,11 @@
 //! the espeak-ng out-of-vocabulary fallback are both out of scope, same as
 //! the C# original.
 
+pub mod espeak_map;
 pub mod g2p;
+pub mod language;
+pub mod normalize;
+pub mod phonemizer;
 pub mod lexicon;
 pub mod lexicon_data;
 pub mod number_words;
@@ -26,6 +30,7 @@ pub mod vocab;
 pub mod voice_pack;
 
 pub use g2p::KokoroG2P;
+pub use phonemizer::KokoroPhonemizer;
 pub use lexicon::KokoroLexicon;
 pub use voice_pack::KokoroVoicePack;
 
@@ -66,6 +71,16 @@ pub fn load_g2p(gold_path: &Path, silver_path: &Path) -> Result<KokoroG2P, Strin
 /// fail with "lexicon file not found" regardless of what a user has or
 /// hasn't downloaded via Plugin Manager.
 pub fn load_bundled_g2p() -> Result<KokoroG2P, String> {
+    load_bundled_g2p_for(false)
+}
+
+/// The bundled dictionaries for American (`false`) or British English (`true`).
+pub fn load_bundled_g2p_for(british: bool) -> Result<KokoroG2P, String> {
+    if british {
+        let golds = lexicon_data::parse(include_str!("../../data/kokoro/gb_gold.json"))?;
+        let silvers = lexicon_data::parse(include_str!("../../data/kokoro/gb_silver.json"))?;
+        return Ok(KokoroG2P::new(KokoroLexicon::new_british(golds, silvers)));
+    }
     let golds = lexicon_data::parse(include_str!("../../data/kokoro/us_gold.json"))?;
     let silvers = lexicon_data::parse(include_str!("../../data/kokoro/us_silver.json"))?;
     Ok(KokoroG2P::new(KokoroLexicon::new(golds, silvers)))

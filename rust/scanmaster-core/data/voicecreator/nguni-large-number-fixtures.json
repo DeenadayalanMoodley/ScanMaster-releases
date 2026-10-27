@@ -1,0 +1,23 @@
+[
+  {"text":"1000", "zu":"inkulungwane", "xh":"iwaka"},
+  {"text":"2000", "zu":"izinkulungwane ezimbili", "xh":"amawaka amabini"},
+  {"text":"12000", "zu":"izinkulungwane eziyishumi nambili", "xh":"amawaka alishumi elinesibini"},
+  {"text":"20000", "zu":"izinkulungwane ezingamashumi amabili", "xh":"amawaka angamashumi amabini"},
+  {"text":"100000", "zu":"izinkulungwane eziyikhulu", "xh":"amawaka alikhulu"},
+  {"text":"1000000", "zu":"isigidi", "xh":"isigidi"},
+  {"text":"2000000", "zu":"izigidi ezimbili", "xh":"izigidi ezimbini"},
+  {"text":"100000000", "zu":"izigidi eziyikhulu", "xh":"izigidi ezilikhulu"},
+  {"text":"14712", "zu":"izinkulungwane eziyishumi nane namakhulu ayisikhombisa neshumi nambili", "xh":"amawaka alishumi elinesine anamakhulu asixhenxe aneshumi elinesibini"},
+  {"text":"12345", "zu":"izinkulungwane eziyishumi nambili namakhulu amathathu namashumi amane nanhlanu", "xh":"amawaka alishumi elinesibini anamakhulu amathathu anamashumi amane anesihlanu"},
+  {"text":"1001", "zu":"inkulungwane nanye", "xh":"iwaka elinanye"},
+  {"text":"1001001", "zu":"isigidi nenkulungwane nanye", "xh":"isigidi esinewaka elinanye"},
+  {"text":"2000001", "zu":"izigidi ezimbili nanye", "xh":"izigidi ezimbini ezinanye"},
+  {"text":"999999999", "zu":"izigidi ezingamakhulu ayisishiyagalolunye namashumi ayisishiyagalolunye nesishiyagalolunye nezinkulungwane ezingamakhulu ayisishiyagalolunye namashumi ayisishiyagalolunye nesishiyagalolunye namakhulu ayisishiyagalolunye namashumi ayisishiyagalolunye nesishiyagalolunye", "xh":"izigidi ezingamakhulu alithoba anamashumi alithoba anethoba ezinamawaka angamakhulu alithoba anamashumi alithoba anethoba anamakhulu alithoba anamashumi alithoba anethoba"},
+  {"text":"1000000000", "zu":"kunye iqanda iqanda iqanda iqanda iqanda iqanda iqanda iqanda iqanda", "xh":"inye iqanda iqanda iqanda iqanda iqanda iqanda iqanda iqanda iqanda"},
+  {"text":"0012345", "zu":"iqanda iqanda kunye kubili kuthathu kune kuhlanu", "xh":"iqanda iqanda inye isibini isithathu isine isihlanu"},
+  {"text":"12 345", "zu":"izinkulungwane eziyishumi nambili namakhulu amathathu namashumi amane nanhlanu", "xh":"amawaka alishumi elinesibini anamakhulu amathathu anamashumi amane anesihlanu"},
+  {"text":"12345,05", "zu":"izinkulungwane eziyishumi nambili namakhulu amathathu namashumi amane nanhlanu iphuzu ledesimali iqanda kuhlanu", "xh":"amawaka alishumi elinesibini anamakhulu amathathu anamashumi amane anesihlanu idesimali iqanda isihlanu"},
+  {"text":"R1 000 000,00", "zu":"irandi isigidi iphuzu ledesimali iqanda iqanda", "xh":"irandi isigidi idesimali iqanda iqanda"},
+  {"text":"-12000", "zu":"susa izinkulungwane eziyishumi nambili", "xh":"thabatha amawaka alishumi elinesibini"},
+  {"text":"2026-10-26", "zu":"amashumi amabili nesithupha okthoba izinkulungwane ezimbili namashumi amabili nesithupha", "xh":"amashumi amabini anesithandathu okthobha amawaka amabini anamashumi amabini anesithandathu"}
+]
