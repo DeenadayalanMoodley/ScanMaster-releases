@@ -1,5 +1,5 @@
 //! Preferences > Cloud TTS: the cloud voice services you have set up. Add one
-//! (OpenAI, ElevenLabs, Azure, Google, Deepgram or any OpenAI-compatible
+//! (OpenAI, ElevenLabs, Azure, Google, Deepgram, Mistral Voxtral or any OpenAI-compatible
 //! server), edit or remove it. Its voices then appear in Speech Settings,
 //! can be saved in speech profiles, and are used for reading and audio
 //! export. Changes are saved as soon as they are made (not on the dialog's OK).
