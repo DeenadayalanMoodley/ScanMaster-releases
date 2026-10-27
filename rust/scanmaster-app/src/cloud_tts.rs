@@ -65,6 +65,11 @@ fn agent(timeout: u64) -> ureq::Agent {
 /// Sends one request: `(status, body)`. The key is taken out of any error
 /// (Google's is part of the address).
 fn send(req: &HttpRequest, key: &str, timeout: u64) -> Result<(u16, Vec<u8>), String> {
+    send_detailed(req, key, timeout).map(|(status, body, _)| (status, body))
+}
+
+/// `send`, also giving the seconds the service asked to wait (`Retry-After`), when it did.
+fn send_detailed(req: &HttpRequest, key: &str, timeout: u64) -> Result<(u16, Vec<u8>, Option<u64>), String> {
     let agent = agent(timeout);
     let hide = |text: String| if key.len() >= 6 { text.replace(key, "…") } else { text };
     let result = if req.method == "GET" {
@@ -82,15 +87,96 @@ fn send(req: &HttpRequest, key: &str, timeout: u64) -> Result<(u16, Vec<u8>), St
     };
     let mut response = result.map_err(|e| hide(e.to_string()))?;
     let status = response.status().as_u16();
+    let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
     // Up to 5 minutes of speech is about 14 MB.
     let body = response.body_mut().with_config().limit(96 * 1024 * 1024).read_to_vec().map_err(|e| hide(e.to_string()))?;
-    Ok((status, body))
+    Ok((status, body, retry_after))
 }
+
+// ── Not asking faster than the service allows ──────────────────────────
+
+/// How many requests to one provider may be in flight at once. Audio export renders several
+/// chapters together and each asks paragraph by paragraph; unchecked, that goes over per-minute quotas.
+const MAX_AT_ONCE: usize = 3;
+
+#[derive(Default)]
+struct Gate {
+    active: usize,
+    resume_at: Option<std::time::Instant>,
+}
+
+static GATES: std::sync::Mutex<Option<std::collections::HashMap<String, Gate>>> = std::sync::Mutex::new(None);
+static GATE_CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// A place in line for a provider; leaving it lets the next request go.
+struct Permit(String);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(gate) = gates.get_or_insert_with(Default::default).get_mut(&self.0) {
+            gate.active = gate.active.saturating_sub(1);
+        }
+        GATE_CHANGED.notify_all();
+    }
+}
+
+/// Waits until a request to `provider` may go (not more than `MAX_AT_ONCE` together, and not
+/// during a cool-down some request started after being told to slow down).
+fn wait_turn(provider: &str) -> Permit {
+    let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let gate = gates.get_or_insert_with(Default::default).entry(provider.to_string()).or_default();
+        let now = std::time::Instant::now();
+        match gate.resume_at {
+            Some(t) if t > now => {
+                let wait = t - now;
+                gates = GATE_CHANGED.wait_timeout(gates, wait).unwrap_or_else(|e| e.into_inner()).0;
+                continue;
+            }
+            _ => {}
+        }
+        if gate.active < MAX_AT_ONCE {
+            gate.active += 1;
+            return Permit(provider.to_string());
+        }
+        gates = GATE_CHANGED.wait_timeout(gates, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
+/// Every request to `provider` waits `seconds` (the service said it is being asked too fast).
+fn cool_down(provider: &str, wait: Duration) {
+    let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+    let gate = gates.get_or_insert_with(Default::default).entry(provider.to_string()).or_default();
+    let until = std::time::Instant::now() + wait;
+    if gate.resume_at.is_none_or(|t| t < until) {
+        gate.resume_at = Some(until);
+    }
+    GATE_CHANGED.notify_all();
+}
+
+/// The pause for `seconds` (the tests do not wait that long).
+fn pause(seconds: u64) -> Duration {
+    if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(seconds) }
+}
+
+/// Seconds to wait after the `attempt`th refusal for asking too fast: what the service asked for,
+/// else 5, 10, 20, 30, then a minute (per-minute quotas clear within that).
+fn rate_limit_wait(attempt: u32, asked: Option<u64>) -> u64 {
+    let schedule = [5u64, 10, 20, 30, 60];
+    asked.unwrap_or(schedule[(attempt as usize - 1).min(schedule.len() - 1)]).clamp(1, 120)
+}
+
+/// Rate-limit refusals tried again before giving up: about ten minutes of patience.
+const RATE_LIMIT_TRIES: u32 = 12;
 
 fn http_error(p: &CloudProvider, status: u16, body: &[u8]) -> String {
     let mut text = format!("{} answered {status}: {}", p.name, core::error_message(body));
     if status == 401 || status == 403 {
         text.push_str(" Check the API key in Preferences > Cloud TTS.");
+    }
+    if status == 429 {
+        text.push_str(" The service kept refusing because it is being asked too often or the quota is used up. ScanMaster waited and tried again for several minutes. Check the quota in the provider's console, then save the audio again: what was already made is kept and is not asked for again.");
     }
     text
 }
@@ -146,18 +232,31 @@ pub(crate) fn synthesize(p: &CloudProvider, voice: &str, text: &str, rate: i32) 
         let req = core::synth_request(p, voice, &piece, rate)?;
         let mut delay = 1;
         let mut attempt = 1;
+        let mut limited = 0;
         let body = loop {
-            let outcome = send(&req, &p.api_key, 90);
-            let retry = match &outcome {
-                Ok((status, _)) => *status == 429 || *status >= 500,
-                Err(_) => true,
+            let outcome = {
+                let _turn = wait_turn(&p.id);
+                send_detailed(&req, &p.api_key, 90)
             };
-            if !retry || attempt == 5 {
+            let (retry, asked) = match &outcome {
+                Ok((429, _, asked)) => (limited + 1 < RATE_LIMIT_TRIES, *asked),
+                Ok((status, _, _)) => (*status >= 500 && attempt < 5, None),
+                Err(_) => (attempt < 5, None),
+            };
+            if !retry {
                 match outcome {
-                    Ok((status, body)) if (200..300).contains(&status) => break body,
-                    Ok((status, body)) => return Err(http_error(p, status, &body)),
+                    Ok((status, body, _)) if (200..300).contains(&status) => break body,
+                    Ok((status, body, _)) => return Err(http_error(p, status, &body)),
                     Err(e) => return Err(format!("{} could not be reached: {e}", p.name)),
                 }
+            }
+            if matches!(outcome, Ok((429, _, _))) {
+                limited += 1;
+                let wait = rate_limit_wait(limited, asked);
+                scanmaster_core::logging::log_warn("Speech", &format!("{}: asked too often (try {limited}), waiting {wait} s", p.name));
+                // Every request to this provider waits, not just this one.
+                cool_down(&p.id, pause(wait));
+                continue;
             }
             scanmaster_core::logging::log_warn("Speech", &format!("{}: try {attempt} of 5 failed, trying again", p.name));
             std::thread::sleep(Duration::from_secs(delay));
@@ -170,6 +269,57 @@ pub(crate) fn synthesize(p: &CloudProvider, voice: &str, text: &str, rate: i32) 
     }
     if pcm.is_empty() {
         return Err(format!("{} sent no audio.", p.name));
+    }
+    Ok((pcm, sample_rate))
+}
+
+// ── Keeping what was paid for ──────────────────────────────────────────
+
+fn cache_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("ScanMaster-cloud-tts-cache")
+}
+
+/// FNV-1a: a hash that stays the same between runs.
+fn fnv(parts: &[&str]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for part in parts {
+        for b in part.bytes().chain(std::iter::once(0)) {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+/// `synthesize`, keeping each answer on disk: asking again for the same words in the same voice
+/// (saving the audio again after a failure) costs nothing and is quick. Files older than a week
+/// are removed.
+pub(crate) fn synthesize_cached(p: &CloudProvider, voice: &str, text: &str, rate: i32) -> Result<(Vec<f32>, u32), String> {
+    static TIDIED: std::sync::Once = std::sync::Once::new();
+    let dir = cache_dir();
+    TIDIED.call_once(|| {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            let week = Duration::from_secs(7 * 24 * 3600);
+            for entry in entries.flatten() {
+                let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > week);
+                if old {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    });
+    let key = fnv(&[&p.id, p.kind.label(), &p.model, &p.endpoint, voice, &rate.to_string(), text]);
+    let path = dir.join(format!("{key:016x}.wav"));
+    if let Ok(bytes) = std::fs::read(&path) {
+        if let Ok(audio) = scanmaster_core::audio_export::read_wav(&bytes) {
+            if !audio.samples.is_empty() {
+                return Ok((audio.samples, audio.sample_rate));
+            }
+        }
+    }
+    let (pcm, sample_rate) = synthesize(p, voice, text, rate)?;
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(&path, scanmaster_core::audio_export::write_wav(&pcm, sample_rate));
     }
     Ok((pcm, sample_rate))
 }
@@ -309,5 +459,38 @@ mod tests {
         assert_eq!(voice_or_first(&p, Some("nova")), "nova");
         assert_eq!(voice_or_first(&p, Some("af_sarah")), "alloy");
         assert_eq!(voice_or_first(&p, None), "alloy");
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::*;
+    use scanmaster_core::cloud_tts::Kind;
+    use test_support::{serve, wav};
+
+    #[test]
+    fn the_wait_after_each_refusal_grows_to_a_minute_unless_the_service_says_otherwise() {
+        assert_eq!(rate_limit_wait(1, None), 5);
+        assert_eq!(rate_limit_wait(3, None), 20);
+        assert_eq!(rate_limit_wait(9, None), 60);
+        assert_eq!(rate_limit_wait(1, Some(7)), 7);
+        assert_eq!(rate_limit_wait(1, Some(100_000)), 120);
+    }
+
+    #[test]
+    fn a_quota_refusal_is_tried_again_and_then_the_answer_is_kept_on_disk() {
+        let (address, seen) = serve(vec![(429, br#"{"error":{"message":"Quota exceeded"}}"#.to_vec()), (200, wav())]);
+        let p = CloudProvider { id: "cache-test".into(), kind: Kind::OpenAiCompatible, name: "Mock".into(), endpoint: format!("{address}/v1"), model: String::new(), api_key: String::new(), voices: Vec::new() };
+        // The first request is refused with 429; the wait before asking again is shortened in tests.
+        let text = format!("A sentence for the cache test {}.", std::process::id());
+        let started = std::time::Instant::now();
+        let first = synthesize_cached(&p, "af_mock", &text, 0).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(150), "it waited before asking again");
+        assert_eq!(seen.lock().unwrap().len(), 2, "refused once, then answered");
+        // Asking again needs no request at all.
+        let second = synthesize_cached(&p, "af_mock", &text, 0).unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert_eq!(first.1, second.1);
+        assert_eq!(first.0.len(), second.0.len());
     }
 }

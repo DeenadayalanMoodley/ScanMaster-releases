@@ -295,7 +295,7 @@ impl RenderContext {
             engine if crate::cloud_tts::is_cloud_engine(engine) => {
                 let provider = self.cloud.as_ref().ok_or("The cloud voice provider is not set up any more. Set it up in Preferences, Cloud TTS.")?;
                 let voice = crate::cloud_tts::voice_or_first(provider, voice_id);
-                crate::speech_manager::join_parts(&parts, |t| crate::cloud_tts::synthesize(provider, &voice, t, rate))?
+                crate::speech_manager::join_parts(&parts, |t| crate::cloud_tts::synthesize_cached(provider, &voice, t, rate))?
             }
             _ => {
                 // SAPI applies the volume itself.
@@ -455,6 +455,9 @@ fn render_chapters_parallel(
     let total = chapters.len();
     let next_index = AtomicUsize::new(0);
     let completed = AtomicUsize::new(0);
+    // One chapter failing ends the export, so the others stop rather than render (and, for a
+    // cloud voice, pay for) what will not be used.
+    let failed = AtomicBool::new(false);
     let results: Vec<Mutex<Option<Result<RenderedChapter, String>>>> =
         (0..total).map(|_| Mutex::new(None)).collect();
     let degree = degree_for_priority(ctx.settings.priority).min(total.max(1));
@@ -466,7 +469,7 @@ fn render_chapters_parallel(
                     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
                 }
                 loop {
-                    if cancel.load(Ordering::Relaxed) { break; }
+                    if cancel.load(Ordering::Relaxed) || failed.load(Ordering::Relaxed) { break; }
                     let i = next_index.fetch_add(1, Ordering::Relaxed);
                     if i >= total { break; }
                     let chapter = &chapters[i];
@@ -476,6 +479,9 @@ fn render_chapters_parallel(
                         std::fs::write(&temp_wav, scanmaster_core::audio_export::write_wav_channels(&samples, sample_rate, channels)).map_err(|e| e.to_string())?;
                         Ok(RenderedChapter { title: chapter.title.clone(), temp_wav, duration_secs, sample_rate })
                     });
+                    if result.is_err() {
+                        failed.store(true, Ordering::Relaxed);
+                    }
                     *results[i].lock().unwrap() = Some(result);
                     let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
                     on_progress(done as u32, total as u32);
@@ -500,12 +506,17 @@ fn render_chapters_parallel(
         return Err("cancelled".to_string());
     }
     let mut out = Vec::with_capacity(total);
+    let mut unfinished = false;
     for slot in &results {
         match slot.lock().unwrap().take() {
             Some(Ok(r)) => out.push(r),
+            // The real error, not a later chapter that never got its turn.
             Some(Err(e)) => return Err(e),
-            None => return Err("a chapter never finished rendering".to_string()),
+            None => unfinished = true,
         }
+    }
+    if unfinished {
+        return Err("a chapter never finished rendering".to_string());
     }
     Ok(out)
 }

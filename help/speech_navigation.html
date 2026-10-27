@@ -166,6 +166,11 @@ text-to-speech API (such as Kokoro-FastAPI on your own network).</p>
 Reading needs an internet connection (or a connection to your own server). The Rate setting speeds the voice up
 or down for every service except Deepgram and Mistral Voxtral, which have no speed setting. If a voice cannot speak (a wrong key,
 no connection), Scan Master says why.</div>
+<div class="tip">Cloud services limit how fast they can be asked (a quota per minute, and sometimes per day). When a
+service says it is being asked too often, Scan Master waits as long as the service asks, up to about ten minutes in all, and
+tries again, with no more than three requests going to one service at a time. Every piece of speech made for
+<strong>Save as Audio</strong> is kept on this computer for a week, so if a save does fail, saving again does not ask for
+(or pay for) the parts already made.</div>
 
 <h2 id="make-a-speech-profile-for-each-style">Make a speech profile for each style</h2>
 <p>You can have Scan Master speak headings differently from body text — for example a slower, lower voice
