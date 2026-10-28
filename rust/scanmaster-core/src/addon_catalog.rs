@@ -29,6 +29,7 @@ const DOCLING_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaste
 pub fn all() -> Vec<AddonDescriptor> {
     let mut catalog = vec![build_supertonic(), build_kokoro(), build_piper(), build_docling()];
     catalog.extend(PIPER_VOICES.iter().map(|v| build_piper_voice(v.0, v.1, v.2, v.3)));
+    catalog.extend(crate::piper_voice_table::PIPER_LANGUAGE_VOICES.iter().map(build_piper_language_voice));
     catalog
 }
 
@@ -221,6 +222,26 @@ fn build_piper_voice(voice_id: &str, onnx_sha256: &str, json_sha256: &str, onnx_
     }
 }
 
+/// A single-speaker voice of the language collection (`piper_voice_table`): listed by language, with the
+/// voice's own licence and its model card installed beside it.
+fn build_piper_language_voice(v: &(&str, &str, &str, &str, u64, &str, &str)) -> AddonDescriptor {
+    let (voice_id, onnx_sha256, json_sha256, card_sha256, onnx_bytes, label, licence) = *v;
+    AddonDescriptor {
+        id: format!("piper-voice-{}", voice_id.to_lowercase()),
+        display_name: format!("Piper voice: {label}"),
+        category: AddonCategory::SpeechVoice,
+        description: format!("Piper voice {voice_id}. Requires the Piper engine addon. Licence: {licence}."),
+        root_dir: "speech/piper/voices".to_string(),
+        files: vec![
+            AddonFile::new(format!("{voice_id}.onnx"), format!("{PIPER_BASE_URL}{voice_id}.onnx"), onnx_sha256),
+            AddonFile::new(format!("{voice_id}.onnx.json"), format!("{PIPER_BASE_URL}{voice_id}.onnx.json"), json_sha256),
+            AddonFile::new(format!("{voice_id}.MODEL_CARD.txt"), format!("{PIPER_BASE_URL}{voice_id}.MODEL_CARD"), card_sha256),
+        ],
+        estimated_bytes: (onnx_bytes + 8_000) as i64,
+        license_note: Some(format!("This voice is licensed {licence}. Its model card, installed beside it, names the dataset and the terms.")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,11 +249,28 @@ mod tests {
     #[test]
     fn all_returns_supertonic_kokoro_piper_docling_plus_every_piper_voice() {
         let catalog = all();
-        assert_eq!(catalog.len(), 4 + PIPER_VOICES.len());
+        assert_eq!(catalog.len(), 4 + PIPER_VOICES.len() + crate::piper_voice_table::PIPER_LANGUAGE_VOICES.len());
         assert!(catalog.iter().any(|d| d.id == "supertonic"));
         assert!(catalog.iter().any(|d| d.id == "kokoro"));
         assert!(catalog.iter().any(|d| d.id == "piper"));
         assert!(catalog.iter().any(|d| d.id == "piper-voice-en_us-amy-low"));
+    }
+
+    #[test]
+    fn every_language_voice_is_listed_once_with_a_model_card_and_its_licence() {
+        let catalog = all();
+        let mut ids = std::collections::HashSet::new();
+        for d in &catalog {
+            assert!(ids.insert(d.id.clone()), "duplicate {}", d.id);
+        }
+        let german = catalog.iter().find(|d| d.id == "piper-voice-de_de-thorsten-medium").expect("a German voice");
+        assert!(german.display_name.contains("German"), "{}", german.display_name);
+        assert_eq!(german.files.len(), 3);
+        assert!(german.files[2].relative_path.ends_with(".MODEL_CARD.txt"));
+        assert!(german.license_note.as_deref().is_some_and(|n| n.contains("licensed")));
+        // The voices the licence forbids us to guess about are not offered.
+        assert!(!catalog.iter().any(|d| d.id == "piper-voice-ru_ru-irina-medium"));
+        assert_eq!(catalog.iter().filter(|d| d.category == AddonCategory::SpeechVoice).count(), PIPER_VOICES.len() + crate::piper_voice_table::PIPER_LANGUAGE_VOICES.len());
     }
 
     #[test]

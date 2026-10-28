@@ -13,6 +13,7 @@ pub mod audio_export;
 pub mod sapi_xml;
 pub mod pronunciation;
 pub mod addon_catalog;
+mod piper_voice_table;
 pub mod addon_models;
 pub mod ai;
 pub mod ai_structure;
