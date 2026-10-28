@@ -234,7 +234,7 @@ fn synthesize_with(p: &CloudProvider, voice: &str, text: &str, rate: i32, senten
     if text.trim().is_empty() {
         return Ok((vec![0.0; 2400], sample_rate));
     }
-    for piece in core::split_text_with(&text, p.kind.max_bytes(), sentence_cap) {
+    for piece in core::split_text_with(&text, request_limit(p.kind, sentence_cap), sentence_cap) {
         let req = core::synth_request(p, voice, &piece, rate)?;
         let mut delay = 1;
         let mut attempt = 1;
@@ -281,6 +281,21 @@ fn synthesize_with(p: &CloudProvider, voice: &str, text: &str, rate: i32, senten
         return Err(format!("{} sent no audio.", p.name));
     }
     Ok((pcm, sample_rate))
+}
+
+/// The most bytes one request carries. Google refuses long requests as "sentences too long", so when
+/// it still refuses at the first size, each shorter sentence size also means smaller requests.
+fn request_limit(kind: core::Kind, sentence_cap: usize) -> usize {
+    if kind != core::Kind::Google {
+        return kind.max_bytes();
+    }
+    match sentence_cap {
+        300.. => kind.max_bytes(),
+        160..=299 => 300,
+        100..=159 => 200,
+        60..=99 => 120,
+        _ => 80,
+    }
 }
 
 /// How many times a request is tried when the service or the connection fails in passing.
@@ -443,6 +458,17 @@ mod tests {
         // Later requests to the voice start at the size that was accepted.
         assert!(synthesize(&p, "x", &text, 0).is_ok());
         assert_eq!(seen.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn google_gets_small_requests_and_smaller_ones_when_it_still_refuses() {
+        use scanmaster_core::cloud_tts::Kind;
+        assert_eq!(request_limit(Kind::Google, 300), 450);
+        assert!(request_limit(Kind::Google, 160) < request_limit(Kind::Google, 300));
+        assert!(request_limit(Kind::Google, 30) < request_limit(Kind::Google, 100));
+        assert_eq!(request_limit(Kind::OpenAi, 30), Kind::OpenAi.max_bytes());
+        let text = "This is one more sentence of the book. ".repeat(60);
+        assert!(core::split_text_with(&text, request_limit(Kind::Google, 300), 300).iter().all(|piece| piece.len() <= 450));
     }
 
     #[test]

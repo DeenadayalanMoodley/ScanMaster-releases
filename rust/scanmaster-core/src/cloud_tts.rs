@@ -77,7 +77,10 @@ impl Kind {
     /// The longest text one request takes, in bytes (longer text is sent in pieces).
     pub fn max_bytes(self) -> usize {
         match self {
-            Kind::OpenAi | Kind::OpenAiCompatible | Kind::Google => 4000,
+            Kind::OpenAi | Kind::OpenAiCompatible => 4000,
+            // Documented as 5000, but Google refuses a request of more than about 500 bytes with "sentences too long"
+            // whatever the sentences are (Google's staff advise staying under 500).
+            Kind::Google => 450,
             Kind::ElevenLabs => 4500,
             Kind::Azure => 3000,
             Kind::Deepgram => 1800,

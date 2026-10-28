@@ -648,6 +648,15 @@ fn sapi5_language_group(language: &str) -> String {
 /// `"en-US"`, via `SpeechSynthesizer::AllVoices`'s `Language` property),
 /// not SAPI5's hex-LCID registry attribute, so `GetLocaleInfoEx` can be
 /// called directly on it without the LCID lookup step SAPI5 needs first.
+/// `("de", "thorsten, DE, medium")` for the Piper voice `de_DE-thorsten-medium`: its language and
+/// the name it is listed under. `None` for a name that is not in Piper's `lang_REGION-name-quality` form.
+fn piper_voice_parts(id: &str) -> Option<(String, String)> {
+    let mut parts = id.splitn(3, '-');
+    let (locale, name, quality) = (parts.next()?, parts.next()?, parts.next()?);
+    let (family, region) = locale.split_once('_')?;
+    Some((family.to_string(), format!("{}, {region}, {}", name.replace('_', " "), quality.replace('_', " "))))
+}
+
 fn bcp47_language_group(bcp47: &str) -> String {
     unsafe {
         use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SENGLISHLANGUAGENAME};
@@ -864,11 +873,23 @@ fn populate_voices(hwnd: HWND) {
                 item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
                 let eng_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize))).0;
 
+                // Piper has voices in many languages: grouped by language, each named
+                // "name, region, quality" (de_DE-thorsten-medium -> "thorsten, DE, medium").
+                let mut piper_groups: std::collections::BTreeMap<String, isize> = std::collections::BTreeMap::new();
                 for voice_id in ids {
                     let index = VOICE_IDS.with(|c| c.borrow().len());
-                    let mut name_w = framework::to_wide(&voice_id);
+                    let mut parent = eng_handle as isize;
+                    let mut shown = voice_id.clone();
+                    if engine_key == "piper" {
+                        if let Some((family, label)) = piper_voice_parts(&voice_id) {
+                            let language = bcp47_language_group(&family);
+                            parent = *piper_groups.entry(language.clone()).or_insert_with(|| tree_insert(tree, eng_handle as isize, &language, -1));
+                            shown = label;
+                        }
+                    }
+                    let mut name_w = framework::to_wide(&shown);
                     let mut voice_item = TVINSERTSTRUCTW::default();
-                    voice_item.hParent = HTREEITEM(eng_handle as isize);
+                    voice_item.hParent = HTREEITEM(parent);
                     voice_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
                     voice_item.Anonymous.item.pszText = windows::core::PWSTR(name_w.as_mut_ptr());
                     voice_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(index as isize);
@@ -2145,5 +2166,17 @@ fn set_control_text(hwnd: HWND, id: i32, text: &str) {
             let wide = framework::to_wide(text);
             let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
         }
+    }
+}
+
+#[cfg(test)]
+mod piper_voice_name_tests {
+    use super::piper_voice_parts;
+
+    #[test]
+    fn a_piper_voice_is_listed_under_its_language_with_name_region_and_quality() {
+        assert_eq!(piper_voice_parts("de_DE-thorsten-medium"), Some(("de".into(), "thorsten, DE, medium".into())));
+        assert_eq!(piper_voice_parts("en_GB-northern_english_male-medium"), Some(("en".into(), "northern english male, GB, medium".into())));
+        assert_eq!(piper_voice_parts("not a piper name"), None);
     }
 }
