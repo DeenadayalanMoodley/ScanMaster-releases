@@ -141,7 +141,7 @@ pub(crate) fn speak_with_tracking(voice: Sapi5Voice, text: String, base_offset: 
     mark_read_step("thread running");
     let (pause_sentence, pause_paragraph) = read_pause_prefs();
     speak_chunked_with_pauses(&voice, &text, base_offset, hwnd_raw, &cancel, pause_sentence, pause_paragraph);
-    crate::post_speech_done(hwnd_raw);
+    crate::post_speech_done(hwnd_raw, &cancel);
     unsafe { windows::Win32::System::Com::CoUninitialize() };
 }
 
@@ -850,7 +850,19 @@ pub(crate) fn speak_multi_engine_with_tracking(
     let mut failed_first: Option<String> = None;
     let mut waited_from = std::time::Instant::now();
     let mut chunk_number = 0usize;
-    for item in rx.iter() {
+    loop {
+        // Wait in short turns so Stop is obeyed at once, even while a voice service is slow or
+        // being retried (it used to be heard only when the next piece arrived).
+        let item = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(item) => item,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                continue;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -927,7 +939,10 @@ pub(crate) fn speak_multi_engine_with_tracking(
     if let Some(s) = session {
         let _ = s.close(&cancel);
     }
-    let _ = producer.join();
+    // A cloud voice may be in the middle of a slow request: it ends by itself, and Stop must not wait for it.
+    if !(cancel.load(Ordering::Relaxed) && crate::cloud_tts::is_cloud_engine(&engine)) {
+        let _ = producer.join();
+    }
     unsafe { windows::Win32::System::Com::CoUninitialize() };
 
     // A cloud voice that failed before anything was heard: say why (a wrong key, no network).
@@ -950,7 +965,7 @@ pub(crate) fn speak_multi_engine_with_tracking(
             return;
         }
     }
-    crate::post_speech_done(hwnd_raw);
+    crate::post_speech_done(hwnd_raw, &cancel);
 }
 
 /// One rendered chunk, ready to play.

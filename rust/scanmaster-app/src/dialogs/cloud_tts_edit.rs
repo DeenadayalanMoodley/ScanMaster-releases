@@ -79,7 +79,6 @@ fn info_for(kind: Kind) -> &'static str {
         Kind::ElevenLabs => "ElevenLabs voices, including the ones you have added to your account. You need an API key from elevenlabs.io.",
         Kind::Azure => "Microsoft's neural voices in many languages. You need the key and the region of a Speech resource from the Azure portal.",
         Kind::Google => "Google's voices in many languages. You need an API key for the Cloud Text-to-Speech API from the Google Cloud console.",
-        Kind::Mistral => "Mistral's Voxtral voices in many languages. It uses your Mistral API key: the one from Preferences, AI or Cloud OCR is filled in for you. Voxtral has no speed setting, so the Rate setting does not change it.",
         Kind::Deepgram => "Deepgram's Aura voices (English). You need an API key from console.deepgram.com. Deepgram has no speed setting, so the Rate setting does not change them.",
     }
 }
@@ -123,17 +122,6 @@ fn on_kind_changed(hwnd: HWND) {
         DEFAULT_NAME.with(|d| *d.borrow_mut() = kind.label().to_string());
     }
     framework::set_control_text(item(hwnd, ID_STATUS), "");
-    // Mistral's key is the one already used for AI and Cloud OCR.
-    if kind == Kind::Mistral && text(hwnd, ID_KEY).is_empty() {
-        if let Some(key) = known_mistral_key() {
-            framework::set_control_text(item(hwnd, ID_KEY), &key);
-        }
-    }
-}
-
-fn known_mistral_key() -> Option<String> {
-    let db = crate::preferences_db_for_dialogs()?;
-    ["prefs.ai_api_key_mistral", "prefs.ocr_mistral_key"].iter().filter_map(|k| db.get_setting(k)).map(|k| k.trim().to_string()).find(|k| !k.is_empty())
 }
 
 /// Opens the window for a new provider, or for `existing`. `done(owner, name)`
@@ -165,7 +153,7 @@ pub(crate) fn show_cloud_tts_edit_dialog(owner: HWND, existing: Option<CloudProv
         for id in [ID_KEY, ID_ENDPOINT, ID_VOICES] {
             framework::set_control_text(item(hwnd, id), "");
         }
-        on_kind_changed(hwnd); // fills Mistral's key again
+        on_kind_changed(hwnd);
     }
     EDITING.with(|e| *e.borrow_mut() = existing);
     framework::set_enabled(hwnd, ID_OK, true);

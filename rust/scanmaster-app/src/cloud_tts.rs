@@ -189,32 +189,7 @@ pub(crate) fn fetch_voices(p: &CloudProvider) -> Result<Vec<CloudVoice>, String>
     if !(200..300).contains(&status) {
         return Err(http_error(p, status, &body));
     }
-    if p.kind != core::Kind::Mistral {
-        return core::parse_voices(p.kind, &body);
-    }
-    // Mistral lists its voices a page at a time; ask for every page, or only the first few voices (English) are seen.
-    let mut voices = core::parse_voices(p.kind, &body)?;
-    let (mut seen, total) = core::mistral_page_counts(&body);
-    let mut last = seen;
-    while total.map_or(last == core::MISTRAL_VOICES_PER_PAGE, |t| seen < t) && seen < 5000 {
-        let Some(next) = core::voices_request_at(p, seen) else { break };
-        let Ok((status, more)) = send(&next, &p.api_key, 30) else { break };
-        if !(200..300).contains(&status) {
-            break;
-        }
-        let (count, _) = core::mistral_page_counts(&more);
-        if count == 0 {
-            break;
-        }
-        if let Ok(page) = core::parse_voices(p.kind, &more) {
-            voices.extend(page);
-        }
-        seen += count;
-        last = count;
-    }
-    voices.sort_by(|a, b| (a.language.to_lowercase(), a.name.to_lowercase()).cmp(&(b.language.to_lowercase(), b.name.to_lowercase())));
-    voices.dedup_by(|a, b| a.id == b.id);
-    Ok(voices)
+    core::parse_voices(p.kind, &body)
 }
 
 /// Speaks `text` in `voice` at the app's `rate`; mono samples and their rate.
@@ -271,8 +246,8 @@ fn synthesize_with(p: &CloudProvider, voice: &str, text: &str, rate: i32, senten
             };
             let (retry, asked) = match &outcome {
                 Ok((429, _, asked)) => (limited + 1 < RATE_LIMIT_TRIES, *asked),
-                Ok((status, _, _)) => (*status >= 500 && attempt < 5, None),
-                Err(_) => (attempt < 5, None),
+                Ok((status, _, _)) => (*status >= 500 && attempt < FAULT_TRIES, None),
+                Err(_) => (attempt < FAULT_TRIES, None),
             };
             if !retry {
                 match outcome {
@@ -289,9 +264,13 @@ fn synthesize_with(p: &CloudProvider, voice: &str, text: &str, rate: i32, senten
                 cool_down(&p.id, pause(wait));
                 continue;
             }
-            scanmaster_core::logging::log_warn("Speech", &format!("{}: try {attempt} of 5 failed, trying again", p.name));
+            let why = match &outcome {
+                Ok((status, body, _)) => format!("answered {status}: {}", core::error_message(body)),
+                Err(e) => format!("could not be reached: {e}"),
+            };
+            scanmaster_core::logging::log_warn("Speech", &format!("{}: try {attempt} of {FAULT_TRIES} failed ({why}), trying again in {delay} s", p.name));
             std::thread::sleep(Duration::from_secs(delay));
-            delay *= 2;
+            delay = (delay * 2).min(20);
             attempt += 1;
         };
         let (part, r) = core::parse_audio(p.kind, &body)?;
@@ -303,6 +282,9 @@ fn synthesize_with(p: &CloudProvider, voice: &str, text: &str, rate: i32, senten
     }
     Ok((pcm, sample_rate))
 }
+
+/// How many times a request is tried when the service or the connection fails in passing.
+const FAULT_TRIES: u32 = 8;
 
 // ── Keeping what was paid for ──────────────────────────────────────────
 
@@ -490,23 +472,6 @@ mod tests {
         drop(dead);
         let e = fetch_voices(&provider(Kind::Google, &gone)).unwrap_err();
         assert!(!e.contains("SECRETKEY"), "{e}");
-    }
-
-    #[test]
-    fn mistral_voices_are_fetched_page_by_page_until_all_are_seen() {
-        let page = |from: usize, to: usize, lang: &str| {
-            let items: Vec<String> = (from..to).map(|i| format!(r#"{{"id":"id{i}","slug":"slug{i}","name":"V{i}","languages":["{lang}"]}}"#)).collect();
-            format!(r#"{{"items":[{}],"total":130}}"#, items.join(",")).into_bytes()
-        };
-        let (address, seen) = serve(vec![(200, page(0, 100, "en")), (200, page(100, 130, "fr"))]);
-        let mut p = provider(Kind::Mistral, &address);
-        p.endpoint = format!("{address}/v1");
-        let voices = fetch_voices(&p).unwrap();
-        assert_eq!(voices.len(), 130);
-        assert!(voices.iter().any(|v| v.language == "fr"), "later pages are not lost");
-        let requests = seen.lock().unwrap().clone();
-        assert_eq!(requests.len(), 2, "{requests:?}");
-        assert!(requests[1].contains("offset=100"), "{requests:?}");
     }
 
     #[test]

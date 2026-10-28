@@ -147,10 +147,9 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("pages.move_up", "", "Move page up", "Pages"),
     ("pages.move_down", "", "Move page down", "Pages"),
     // Speech
-    ("speech.read_all", "Ctrl+F2", "Read all", "Speech"),
-    ("speech.read_selection", "F2", "Read from cursor", "Speech"),
+    ("speech.read_all", "Ctrl+F2", "Read all (play/pause)", "Speech"),
+    ("speech.read_selection", "F2", "Read from cursor (play/pause)", "Speech"),
     ("speech.stop", "F4", "Stop speech", "Speech"),
-    ("speech.pause", "F3", "Pause/resume speech", "Speech"),
     ("speech.read_char", "", "Read character", "Speech"),
     ("speech.read_word", "Ctrl+F6", "Read word", "Speech"),
     ("speech.read_line", "Ctrl+F7", "Read line", "Speech"),

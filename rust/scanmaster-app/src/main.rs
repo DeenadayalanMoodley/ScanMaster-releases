@@ -383,7 +383,6 @@ const ID_TOOLS_DETECT_SPEAKERS: usize = 1515;
 // discipline rather than silently omitting a whole menu.
 const ID_SPEECH_READ_ALL: usize = 1600;
 const ID_SPEECH_READ_FROM_CURSOR: usize = 1601;
-const ID_SPEECH_PAUSE_RESUME: usize = 1602;
 const ID_SPEECH_STOP: usize = 1603;
 const ID_SPEECH_NAV_CHAR_PREV: usize = 1604;
 const ID_SPEECH_NAV_CHAR_CURRENT: usize = 1605;
@@ -2362,9 +2361,9 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(tools_menu, ID_TOOLS_PREFERENCES, "&Preferences…");
 
         let speech_menu = CreatePopupMenu_checked();
-        append_str(speech_menu, ID_SPEECH_READ_ALL, "&Read All\tCtrl+F2");
-        append_str(speech_menu, ID_SPEECH_READ_FROM_CURSOR, "Read from &Cursor\tF2");
-        append_str(speech_menu, ID_SPEECH_PAUSE_RESUME, "&Pause / Resume\tF3");
+        // Play and pause are one command: pressing Read again while reading pauses, and again resumes.
+        append_str(speech_menu, ID_SPEECH_READ_ALL, "&Read All (Play / Pause)\tCtrl+F2");
+        append_str(speech_menu, ID_SPEECH_READ_FROM_CURSOR, "Read from &Cursor (Play / Pause)\tF2");
         append_str(speech_menu, ID_SPEECH_STOP, "&Stop\tF4");
         append_sep(speech_menu);
         let nav_menu = CreatePopupMenu_checked();
@@ -2627,7 +2626,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("pages.copy", ID_PAGES_COPY), ("pages.reorder", ID_PAGES_REORDER),
 
     ("speech.read_all", ID_SPEECH_READ_ALL), ("speech.read_selection", ID_SPEECH_READ_FROM_CURSOR),
-    ("speech.stop", ID_SPEECH_STOP), ("speech.pause", ID_SPEECH_PAUSE_RESUME),
+    ("speech.stop", ID_SPEECH_STOP),
     ("speech.read_char", ID_SPEECH_NAV_CHAR_CURRENT), ("speech.read_word", ID_SPEECH_NAV_WORD_CURRENT),
     ("speech.read_line", ID_SPEECH_NAV_LINE_CURRENT), ("speech.read_sentence", ID_SPEECH_NAV_SENTENCE_CURRENT),
     ("speech.read_paragraph", ID_SPEECH_NAV_PARA_CURRENT), ("speech.read_page", ID_SPEECH_NAV_PAGE_CURRENT),
@@ -6659,13 +6658,14 @@ pub(crate) fn post_speech_caret_update(hwnd_raw: usize, absolute_pos: i32) {
 /// Cross-module accessor used by `speech_manager::speak_with_tracking`'s
 /// background thread once it's genuinely finished (naturally or via
 /// cancellation).
-pub(crate) fn post_speech_done(hwnd_raw: usize) {
+pub(crate) fn post_speech_done(hwnd_raw: usize, cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
     if hwnd_raw == 0 {
         return;
     }
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_SPEECH_DONE, WPARAM(0), LPARAM(0));
+        // Which reading ended: a reading that was replaced by a newer one must not undo the newer one's state.
+        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_SPEECH_DONE, WPARAM(std::sync::Arc::as_ptr(cancel) as usize), LPARAM(0));
     }
 }
 
@@ -9406,14 +9406,6 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SPEECH_NAV_PAGE_CURRENT => speech_nav(SpeakUnit::Page, NavDirection::Current),
         ID_SPEECH_NAV_PAGE_NEXT => speech_nav(SpeakUnit::Page, NavDirection::Next),
 
-        // Pause/Resume — real ISpVoice::Pause/Resume (see
-        // speech_manager::pause_resume_speech's own doc comment for why
-        // the earlier stop+restart approximation was wrong, not a real
-        // API limitation).
-        ID_SPEECH_PAUSE_RESUME => {
-            speech_manager::pause_resume_speech();
-        }
-
         // Rate controls — direct port of C# AdjustSpeechRate
         ID_SPEECH_RATE_UP => { speech_manager::adjust_rate(1); update_speech_status_bar(); }
         ID_SPEECH_RATE_DOWN => { speech_manager::adjust_rate(-1); update_speech_status_bar(); }
@@ -10934,9 +10926,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_APP_SPEECH_DONE => {
+                // The end of a reading a newer one has already replaced is ignored: clearing the slot
+                // would drop the newer reading's Stop flag, and Stop would no longer reach it.
+                let mut slot = SPEECH_CANCEL.lock().unwrap();
+                if let Some(current) = slot.as_ref() {
+                    if std::sync::Arc::as_ptr(current) as usize != wparam.0 {
+                        return LRESULT(0);
+                    }
+                }
+                *slot = None;
+                drop(slot);
                 SPEECH_READING.with(|c| c.set(false));
                 with_active_editor(|editor| editor.set_reading_highlights(&[]));
-                *SPEECH_CANCEL.lock().unwrap() = None;
                 update_status_bar();
                 LRESULT(0)
             }

@@ -18,11 +18,10 @@ pub enum Kind {
     Azure,
     Google,
     Deepgram,
-    Mistral,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [Kind::OpenAi, Kind::OpenAiCompatible, Kind::ElevenLabs, Kind::Azure, Kind::Google, Kind::Deepgram, Kind::Mistral];
+    pub const ALL: [Kind; 6] = [Kind::OpenAi, Kind::OpenAiCompatible, Kind::ElevenLabs, Kind::Azure, Kind::Google, Kind::Deepgram];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -32,7 +31,6 @@ impl Kind {
             Kind::Azure => "Microsoft Azure Speech",
             Kind::Google => "Google Cloud Text-to-Speech",
             Kind::Deepgram => "Deepgram Aura",
-            Kind::Mistral => "Mistral Voxtral",
         }
     }
 
@@ -55,7 +53,7 @@ impl Kind {
 
     /// Whether the service has a model to choose.
     pub fn has_models(self) -> bool {
-        matches!(self, Kind::OpenAi | Kind::OpenAiCompatible | Kind::ElevenLabs | Kind::Mistral)
+        matches!(self, Kind::OpenAi | Kind::OpenAiCompatible | Kind::ElevenLabs)
     }
 
     /// Whether the voices are typed in (the service has no list to ask for).
@@ -67,7 +65,6 @@ impl Kind {
         match self {
             Kind::OpenAi => &["gpt-4o-mini-tts", "tts-1-hd", "tts-1"],
             Kind::OpenAiCompatible => &["tts-1", "kokoro", "tts-1-hd"],
-            Kind::Mistral => &["voxtral-mini-tts-3-0", "voxtral-mini-tts-2603"],
             Kind::ElevenLabs => &["eleven_multilingual_v2", "eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_v3"],
             _ => &[],
         }
@@ -84,7 +81,6 @@ impl Kind {
             Kind::ElevenLabs => 4500,
             Kind::Azure => 3000,
             Kind::Deepgram => 1800,
-            Kind::Mistral => 1500,
         }
     }
 }
@@ -137,7 +133,6 @@ impl CloudProvider {
             Kind::ElevenLabs if e.is_empty() => "https://api.elevenlabs.io".into(),
             Kind::Google if e.is_empty() => "https://texttospeech.googleapis.com".into(),
             Kind::Deepgram if e.is_empty() => "https://api.deepgram.com".into(),
-            Kind::Mistral if e.is_empty() => "https://api.mistral.ai/v1".into(),
             Kind::Azure if !e.starts_with("http") => format!("https://{e}.tts.speech.microsoft.com"),
             _ => e.to_string(),
         }
@@ -209,7 +204,9 @@ pub fn new_id(existing: &[CloudProvider]) -> String {
 }
 
 pub fn providers_from_json(json: &str) -> Vec<CloudProvider> {
-    serde_json::from_str(json).unwrap_or_default()
+    // One at a time, so a service that is no longer offered is dropped without losing the others.
+    let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(json) else { return Vec::new() };
+    list.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect()
 }
 
 pub fn providers_to_json(providers: &[CloudProvider]) -> String {
@@ -260,19 +257,9 @@ fn percent_encode(s: &str) -> String {
 /// The request that lists the service's voices; `None` when it has no such
 /// list (its voices are built in, or typed).
 pub fn voices_request(p: &CloudProvider) -> Option<HttpRequest> {
-    voices_request_at(p, 0)
-}
-
-/// How many voices Mistral is asked for at a time.
-pub const MISTRAL_VOICES_PER_PAGE: usize = 100;
-
-/// `voices_request` for the page of a long list that starts at `offset`
-/// (only Mistral lists its voices in pages).
-pub fn voices_request_at(p: &CloudProvider, offset: usize) -> Option<HttpRequest> {
     let base = p.base();
     match p.kind {
         Kind::OpenAi | Kind::Deepgram => None,
-        Kind::Mistral => Some(HttpRequest::get(format!("{base}/audio/voices?limit={MISTRAL_VOICES_PER_PAGE}&offset={offset}"), bearer(p))),
         Kind::OpenAiCompatible => Some(HttpRequest::get(format!("{base}/audio/voices"), bearer(p))),
         Kind::ElevenLabs => Some(HttpRequest::get(format!("{base}/v1/voices"), vec![header("xi-api-key", p.api_key.trim())])),
         Kind::Azure => Some(HttpRequest::get(format!("{base}/cognitiveservices/voices/list"), vec![header("Ocp-Apim-Subscription-Key", p.api_key.trim())])),
@@ -297,51 +284,6 @@ pub fn builtin_voices(kind: Kind) -> Vec<CloudVoice> {
         .iter()
         .map(|(id, name, g)| CloudVoice::new(id, name, "en", if *g == "F" { "Female" } else { "Male" }))
         .collect(),
-        Kind::Mistral => [
-            ("voice_478", "Sheila", "en-US"),
-            ("voice_447", "Margaret", "en-US"),
-            ("voice_485", "Rob", "en-US"),
-            ("voice_3150", "James", "en-US"),
-            ("voice_1787", "Mary", "en-GB"),
-            ("voice_1786", "Sky", "en-GB"),
-            ("voice_1788", "David", "en-GB"),
-            ("voice_590", "Harriet", "en-GB"),
-            ("voice_591", "Fred", "en-GB"),
-            ("voice_3149", "Hugo", "en-GB"),
-            ("voice_3147", "Howard", "en-GB"),
-            ("voice_592", "Marie", "fr-FR"),
-            ("voice_3137", "Manon", "fr-FR"),
-            ("voice_589", "Lea", "fr-FR"),
-            ("voice_3141", "Camille", "fr-FR"),
-            ("voice_483", "Elena", "es-ES"),
-            ("voice_481", "Heidi", "de-DE"),
-            ("voice_482", "Lorenzo", "it-IT"),
-            ("voice_480", "Gabriela", "pt-PT"),
-            ("voice_479", "Maryam", "ar"),
-            ("voice_3143", "Jordi", "ca-ES"),
-            ("voice_3139", "Ananya", "hi-IN"),
-            ("voice_3153", "Himanshu", "hi-IN"),
-            ("voice_3146", "Olivia", "hu-HU"),
-            ("voice_3133", "Haruto", "ja-JP"),
-            ("voice_3136", "Sung", "ko-KR"),
-            ("voice_3135", "Jin", "ko-KR"),
-            ("voice_3145", "Lotte", "nl-NL"),
-            ("voice_3134", "Lars", "nb-NO"),
-            ("voice_3154", "Leon", "pl-PL"),
-            ("voice_3155", "Irina", "ro-RO"),
-            ("voice_3132", "Tatiana", "ru-RU"),
-            ("voice_3138", "Oran", "tr-TR"),
-            ("voice_3140", "Taras", "uk-UA"),
-            ("voice_3144", "Huong", "vi-VN"),
-            ("voice_3142", "Mei", "zh-CN"),
-            ("en_paul_neutral", "Paul (Voxtral 2)", "en-US"),
-            ("gb_jane_neutral", "Jane (Voxtral 2)", "en-GB"),
-            ("gb_oliver_neutral", "Oliver (Voxtral 2)", "en-GB"),
-            ("fr_marie_neutral", "Marie (Voxtral 2)", "fr-FR"),
-        ]
-        .iter()
-        .map(|(id, name, lang)| CloudVoice::new(id, name, lang, ""))
-        .collect(),
         _ => Vec::new(),
     }
 }
@@ -357,15 +299,6 @@ fn text_of(v: &serde_json::Value, key: &str) -> String {
 
 fn title_gender(g: &str) -> String {
     capitalise(&g.to_lowercase())
-}
-
-/// For Mistral's paged voice list: how many voices one answer holds and how
-/// many the service says there are in all.
-pub fn mistral_page_counts(body: &[u8]) -> (usize, Option<usize>) {
-    let json: serde_json::Value = serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
-    let count = json.get("items").or_else(|| json.get("data")).and_then(|l| l.as_array()).map_or(0, |l| l.len());
-    let total = json.get("total").and_then(|t| t.as_u64()).map(|t| t as usize);
-    (count, total)
 }
 
 /// The voices in a service's answer to `voices_request`, sorted by language
@@ -442,25 +375,6 @@ pub fn parse_voices(kind: Kind, body: &[u8]) -> Result<Vec<CloudVoice>, String> 
                     (!id.is_empty()).then(|| CloudVoice::new(&id, &id, "", ""))
                 })
                 .collect()
-        }
-        // {"data": [{"id", "slug", "name", "languages": ["fr"], "gender"}]}; a voice is used by its slug when it has one.
-        Kind::Mistral => {
-            let list = json.get("data").or_else(|| json.get("items")).or_else(|| json.get("voices")).unwrap_or(&json).as_array().cloned().unwrap_or_default();
-            let found: Vec<CloudVoice> = list
-                .iter()
-                .filter_map(|v| {
-                    let slug = text_of(v, "slug");
-                    let id = if slug.is_empty() { text_of(v, "id") } else { slug };
-                    if id.is_empty() {
-                        return None;
-                    }
-                    let name = text_of(v, "name");
-                    let language = v.get("languages").and_then(|l| l.as_array()).and_then(|l| l.first()).and_then(|l| l.as_str()).unwrap_or("").to_string();
-                    Some(CloudVoice { name: if name.is_empty() { id.clone() } else { name }, id, language, gender: title_gender(&text_of(v, "gender")) })
-                })
-                .collect();
-            // An answer in a shape not understood still leaves the documented voices.
-            if found.is_empty() { builtin_voices(kind) } else { found }
         }
         Kind::OpenAi | Kind::Deepgram => builtin_voices(kind),
     };
@@ -562,14 +476,6 @@ pub fn synth_request(p: &CloudProvider, voice: &str, text: &str, rate: i32) -> R
             });
             HttpRequest { method: "POST", url: format!("{base}/v1/text:synthesize?key={}", percent_encode(p.api_key.trim())), headers: json_headers(Vec::new()), body: to_body(body) }
         }
-        Kind::Mistral => {
-            if voice.is_empty() {
-                return Err("No voice is chosen.".into());
-            }
-            // There is no speed setting; the audio comes back as base64 in `audio_data`.
-            let body = serde_json::json!({ "model": p.model_or_default(), "input": text, "voice_id": voice, "response_format": "wav" });
-            HttpRequest { method: "POST", url: format!("{base}/audio/speech"), headers: json_headers(bearer(p)), body: to_body(body) }
-        }
         Kind::Deepgram => {
             if voice.is_empty() {
                 return Err("No voice is chosen.".into());
@@ -595,7 +501,7 @@ pub fn parse_audio(kind: Kind, body: &[u8]) -> Result<(Vec<f32>, u32), String> {
             Ok((body.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect(), 24000))
         }
         // JSON with the WAV in base64.
-        Kind::Google | Kind::Mistral => {
+        Kind::Google => {
             let json: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("The answer was not understood ({e})."))?;
             let b64 = json.get("audioContent").or_else(|| json.get("audio_data")).and_then(|a| a.as_str()).ok_or("The service sent no audio.")?;
             let wav = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|e| format!("The audio could not be decoded ({e})."))?;
@@ -713,8 +619,22 @@ pub fn split_text_with(text: &str, max_bytes: usize, sentence_cap: usize) -> Vec
     if start < text.len() {
         sentences.push(&text[start..]);
     }
+    // A line without a full stop of its own (heading, verse, list item) is given one: a service
+    // does not treat a line break as the end of a sentence, so a run of such lines is one
+    // enormous sentence to it (Google refuses that however short the cap is).
+    let sentences: Vec<String> = sentences
+        .into_iter()
+        .filter_map(|s| {
+            let t = s.trim();
+            if t.is_empty() {
+                return None;
+            }
+            let ended = t.ends_with(['.', '!', '?', '。', '！', '？', '…']);
+            Some(if s.ends_with(['\n', '\r']) && !ended { format!("{t}. ") } else { s.to_string() })
+        })
+        .collect();
     // Some services (Google) refuse a sentence of more than about 500 characters.
-    let sentences: Vec<String> = sentences.into_iter().flat_map(|s| break_long_sentence(s, sentence_cap.max(16))).collect();
+    let sentences: Vec<String> = sentences.iter().flat_map(|s| break_long_sentence(s, sentence_cap.max(16))).collect();
     for sentence in sentences.iter().map(String::as_str) {
         if sentence.len() > max_bytes {
             flush(&mut current, &mut pieces);
@@ -833,33 +753,6 @@ mod tests {
         assert_eq!((pcm.len(), rate), (2, 24000));
     }
 
-    #[test]
-    fn mistral_sends_the_voice_id_and_reads_base64_audio() {
-        let p = provider(Kind::Mistral);
-        let r = synth_request(&p, "voice_478", "Hello", 3).unwrap();
-        assert_eq!(r.url, "https://api.mistral.ai/v1/audio/speech");
-        assert!(has_header(&r, "Authorization", "Bearer KEY123"));
-        let b = body_json(&r);
-        assert_eq!((b["model"].as_str(), b["voice_id"].as_str(), b["input"].as_str(), b["response_format"].as_str()), (Some("voxtral-mini-tts-3-0"), Some("voice_478"), Some("Hello"), Some("wav")));
-        let answer = serde_json::json!({ "audio_data": base64::engine::general_purpose::STANDARD.encode(tiny_wav()) }).to_string();
-        let (pcm, rate) = parse_audio(Kind::Mistral, answer.as_bytes()).unwrap();
-        assert_eq!((pcm.len(), rate), (2, 24000));
-        assert_eq!(voices_request(&p).unwrap().url, "https://api.mistral.ai/v1/audio/voices?limit=100&offset=0");
-        assert_eq!(voices_request_at(&p, 200).unwrap().url, "https://api.mistral.ai/v1/audio/voices?limit=100&offset=200");
-        assert_eq!(mistral_page_counts(br#"{"items":[{"id":"a"},{"id":"b"}],"total":56}"#), (2, Some(56)));
-    }
-
-    #[test]
-    fn mistral_voices_use_slugs_and_fall_back_to_the_documented_list() {
-        let body = br#"{"data":[{"id":"u-1","slug":"gb_jane_neutral","name":"Jane","languages":["en"],"gender":"female","type":"preset"},{"id":"abc-123","slug":null,"name":"My clone","languages":[],"type":"custom"}]}"#;
-        let v = parse_voices(Kind::Mistral, body).unwrap();
-        let ids: Vec<&str> = v.iter().map(|x| x.id.as_str()).collect();
-        assert!(ids.contains(&"gb_jane_neutral") && ids.contains(&"abc-123"), "{ids:?}");
-        let fallback = parse_voices(Kind::Mistral, b"{}").unwrap();
-        assert!(fallback.iter().any(|x| x.id == "voice_478"), "an unknown shape keeps the documented voices");
-    }
-
-    #[test]
     fn quotation_marks_and_markup_are_not_sent_to_be_read_aloud() {
         assert_eq!(speakable("He said \"hello\" and “bye”."), "He said  hello  and  bye .");
         assert_eq!(speakable("It's *bold* and don’t"), "It's  bold  and don’t");
@@ -1003,7 +896,7 @@ mod tests {
 
     /// The longest run of text the service would see as one sentence.
     fn longest_sentence(pieces: &[String]) -> usize {
-        pieces.iter().flat_map(|p| p.split(['.', '!', '?', '\n'])).map(|s| s.len()).max().unwrap_or(0)
+        pieces.iter().flat_map(|p| p.split(['.', '!', '?'])).map(|s| s.len()).max().unwrap_or(0)
     }
 
     #[test]
