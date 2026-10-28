@@ -636,7 +636,7 @@ pub fn speakable(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '"' | '“' | '”' | '„' | '‟' | '«' | '»' | '‹' | '›' | '「' | '」' | '『' | '』' | '〝' | '〞' | '＂' => out.push(' '),
+            '"' | '“' | '”' | '„' | '‟' | '«' | '»' | '‹' | '›' | '「' | '」' | '『' | '』' | '〝' | '〞' | '＂' | '⟪' | '⟫' | '⟦' | '⟧' | '《' | '》' | '〈' | '〉' | '❝' | '❞' | '❮' | '❯' => out.push(' '),
             '*' | '_' | '~' | '`' | '^' | '|' | '\\' | '#' => out.push(' '),
             other => out.push(other),
         }
@@ -645,7 +645,7 @@ pub fn speakable(text: &str) -> String {
 }
 
 /// The longest sentence sent to a service, in bytes.
-const SENTENCE_CAP: usize = 300;
+pub const SENTENCE_CAP: usize = 300;
 
 /// `sentence` as itself when short enough, else in parts of at most `cap` bytes cut after a comma,
 /// semicolon or colon where possible (else between words), each ending in a full stop so the service
@@ -683,6 +683,11 @@ fn break_long_sentence(sentence: &str, cap: usize) -> Vec<String> {
 /// `text` in pieces of at most `max_bytes`, cut at sentence ends where
 /// possible (else between words, else anywhere).
 pub fn split_text(text: &str, max_bytes: usize) -> Vec<String> {
+    split_text_with(text, max_bytes, SENTENCE_CAP)
+}
+
+/// `split_text` with its own longest sentence, in bytes (shorter when a service still refuses one).
+pub fn split_text_with(text: &str, max_bytes: usize, sentence_cap: usize) -> Vec<String> {
     let max_bytes = max_bytes.max(16);
     let mut pieces = Vec::new();
     let mut current = String::new();
@@ -709,7 +714,7 @@ pub fn split_text(text: &str, max_bytes: usize) -> Vec<String> {
         sentences.push(&text[start..]);
     }
     // Some services (Google) refuse a sentence of more than about 500 characters.
-    let sentences: Vec<String> = sentences.into_iter().flat_map(|s| break_long_sentence(s, SENTENCE_CAP)).collect();
+    let sentences: Vec<String> = sentences.into_iter().flat_map(|s| break_long_sentence(s, sentence_cap.max(16))).collect();
     for sentence in sentences.iter().map(String::as_str) {
         if sentence.len() > max_bytes {
             flush(&mut current, &mut pieces);

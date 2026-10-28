@@ -221,6 +221,18 @@ pub(crate) fn fetch_voices(p: &CloudProvider) -> Result<Vec<CloudVoice>, String>
 /// Long text goes in pieces; a busy or failing service is tried again a few
 /// times (it may be limiting how many requests are made at once).
 pub(crate) fn synthesize(p: &CloudProvider, voice: &str, text: &str, rate: i32) -> Result<(Vec<f32>, u32), String> {
+    // A service that still calls a sentence too long is asked again with shorter ones.
+    let mut result = synthesize_with(p, voice, text, rate, core::SENTENCE_CAP);
+    for cap in [120, 40] {
+        match &result {
+            Err(e) if e.contains("too long") => result = synthesize_with(p, voice, text, rate, cap),
+            _ => break,
+        }
+    }
+    result
+}
+
+fn synthesize_with(p: &CloudProvider, voice: &str, text: &str, rate: i32, sentence_cap: usize) -> Result<(Vec<f32>, u32), String> {
     let mut pcm = Vec::new();
     let mut sample_rate = 24000;
     let text = core::speakable(text);
@@ -228,7 +240,7 @@ pub(crate) fn synthesize(p: &CloudProvider, voice: &str, text: &str, rate: i32) 
     if text.trim().is_empty() {
         return Ok((vec![0.0; 2400], sample_rate));
     }
-    for piece in core::split_text(&text, p.kind.max_bytes()) {
+    for piece in core::split_text_with(&text, p.kind.max_bytes(), sentence_cap) {
         let req = core::synth_request(p, voice, &piece, rate)?;
         let mut delay = 1;
         let mut attempt = 1;
@@ -415,6 +427,21 @@ mod tests {
         let p = provider(Kind::OpenAiCompatible, &format!("{address}/v1"));
         assert!(synthesize(&p, "x", "Hi.", 0).is_ok());
         assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_sentence_the_service_calls_too_long_is_asked_again_in_shorter_ones() {
+        let refusal = br#"{"error":{"message":"This request contains sentences that are too long."}}"#.to_vec();
+        let (address, seen) = serve(vec![(400, refusal), (200, wav()), (200, wav())]);
+        let p = provider(Kind::OpenAiCompatible, &format!("{address}/v1"));
+        let text = "a clause with some words, ".repeat(30);
+        assert!(synthesize(&p, "x", &text, 0).is_ok());
+        assert!(seen.lock().unwrap().len() >= 2, "asked again after the refusal");
+    }
+
+    #[test]
+    fn brackets_used_as_quotation_marks_are_not_spoken() {
+        assert_eq!(core::speakable("⟪There⟫ and 《here》").split_whitespace().collect::<Vec<_>>(), ["There", "and", "here"]);
     }
 
     #[test]
