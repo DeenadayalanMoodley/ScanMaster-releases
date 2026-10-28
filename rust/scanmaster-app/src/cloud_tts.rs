@@ -276,6 +276,11 @@ pub(crate) fn synthesize(p: &CloudProvider, voice: &str, text: &str, rate: i32) 
 // ── Keeping what was paid for ──────────────────────────────────────────
 
 fn cache_dir() -> std::path::PathBuf {
+    // Tests get a folder of their own per run: a mock server that gets the same port as in an
+    // earlier run would otherwise be answered from that run's files, and see no request.
+    #[cfg(test)]
+    return std::env::temp_dir().join(format!("ScanMaster-cloud-tts-cache-test-{}", std::process::id()));
+    #[cfg(not(test))]
     std::env::temp_dir().join("ScanMaster-cloud-tts-cache")
 }
 

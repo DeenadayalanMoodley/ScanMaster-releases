@@ -644,6 +644,42 @@ pub fn speakable(text: &str) -> String {
     out
 }
 
+/// The longest sentence sent to a service, in bytes.
+const SENTENCE_CAP: usize = 300;
+
+/// `sentence` as itself when short enough, else in parts of at most `cap` bytes cut after a comma,
+/// semicolon or colon where possible (else between words), each ending in a full stop so the service
+/// sees separate sentences.
+fn break_long_sentence(sentence: &str, cap: usize) -> Vec<String> {
+    if sentence.len() <= cap {
+        return vec![sentence.to_string()];
+    }
+    let mut parts = Vec::new();
+    let mut rest = sentence.trim();
+    while rest.len() > cap {
+        let mut limit = cap - 2; // room for the full stop and space added
+        while !rest.is_char_boundary(limit) {
+            limit -= 1;
+        }
+        let head = &rest[..limit];
+        let cut = head
+            .rfind([',', ';', ':', '，', '、', '；', '：'])
+            .map(|i| i + head[i..].chars().next().map_or(1, char::len_utf8))
+            .filter(|&i| i > cap / 3)
+            .or_else(|| head.rfind(char::is_whitespace).filter(|&i| i > 0))
+            .unwrap_or(limit);
+        let part = rest[..cut].trim_end_matches(|c: char| c.is_whitespace() || ",;:，、；：".contains(c));
+        if !part.is_empty() {
+            parts.push(format!("{part}. "));
+        }
+        rest = rest[cut..].trim_start();
+    }
+    if !rest.is_empty() {
+        parts.push(rest.to_string());
+    }
+    parts
+}
+
 /// `text` in pieces of at most `max_bytes`, cut at sentence ends where
 /// possible (else between words, else anywhere).
 pub fn split_text(text: &str, max_bytes: usize) -> Vec<String> {
@@ -661,7 +697,9 @@ pub fn split_text(text: &str, max_bytes: usize) -> Vec<String> {
     let bytes = text.as_bytes();
     for (i, c) in text.char_indices() {
         let end = i + c.len_utf8();
-        let ends_sentence = matches!(c, '.' | '!' | '?' | '\n' | '\r' | '。' | '！' | '？') && bytes.get(end).is_none_or(|b| b.is_ascii_whitespace() || !b.is_ascii());
+        // A line break always ends a sentence (verse, headings and lists have no full stops).
+        let ends_sentence = matches!(c, '\n' | '\r')
+            || (matches!(c, '.' | '!' | '?' | '。' | '！' | '？') && bytes.get(end).is_none_or(|b| b.is_ascii_whitespace() || !b.is_ascii()));
         if ends_sentence {
             sentences.push(&text[start..end]);
             start = end;
@@ -670,7 +708,9 @@ pub fn split_text(text: &str, max_bytes: usize) -> Vec<String> {
     if start < text.len() {
         sentences.push(&text[start..]);
     }
-    for sentence in sentences {
+    // Some services (Google) refuse a sentence of more than about 500 characters.
+    let sentences: Vec<String> = sentences.into_iter().flat_map(|s| break_long_sentence(s, SENTENCE_CAP)).collect();
+    for sentence in sentences.iter().map(String::as_str) {
         if sentence.len() > max_bytes {
             flush(&mut current, &mut pieces);
             let mut rest = sentence;
@@ -954,5 +994,28 @@ mod tests {
         assert_eq!(pieces.concat().chars().count(), 100);
         assert_eq!(split_text("Short.", 100), vec!["Short.".to_string()]);
         assert!(split_text("   ", 100).is_empty());
+    }
+
+    /// The longest run of text the service would see as one sentence.
+    fn longest_sentence(pieces: &[String]) -> usize {
+        pieces.iter().flat_map(|p| p.split(['.', '!', '?', '\n'])).map(|s| s.len()).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn lines_without_full_stops_are_separate_sentences() {
+        let text = "The first line of a poem\nThe second line of a poem\nAnd a third line here\n".repeat(60);
+        let pieces = split_text(&text, 4000);
+        assert!(longest_sentence(&pieces) < 100, "line breaks end sentences");
+    }
+
+    #[test]
+    fn one_enormous_sentence_is_broken_into_short_ones() {
+        let text = format!("{}end.", "a clause with some words, ".repeat(100));
+        let pieces = split_text(&text, 4000);
+        assert!(longest_sentence(&pieces) <= SENTENCE_CAP, "{}", longest_sentence(&pieces));
+        let words = |s: &str| s.split_whitespace().count();
+        assert_eq!(words(&pieces.join(" ")), words(&text), "nothing is lost");
+        let solid = "x".repeat(2000);
+        assert!(longest_sentence(&split_text(&solid, 4000)) <= SENTENCE_CAP);
     }
 }

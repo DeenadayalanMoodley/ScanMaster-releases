@@ -128,6 +128,12 @@ mod test_exit {
         extern "C" {
             fn atexit(callback: extern "C" fn()) -> i32;
         }
+        // Keeps COM alive for the whole run. Each test thread starts and ends COM itself, and when the
+        // last one ended, Windows unloaded the Windows.* runtime DLLs while windows-rs still held their
+        // cached activation factories (a process-wide static): the next call into one (an OCR language
+        // list, a PDF render) read a vtable in an unloaded DLL, an access violation in about one run in
+        // ten. The app never meets this because its main thread holds COM open until exit.
+        let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             FAILED.store(true, Ordering::SeqCst);
