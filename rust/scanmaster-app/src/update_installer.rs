@@ -121,10 +121,24 @@ fn check_signed(public_key: &[u8; 32], url: &str, file: &Path, version: &str, fe
     scanmaster_core::update_trust::verify_file(public_key, file, version, &signature)
 }
 
+/// How many times the signature is asked for before the update is refused.
+const SIGNATURE_TRIES: u32 = 6;
+
 /// The text of a small signature file.
 fn fetch_signature(url: &str, user_agent: &str) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).http_status_as_error(false).build().into();
-    let mut response = agent.get(url).header("User-Agent", user_agent).call().map_err(|e| e.to_string())?;
+    // The big file has just come down, so a failure here (a name that does not resolve for a
+    // moment, a busy server) is a passing one: try again a few times before giving up.
+    let mut attempt = 0;
+    let mut response = loop {
+        attempt += 1;
+        let outcome = agent.get(url).header("User-Agent", user_agent).call().map_err(|e| e.to_string());
+        match outcome {
+            Ok(r) if r.status().as_u16() < 500 || attempt >= SIGNATURE_TRIES => break r,
+            Err(e) if attempt >= SIGNATURE_TRIES => return Err(e),
+            _ => std::thread::sleep(if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(3 * attempt as u64) }),
+        }
+    };
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(format!("HTTP {status}"));
@@ -254,6 +268,22 @@ fn download_with_progress(url: &str, dest: &Path, user_agent: &str, progress: &m
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_signature_is_asked_for_again_when_the_server_is_busy_for_a_moment() {
+        let (address, seen) = crate::cloud_tts::test_support::serve(vec![(503, b"busy".to_vec()), (503, b"busy".to_vec()), (200, b"the-signature".to_vec())]);
+        let got = fetch_signature(&format!("{address}/ScanMasterSetup.exe.sig"), "test").expect("the third try is answered");
+        assert_eq!(got, "the-signature");
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_missing_signature_is_not_asked_for_again_and_again() {
+        let (address, seen) = crate::cloud_tts::test_support::serve(vec![(404, b"not found".to_vec())]);
+        let e = fetch_signature(&format!("{address}/x.sig"), "test").unwrap_err();
+        assert_eq!(e, "HTTP 404");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
 
     fn unique_temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("scanmaster_update_installer_test_{name}_{}", std::process::id()));
