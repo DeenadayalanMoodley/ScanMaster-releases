@@ -268,6 +268,9 @@ impl RenderContext {
         let rate = rate_override.unwrap_or(self.settings.rate);
         let voice_id = voice_override.or(self.settings.voice_id.as_deref());
         let tagged = !open_tags.is_empty() || scanmaster_core::sapi_xml::has_tags(text);
+        // The pronunciation dictionary for this engine and voice (Speech Settings > Pronunciation).
+        let text = crate::pronunciation::rules_for(&self.settings.engine, voice_id).apply_mapped(text, tagged).0;
+        let text = text.as_str();
         let parts = if tagged { scanmaster_core::sapi_xml::plain_parts(text) } else { vec![(text.to_string(), 0)] };
         let (mut pcm, sample_rate) = match self.settings.engine.as_str() {
             "winrt" => {
@@ -1373,6 +1376,14 @@ mod cloud_export_tests {
             api_key: String::new(),
             voices: scanmaster_core::cloud_tts::voices_from_text("af_mock, am_mock"),
         }]);
+        // The pronunciation dictionary: one entry for this voice, one for a voice that is not in use.
+        use scanmaster_core::pronunciation::{engine_scope, voice_scope, Entry};
+        *crate::pronunciation::TEST_ENTRIES.lock().unwrap() = Some(vec![
+            Entry { scope: voice_scope("cloud:t1", "am_mock"), word: "Second".into(), replacement: "Zweite".into() },
+            Entry { scope: voice_scope("cloud:t1", "af_mock"), word: "Third".into(), replacement: "WrongVoice".into() },
+            Entry { scope: engine_scope("cloud:t1"), word: "First".into(), replacement: "Erste".into() },
+        ]);
+        crate::pronunciation::invalidate();
         let block = |t: &str| Block { runs: vec![scanmaster_core::Run { text: t.into(), ..Default::default() }], ..Default::default() };
         let doc = Document {
             pages: vec![scanmaster_core::dom::Page { blocks: vec![block("First paragraph."), block("Second paragraph."), block("Third paragraph.")], ..Default::default() }],
@@ -1396,9 +1407,14 @@ mod cloud_export_tests {
         let _ = std::fs::remove_file(&out);
         let result = render_document_to_audio(&doc, &settings, AudioOutputTarget::SingleFile(out.clone()), &AtomicBool::new(false), &|_, _| {});
         *crate::cloud_tts::TEST_PROVIDERS.lock().unwrap() = None;
+        *crate::pronunciation::TEST_ENTRIES.lock().unwrap() = None;
+        crate::pronunciation::invalidate();
         result.unwrap();
         let requests = seen.lock().unwrap().clone();
         assert_eq!(requests.len(), 3, "one request per paragraph: {requests:?}");
+        let said = |word: &str| requests.iter().filter(|r| r.contains(word)).count();
+        assert_eq!((said("Erste paragraph"), said("Zweite paragraph")), (1, 1), "the engine's and the voice's entries are used: {requests:?}");
+        assert_eq!((said("Second"), said("First"), said("WrongVoice"), said("Third paragraph")), (0, 0, 0, 1), "{requests:?}");
         assert!(requests.iter().all(|r| r.starts_with("POST /v1/audio/speech ") && r.contains("\"voice\":\"am_mock\"")), "{requests:?}");
         let audio = scanmaster_core::audio_export::read_wav(&std::fs::read(&out).unwrap()).unwrap();
         // Three answers of 480 samples at 24 kHz, plus the pauses between paragraphs.

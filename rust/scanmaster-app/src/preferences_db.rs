@@ -385,6 +385,10 @@ impl PreferencesDb {
 
         // Migrations - ADD COLUMN errors (already exists) are ignored,
         // matching the C# original's TryExecute.
+        // The dictionary's scopes used to be a fixed list: SAPI 5 spelt in capitals, and a language
+        // that nothing ever offered a way to match. Entries move to the scopes the dialog uses now.
+        let _ = self.conn.execute("UPDATE OR IGNORE pronunciation_dict SET scope = 'engine:sapi5' WHERE scope = 'engine:SAPI5'", []);
+        let _ = self.conn.execute("UPDATE OR IGNORE pronunciation_dict SET scope = 'global' WHERE scope LIKE 'language:%'", []);
         let _ = self.conn.execute("ALTER TABLE speech_profiles ADD COLUMN is_active INTEGER DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE speech_profiles ADD COLUMN output_device_id TEXT DEFAULT NULL", []);
         let _ = self.conn.execute("ALTER TABLE speech_profiles ADD COLUMN pan REAL DEFAULT 0", []);
@@ -1384,6 +1388,21 @@ impl PreferencesDb {
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
+    /// Every entry in every scope, for the speech engines to apply.
+    pub fn all_pronunciation_entries(&self) -> Result<Vec<scanmaster_core::pronunciation::Entry>, String> {
+        let mut stmt = self.conn.prepare("SELECT scope, word, replace FROM pronunciation_dict").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(scanmaster_core::pronunciation::Entry {
+                    scope: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    word: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    replacement: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
     pub fn upsert_pronunciation(&self, scope: &str, word: &str, phoneme: &str) -> Result<(), String> {
         self.conn
             .execute(
@@ -1865,6 +1884,35 @@ mod tests {
         db.migrate_legacy_effects_column("speech_profiles").unwrap();
         let after = db.get_speech_profiles().unwrap().into_iter().find(|p| p.name == "Legacy").unwrap();
         assert!(after.effects.is_no_op(), "a real edit through the new columns must not be stomped by a stale re-migration of the (now-cleared) legacy JSON");
+    }
+
+    /// The entries of every scope are read for the speech engines, and the scopes the dialog offered
+    /// before (SAPI 5 in capitals, a language) move to the ones it offers now.
+    #[test]
+    fn pronunciation_entries_of_every_scope_are_read_and_old_scopes_move() {
+        let dir = std::env::temp_dir().join(format!("sm_pron_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scan_master.db");
+        {
+            let db = PreferencesDb::open(&path).unwrap();
+            db.upsert_pronunciation("engine:SAPI5", "Nguyen", "win").unwrap();
+            db.upsert_pronunciation("language:en-US", "SQL", "sequel").unwrap();
+            db.upsert_pronunciation("voice:kokoro|af_bella", "Kokoro", "ko-koro").unwrap();
+        }
+        let db = PreferencesDb::open(&path).unwrap();
+        let mut all: Vec<(String, String)> = db.all_pronunciation_entries().unwrap().into_iter().map(|e| (e.scope, e.word)).collect();
+        all.sort();
+        assert_eq!(
+            all,
+            vec![
+                ("engine:sapi5".to_string(), "Nguyen".to_string()),
+                ("global".to_string(), "SQL".to_string()),
+                ("voice:kokoro|af_bella".to_string(), "Kokoro".to_string()),
+            ]
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

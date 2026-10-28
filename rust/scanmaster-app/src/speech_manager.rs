@@ -1044,6 +1044,8 @@ fn render_chunks(
             .or_else(|| style.and_then(|b| b.say.clone()));
         let is_equation = equation.is_some();
         let piece = equation.unwrap_or(piece);
+        // The pronunciation dictionary for this engine and voice (Speech Settings > Pronunciation).
+        let pronunciation = if is_equation { Default::default() } else { crate::pronunciation::rules_for(engine, chunk_voice.as_deref()) };
         let tags_before = if is_equation { Vec::new() } else { std::mem::take(&mut open_tags) };
         if !is_equation {
             open_tags = scanmaster_core::sapi_xml::open_tags_after(&piece, &tags_before);
@@ -1053,6 +1055,9 @@ fn render_chunks(
         // without the tags, with `<silence>` as a pause.
         let tagged = !is_equation && (!tags_before.is_empty() || scanmaster_core::sapi_xml::has_tags(&piece));
         let parts = if tagged { scanmaster_core::sapi_xml::plain_parts(&piece) } else { vec![(piece.clone(), 0)] };
+        // SAPI is given the piece itself (below); the other engines the plain parts, with the
+        // dictionary applied.
+        let parts: Vec<(String, u32)> = if pronunciation.is_empty() { parts } else { parts.into_iter().map(|(t, ms)| (pronunciation.apply(&t), ms)).collect() };
         // A silence at either end of the piece would be trimmed with the
         // voice's own; it goes back on after trimming.
         let lead_ms = parts.first().filter(|(t, _)| t.trim().is_empty()).map_or(0, |(_, ms)| *ms);
@@ -1088,6 +1093,9 @@ fn render_chunks(
                 // the voice - an audible break of several seconds every so
                 // often. Try again (the last time with a fresh voice) first.
                 let mut result = Err(String::new());
+                // The words as SAPI is to say them, and where they were in the piece.
+                let (spoken_piece, edits) = pronunciation.apply_mapped(&piece, tagged);
+                let to_piece = |at: u32| scanmaster_core::pronunciation::original_position(&edits, at as usize) as u32;
                 for attempt in 1..=3 {
                     if cancel.load(Ordering::Relaxed) {
                         break;
@@ -1098,13 +1106,16 @@ fn render_chunks(
                         }
                     }
                     let rendered = if tagged {
-                        let (xml, map, _) = scanmaster_core::sapi_xml::to_sapi_xml(&piece, &tags_before);
+                        let (xml, map, _) = scanmaster_core::sapi_xml::to_sapi_xml(&spoken_piece, &tags_before);
                         sapi_voices[&chunk_voice].0.render_xml(&xml).map(|(pcm, words)| {
-                            let words = words.into_iter().map(|(sample, at)| (sample, map.get(at as usize).copied().unwrap_or(0))).collect();
+                            let words = words.into_iter().map(|(sample, at)| (sample, to_piece(map.get(at as usize).copied().unwrap_or(0)))).collect();
                             (pcm, words)
                         })
                     } else {
-                        sapi_voices[&chunk_voice].0.render(&piece)
+                        sapi_voices[&chunk_voice].0.render(&spoken_piece).map(|(pcm, words)| {
+                            let words = words.into_iter().map(|(sample, at)| (sample, to_piece(at))).collect();
+                            (pcm, words)
+                        })
                     };
                     match rendered {
                         Ok((pcm, words)) => {
@@ -1467,6 +1478,10 @@ pub(crate) fn speak_async(text: &str) {
     let engine = crate::preferences_db_for_dialogs()
         .and_then(|db| db.get_setting("prefs.speech_engine"))
         .unwrap_or_else(|| "sapi5".to_string());
+
+    // The pronunciation dictionary for this engine and voice (Speech Settings > Pronunciation).
+    let voice = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice"));
+    let text = &crate::pronunciation::apply(&engine, voice.as_deref(), text);
 
     match engine.to_lowercase().as_str() {
         "sapi5" | "" => speak_async_sapi5(text),

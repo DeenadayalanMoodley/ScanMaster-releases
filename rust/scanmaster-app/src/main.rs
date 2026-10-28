@@ -105,6 +105,7 @@ mod scanner;
 // instances for the Spell Check dialog (Tier 1 item 2 of
 // `docs/plan-v2.22-phase1-dialogs.md`).
 pub(crate) mod spell_checker;
+mod pronunciation;
 mod speech_manager;
 mod page_manager;
 mod supertonic_inference;
@@ -3576,6 +3577,44 @@ fn apply_blank_document_direction() {
     }
 }
 
+/// The file types Scan Master opens and saves: label and extensions (without the dot).
+const FILE_TYPES: &[(&str, &[&str])] = &[
+    ("ScanMaster Documents", &["smdx"]),
+    ("Legacy ScanMaster Documents", &["smf"]),
+    ("Text Files", &["txt"]),
+    ("Rich Text Format", &["rtf"]),
+    ("HTML Files", &["html", "htm"]),
+    ("Markdown Files", &["md", "markdown"]),
+    ("Word Documents", &["docx"]),
+    ("EPUB Files", &["epub"]),
+    ("Kindle Books", &["mobi", "azw3", "azw", "prc"]),
+    ("CHM Help Files", &["chm"]),
+    ("OpenDocument Text", &["odt"]),
+    ("Legacy Word Documents", &["doc"]),
+    ("PDF Files", &["pdf"]),
+    ("PowerPoint Presentations", &["pptx"]),
+    ("Excel Workbooks", &["xlsx", "xls"]),
+    ("ZIP Archives", &["zip"]),
+];
+
+/// The filter text of the Open and Save dialogs, entries separated by NUL. Open starts with
+/// "All Supported Files", made of every type below.
+fn file_dialog_filter(save: bool) -> String {
+    let patterns = |exts: &[&str]| exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
+    let mut filter = String::new();
+    if !save {
+        let all: Vec<&str> = FILE_TYPES.iter().flat_map(|(_, exts)| exts.iter().copied()).collect();
+        filter.push_str(&format!("All Supported Files {} ", patterns(&all)));
+    }
+    for (label, exts) in FILE_TYPES {
+        // Saving to .zip writes a web page with its images, so say so there.
+        let label = if save && *label == "ZIP Archives" { "Web Page with Images" } else { label };
+        filter.push_str(&format!("{label} ({}) {} ", patterns(exts).replace(';', "; "), patterns(exts)));
+    }
+    filter.push_str("All Files (*.*) *.*  ");
+    filter
+}
+
 /// Real `GetOpenFileNameW`/`GetSaveFileNameW` (comdlg32) common dialog -
 /// filtered to the real formats `scanmaster_core` actually reads/writes
 /// (`.smdx` and, since Phase 3's first import/export format, plain `.txt`
@@ -3591,40 +3630,29 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
         OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
 
-    // Real gap found and fixed here: every individual format had its own
-    // filter entry, but there was no combined "All Supported Files" entry -
-    // and since Windows' common file dialog always defaults to whichever
-    // filter is FIRST in the list, that meant "ScanMaster Documents
-    // (*.smdx)" was always the default filter shown on open, silently
-    // hiding every other already-open-able format (.docx, .epub, .pdf,
-    // etc.) unless the user manually changed the filter dropdown first.
-    // Added as the new first entry (making it the new default) - the
-    // semicolon-separated pattern list mirrors the individual filters
-    // below exactly, so it can't drift out of sync silently: if a format
-    // is ever added/removed from the individual list, this one should be
-    // updated to match.
-    let filter = to_wide(
-        "All Supported Files (*.smdx;*.smf;*.mobi;*.azw3;*.azw;*.prc;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.pptx;*.xlsx;*.xls;*.zip)\0*.smdx;*.smf;*.mobi;*.azw3;*.azw;*.prc;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.pptx;*.xlsx;*.xls;*.zip\0ScanMaster Documents (*.smdx)\0*.smdx\0Legacy ScanMaster Documents (*.smf)\0*.smf\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0Kindle Books (*.mobi;*.azw3;*.azw;*.prc)\0*.mobi;*.azw3;*.azw;*.prc\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0PowerPoint Presentations (*.pptx)\0*.pptx\0Excel Workbooks (*.xlsx;*.xls)\0*.xlsx;*.xls\0ZIP Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0",
-    );
-    // Saving to .zip writes a web page with its images, so say so there.
-    let filter = if save {
-        let text = String::from_utf16_lossy(&filter).replace("ZIP Archives (*.zip)", "Web Page with Images (*.zip)");
-        text.encode_utf16().collect::<Vec<u16>>()
-    } else {
-        filter
-    };
+    // "All Supported Files" is built from the individual entries below, so a format added to the
+    // list is always found under it (it used to be a second hand-written copy that could drift).
+    let filter = to_wide(&file_dialog_filter(save));
     let def_ext = to_wide("smdx");
 
     let mut file_buf = [0u16; 260];
+    // Saving starts with the current file's name in the box. Opening starts empty, in the folder
+    // of the current file: a name already in the box can stand in the way of the filter.
+    let mut start_dir: Vec<u16> = Vec::new();
     if let Some(path) = initial {
-        let wide = to_wide(&path.to_string_lossy());
-        let len = wide.len().min(file_buf.len() - 1);
-        file_buf[..len].copy_from_slice(&wide[..len]);
+        if save {
+            let wide = to_wide(&path.to_string_lossy());
+            let len = wide.len().min(file_buf.len() - 1);
+            file_buf[..len].copy_from_slice(&wide[..len]);
+        } else if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
+            start_dir = to_wide(&dir.to_string_lossy());
+        }
     }
 
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
+        lpstrInitialDir: if start_dir.is_empty() { PCWSTR::null() } else { PCWSTR(start_dir.as_ptr()) },
         lpstrFilter: PCWSTR(filter.as_ptr()),
         lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
         nMaxFile: file_buf.len() as u32,
@@ -11701,5 +11729,34 @@ mod capability_gate_tests {
         assert_eq!(Capabilities::default(), Capabilities { character_styles: false, comments: false, bookmarks: false, hyperlinks: false, math: false, tables: false, notes: false });
         let all = Capabilities::all();
         assert!(all.character_styles && all.comments && all.bookmarks && all.hyperlinks && all.math && all.tables && all.notes);
+    }
+}
+
+#[cfg(test)]
+mod file_dialog_filter_tests {
+    use super::*;
+
+    #[test]
+    fn all_supported_files_lists_every_type_and_comes_first_on_open() {
+        let open = file_dialog_filter(false);
+        let entries: Vec<&str> = open.split('\0').collect();
+        assert_eq!(entries[0], "All Supported Files");
+        let all = entries[1];
+        for (_, exts) in FILE_TYPES {
+            for ext in *exts {
+                assert!(all.split(';').any(|p| p == format!("*.{ext}")), "*.{ext} is missing from All Supported Files");
+            }
+        }
+        assert!(all.split(';').any(|p| p == "*.smdx"));
+        assert!(entries.contains(&"All Files (*.*)"));
+        assert!(open.ends_with("\0\0"));
+    }
+
+    #[test]
+    fn save_has_no_all_supported_entry_and_names_the_zip_as_a_web_page() {
+        let save = file_dialog_filter(true);
+        assert!(!save.contains("All Supported"));
+        assert!(save.starts_with("ScanMaster Documents (*.smdx)\0*.smdx\0"));
+        assert!(save.contains("Web Page with Images (*.zip)"));
     }
 }

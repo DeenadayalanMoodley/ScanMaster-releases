@@ -7,11 +7,9 @@
 //! (SAPI5 from `sapi5::list_voices`), Rate/Volume sliders, Test Voice
 //! button, and chunk granularity combo; and the Pronunciation tab
 //! (scope combo + list + Add/Edit/Delete, backed by the real
-//! `preferences_db` pronunciation CRUD). Note: as in the C# app, the
-//! pronunciation dictionary is persisted but not actually consulted
-//! by any speech engine at synthesis time — that gap is pre-existing
-//! in C# too, not introduced here, so it's out of scope for parity
-//! work. The Document Elements tab (per-style speech profiles) is
+//! `preferences_db` pronunciation CRUD). The dictionary is applied to
+//! the text before any engine speaks it (`crate::pronunciation`), in
+//! three scopes: global, one engine, or one voice. The Document Elements tab (per-style speech profiles) is
 //! still stubbed; it needs the larger per-style voice/rate mapping
 //! feature tracked separately in things-to-do.md.
 
@@ -124,7 +122,6 @@ pub(crate) fn position_of_pan(pan: f32) -> i32 {
     (pan.clamp(-1.0, 1.0) * 10.0).round() as i32
 }
 
-const PRON_SCOPES: [&str; 3] = ["global", "engine:SAPI5", "language:en-US"];
 
 /// Real port of C#'s static `ElementNames`/`PreferredOrder` fallback list
 /// - the built-in paragraph styles this Rust port's Styles Pane already
@@ -140,6 +137,9 @@ thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static PRON_ENTRIES: std::cell::RefCell<Vec<crate::preferences_db::PronunciationEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The scope (`global`, `engine:kokoro`, `voice:kokoro|af_bella`) of each row of the Pronunciation
+    /// tab's Scope box, in order.
+    static PRON_SCOPE_KEYS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static VOICE_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
     static PRON_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
     static ELEM_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -546,15 +546,57 @@ fn populate_tab_strip(tab: HWND) {
     }
 }
 
+/// The Scope box of the Pronunciation tab: everything, then each speech engine, then each voice.
+/// Rebuilt whenever the voices are listed; the scope that was chosen stays chosen.
 fn populate_scope_combo(combo: HWND) {
+    let engine_label = |engine: &str| -> String {
+        match engine {
+            "sapi5" => "SAPI 5".to_string(),
+            "winrt" => "Windows voices".to_string(),
+            "piper" => "Piper".to_string(),
+            "kokoro" => "Kokoro".to_string(),
+            "supertonic" => "Supertonic".to_string(),
+            other => crate::cloud_tts::provider_for_engine(other).map(|p| p.name).unwrap_or_else(|| other.to_string()),
+        }
+    };
+    let mut items: Vec<(String, String)> = vec![(scanmaster_core::pronunciation::GLOBAL.to_string(), "Global: every engine and voice".to_string())];
+    let voices = VOICE_IDS.with(|c| c.borrow().clone());
+    let names = ALL_VOICES.with(|c| c.borrow().clone());
+    let mut engines: Vec<String> = Vec::new();
+    for (engine, _) in &voices {
+        let engine = scanmaster_core::pronunciation::normal_engine(engine);
+        if !engines.contains(&engine) {
+            engines.push(engine);
+        }
+    }
+    for engine in &engines {
+        items.push((scanmaster_core::pronunciation::engine_scope(engine), format!("Engine: {}: every voice", engine_label(engine))));
+    }
+    for (i, (engine, voice_id)) in voices.iter().enumerate() {
+        let name = names.get(i).map(|(n, _)| n.clone()).unwrap_or_else(|| voice_id.clone());
+        items.push((scanmaster_core::pronunciation::voice_scope(engine, voice_id), format!("Voice: {} ({})", name, engine_label(&scanmaster_core::pronunciation::normal_engine(engine)))));
+    }
+    let previous = PRON_SCOPE_KEYS.with(|c| {
+        let keys = c.borrow();
+        current_scope_index(combo).and_then(|i| keys.get(i).cloned())
+    });
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_ADDSTRING, CB_SETCURSEL};
-        for scope in PRON_SCOPES {
-            let wide = framework::to_wide(scope);
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_ADDSTRING, CB_RESETCONTENT, CB_SETCURSEL};
+        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+        for (_, label) in &items {
+            let wide = framework::to_wide(label);
             let _ = SendMessageW(combo, CB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
         }
-        let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+        let chosen = previous.and_then(|p| items.iter().position(|(k, _)| *k == p)).unwrap_or(0);
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(chosen)), Some(windows::Win32::Foundation::LPARAM(0)));
     }
+    PRON_SCOPE_KEYS.with(|c| *c.borrow_mut() = items.into_iter().map(|(k, _)| k).collect());
+}
+
+fn current_scope_index(combo: HWND) -> Option<usize> {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_GETCURSEL};
+    let sel = unsafe { SendMessageW(combo, CB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0 };
+    (sel >= 0).then_some(sel as usize)
 }
 
 /// Shows only the controls belonging to `tab_index` (0 = Voice, 1 =
@@ -866,6 +908,11 @@ fn populate_voices(hwnd: HWND) {
         }
     }
     refresh_elem_voice_combo(hwnd);
+    unsafe {
+        if let Ok(combo) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_SCOPE_COMBO) {
+            populate_scope_combo(combo);
+        }
+    }
 }
 
 /// Adds a row to the voice tree under `parent` (0 = a root), returning its handle.
@@ -1917,8 +1964,10 @@ fn current_scope(hwnd: HWND) -> String {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
         if let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_SCOPE_COMBO) {
             let sel = SendMessageW(combo, CB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
-            if sel >= 0 && (sel as usize) < PRON_SCOPES.len() {
-                return PRON_SCOPES[sel as usize].to_string();
+            if sel >= 0 {
+                if let Some(key) = PRON_SCOPE_KEYS.with(|c| c.borrow().get(sel as usize).cloned()) {
+                    return key;
+                }
             }
         }
     }
@@ -1959,7 +2008,7 @@ fn do_pron_add(hwnd: HWND) {
     let Some(word) = crate::show_input_dialog(owner, "Word:", "Add Pronunciation", "") else { return; };
     let word = word.trim().to_string();
     if word.is_empty() { return; }
-    let prompt = format!("Phoneme for \"{word}\":");
+    let prompt = format!("Say \"{word}\" as (spell it the way it sounds):");
     let Some(phoneme) = crate::show_input_dialog(owner, &prompt, "Add Pronunciation", "") else { return; };
     let phoneme = phoneme.trim().to_string();
     if phoneme.is_empty() { return; }
@@ -1967,19 +2016,21 @@ fn do_pron_add(hwnd: HWND) {
     if let Some(db) = crate::preferences_db_for_dialogs() {
         let _ = db.upsert_pronunciation(&scope, &word, &phoneme);
     }
+    crate::pronunciation::invalidate();
     populate_pron_list(hwnd);
 }
 
 fn do_pron_edit(hwnd: HWND) {
     let Some(entry) = selected_pron_entry(hwnd) else { return; };
     let owner = hwnd; // owned by Speech Settings, so focus comes back here
-    let prompt = format!("Phoneme for \"{}\":", entry.word);
+    let prompt = format!("Say \"{}\" as (spell it the way it sounds):", entry.word);
     let Some(phoneme) = crate::show_input_dialog(owner, &prompt, "Edit Pronunciation", &entry.phoneme) else { return; };
     let phoneme = phoneme.trim().to_string();
     if phoneme.is_empty() || phoneme == entry.phoneme { return; }
     if let Some(db) = crate::preferences_db_for_dialogs() {
         let _ = db.upsert_pronunciation(&entry.scope, &entry.word, &phoneme);
     }
+    crate::pronunciation::invalidate();
     populate_pron_list(hwnd);
 }
 
@@ -1995,6 +2046,7 @@ fn do_pron_delete(hwnd: HWND) {
     if let Some(db) = crate::preferences_db_for_dialogs() {
         let _ = db.delete_pronunciation(entry.id);
     }
+    crate::pronunciation::invalidate();
     populate_pron_list(hwnd);
 }
 

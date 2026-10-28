@@ -392,11 +392,24 @@ way of what your screen reader says. As you move through the text you hear, for 
 </ul>
 
 <h2 id="fix-how-a-word-is-pronounced">Fix how a word is pronounced</h2>
+<p>A voice that says a word wrongly can be told what to say instead. The dictionary works with every
+speech engine (SAPI 5, Windows voices, Piper, Kokoro, Supertonic and cloud voices), for reading aloud and for
+<strong>Save as Audio</strong>.</p>
 <ol>
   <li>In Speech Settings, open the <strong>Pronunciation</strong> tab.</li>
-  <li>Add the word and how it should sound (for example pronounce a name phonetically).</li>
-  <li>Choose how widely the rule applies: everywhere, or only for one engine, language, or voice.</li>
+  <li>In <strong>Scope</strong>, choose how widely the entries apply:
+    <ul>
+      <li><strong>Global</strong>: every engine and voice.</li>
+      <li><strong>Engine</strong>: one engine only, with all of its voices. A cloud voice service has its own entry.</li>
+      <li><strong>Voice</strong>: one voice only.</li>
+    </ul>
+  </li>
+  <li>Choose <strong>Add</strong>, type the word, then type how it should be said, spelled the way it sounds
+      (for example <em>sequel</em> for SQL). Words are matched whole and without regard to capital letters.</li>
 </ol>
+<p>For a voice, the entries of all three scopes apply. If the same word is in more than one, the narrower
+scope wins: the voice's entry over the engine's, and the engine's over the global one. This lets you correct a
+word for just the voice that gets it wrong.</p>
 
 <h2 id="move-around-the-window-f6">Move around the window (F6)</h2>
 <ul>

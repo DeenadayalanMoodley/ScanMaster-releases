@@ -221,16 +221,35 @@ pub(crate) fn fetch_voices(p: &CloudProvider) -> Result<Vec<CloudVoice>, String>
 /// Long text goes in pieces; a busy or failing service is tried again a few
 /// times (it may be limiting how many requests are made at once).
 pub(crate) fn synthesize(p: &CloudProvider, voice: &str, text: &str, rate: i32) -> Result<(Vec<f32>, u32), String> {
-    // A service that still calls a sentence too long is asked again with shorter ones.
-    let mut result = synthesize_with(p, voice, text, rate, core::SENTENCE_CAP);
-    for cap in [120, 40] {
+    // A service that calls a sentence too long is asked again with shorter ones, step by step, until
+    // it accepts them (the limit depends on the service and the voice; some voices allow only about a
+    // hundred characters). The size that worked is kept for the next requests to the same voice.
+    let key = format!("{}|{voice}", p.id);
+    let first = SENTENCE_CAPS_LEARNED.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied().unwrap_or(0);
+    let mut result = Err(String::new());
+    for (step, cap) in SENTENCE_CAPS.iter().enumerate().skip(first) {
+        result = synthesize_with(p, voice, text, rate, *cap);
         match &result {
-            Err(e) if e.contains("too long") => result = synthesize_with(p, voice, text, rate, cap),
-            _ => break,
+            Err(e) if e.contains("too long") => {
+                scanmaster_core::logging::log_warn("Speech", &format!("{}: a sentence of up to {cap} characters was refused as too long; trying shorter ones. {e}", p.name));
+            }
+            Ok(_) => {
+                if step > first {
+                    SENTENCE_CAPS_LEARNED.lock().unwrap_or_else(|e| e.into_inner()).insert(key, step);
+                }
+                break;
+            }
+            Err(_) => break,
         }
     }
     result
 }
+
+/// The longest sentence (in bytes) asked of a service, from the usual down to the shortest tried.
+const SENTENCE_CAPS: [usize; 5] = [core::SENTENCE_CAP, 160, 100, 60, 30];
+
+/// For each `provider|voice`, the first of `SENTENCE_CAPS` to use: the one that was accepted before.
+static SENTENCE_CAPS_LEARNED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 fn synthesize_with(p: &CloudProvider, voice: &str, text: &str, rate: i32, sentence_cap: usize) -> Result<(Vec<f32>, u32), String> {
     let mut pcm = Vec::new();
@@ -432,11 +451,16 @@ mod tests {
     #[test]
     fn a_sentence_the_service_calls_too_long_is_asked_again_in_shorter_ones() {
         let refusal = br#"{"error":{"message":"This request contains sentences that are too long."}}"#.to_vec();
-        let (address, seen) = serve(vec![(400, refusal), (200, wav()), (200, wav())]);
-        let p = provider(Kind::OpenAiCompatible, &format!("{address}/v1"));
+        let (address, seen) = serve(vec![(400, refusal.clone()), (400, refusal), (200, wav()), (200, wav())]);
+        let mut p = provider(Kind::OpenAiCompatible, &format!("{address}/v1"));
+        p.id = "too-long-test".into();
         let text = "a clause with some words, ".repeat(30);
         assert!(synthesize(&p, "x", &text, 0).is_ok());
-        assert!(seen.lock().unwrap().len() >= 2, "asked again after the refusal");
+        let asked = seen.lock().unwrap().clone();
+        assert_eq!(asked.len(), 3, "asked again, with shorter sentences each time, until accepted");
+        // Later requests to the voice start at the size that was accepted.
+        assert!(synthesize(&p, "x", &text, 0).is_ok());
+        assert_eq!(seen.lock().unwrap().len(), 4);
     }
 
     #[test]
