@@ -658,6 +658,19 @@ fn piper_voice_parts(id: &str) -> Option<(String, String)> {
 }
 
 fn bcp47_language_group(bcp47: &str) -> String {
+    thread_local! {
+        // Cloud providers list thousands of voices in a few dozen languages: ask Windows once per tag.
+        static GROUPS: std::cell::RefCell<std::collections::HashMap<String, String>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    if let Some(name) = GROUPS.with(|g| g.borrow().get(bcp47).cloned()) {
+        return name;
+    }
+    let name = bcp47_language_name(bcp47);
+    GROUPS.with(|g| g.borrow_mut().insert(bcp47.to_string(), name.clone()));
+    name
+}
+
+fn bcp47_language_name(bcp47: &str) -> String {
     unsafe {
         use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SENGLISHLANGUAGENAME};
         let wide = framework::to_wide(bcp47);
@@ -683,6 +696,24 @@ fn bcp47_language_group(bcp47: &str) -> String {
 /// string directly) so selection can recover the real ID, not just what's
 /// on screen.
 fn populate_voices(hwnd: HWND) {
+    // Thousands of cloud voices go in one by one: with redraw on, the tree repaints and
+    // raises accessibility events for every row, which made the dialog open slowly.
+    let tree = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_VOICE_TREE).ok() };
+    let set_redraw = |on: bool| if let Some(tree) = tree {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_SETREDRAW};
+            let _ = SendMessageW(tree, WM_SETREDRAW, Some(windows::Win32::Foundation::WPARAM(on as usize)), Some(windows::Win32::Foundation::LPARAM(0)));
+        }
+    };
+    set_redraw(false);
+    populate_voices_inner(hwnd);
+    set_redraw(true);
+    if let Some(tree) = tree {
+        unsafe { let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(tree), None, true); }
+    }
+}
+
+fn populate_voices_inner(hwnd: HWND) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
         use windows::Win32::UI::Controls::{TVM_DELETEITEM, TVM_INSERTITEMW, TVIF_PARAM, TVIF_TEXT, TVINSERTSTRUCTW};
