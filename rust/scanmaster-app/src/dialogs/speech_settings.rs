@@ -193,15 +193,22 @@ thread_local! {
 
 pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
+    let started = std::time::Instant::now();
     let hwnd = ensure_dialog();
+    let created = started.elapsed();
     populate_voices(hwnd);
+    let voices = started.elapsed();
     load_settings(hwnd);
+    let settings = started.elapsed();
     // Real port of C#'s `LoadProfiles`, called last so the active
     // profile's own voice/rate/volume (if any) override whatever
     // `load_settings` just restored from the plain `prefs.*` keys -
     // matches C#'s own load order (`LoadProfiles` runs, then `ApplyProfile`
     // inside it overwrites the sliders again).
     load_profiles(hwnd);
+    scanmaster_core::logging::log_info("SpeechSettings", &format!(
+        "opened in {:.2}s: window {:.2}s, voices {:.2}s, settings {:.2}s, profiles {:.2}s",
+        started.elapsed().as_secs_f32(), created.as_secs_f32(), (voices - created).as_secs_f32(), (settings - voices).as_secs_f32(), (started.elapsed() - settings).as_secs_f32()));
     framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     // Real gap closed here (user-reported): C#'s dialog explicitly focuses
@@ -549,15 +556,22 @@ fn populate_tab_strip(tab: HWND) {
 /// The Scope box of the Pronunciation tab: everything, then each speech engine, then each voice.
 /// Rebuilt whenever the voices are listed; the scope that was chosen stays chosen.
 fn populate_scope_combo(combo: HWND) {
+    // A cloud engine's name is read from the saved providers (with all their voices), so ask once per engine.
+    let labels: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default();
     let engine_label = |engine: &str| -> String {
-        match engine {
+        if let Some(label) = labels.borrow().get(engine) {
+            return label.clone();
+        }
+        let label = match engine {
             "sapi5" => "SAPI 5".to_string(),
             "winrt" => "Windows voices".to_string(),
             "piper" => "Piper".to_string(),
             "kokoro" => "Kokoro".to_string(),
             "supertonic" => "Supertonic".to_string(),
             other => crate::cloud_tts::provider_for_engine(other).map(|p| p.name).unwrap_or_else(|| other.to_string()),
-        }
+        };
+        labels.borrow_mut().insert(engine.to_string(), label.clone());
+        label
     };
     let mut items: Vec<(String, String)> = vec![(scanmaster_core::pronunciation::GLOBAL.to_string(), "Global: every engine and voice".to_string())];
     let voices = VOICE_IDS.with(|c| c.borrow().clone());
@@ -740,7 +754,10 @@ fn populate_voices_inner(hwnd: HWND) {
         // `Language` attribute - not a hand-maintained table, which could
         // never keep up with however many locales these cloud neural
         // voices actually span.
-        if let Ok(voices) = crate::sapi5::list_voices() {
+        let stage = std::time::Instant::now();
+        let sapi_voices = crate::sapi5::list_voices();
+        scanmaster_core::logging::log_info("SpeechSettings", &format!("SAPI5 voices listed in {:.2}s", stage.elapsed().as_secs_f32()));
+        if let Ok(voices) = sapi_voices {
             let mut engine_name = framework::to_wide("SAPI5");
             let mut item = TVINSERTSTRUCTW::default();
             item.hParent = HTREEITEM(0);
@@ -806,6 +823,8 @@ fn populate_voices_inner(hwnd: HWND) {
         // id says which). Spanish, French, Hindi, Italian and Brazilian
         // Portuguese are phonemised by espeak-ng (from the Piper add-on);
         // Japanese and Chinese are not supported yet and are left out.
+        let stage = std::time::Instant::now();
+        let _kokoro_log = StageLog("Kokoro".into(), stage);
         if let Ok(app_paths) = crate::app_paths_for_dialogs() {
             let model_dir = app_paths.home_directory.join("speech").join("kokoro");
             if model_dir.join("kokoro-v1.0.onnx").exists() {
@@ -845,9 +864,14 @@ fn populate_voices_inner(hwnd: HWND) {
         if let Ok(app_paths) = crate::app_paths_for_dialogs() {
             let speech_dir = app_paths.home_directory.join("speech");
 
+            drop(_kokoro_log);
+            let _rest_log = StageLog("WinRT, Piper and Supertonic".into(), std::time::Instant::now());
             // WinRT — grouped by language, same shape as the SAPI5 branch.
             if crate::winrt_tts::is_available() {
-                if let Ok(voices) = crate::winrt_tts::list_voices() {
+                let stage = std::time::Instant::now();
+                let winrt_voices = crate::winrt_tts::list_voices();
+                scanmaster_core::logging::log_info("SpeechSettings", &format!("WinRT voices listed in {:.2}s", stage.elapsed().as_secs_f32()));
+                if let Ok(voices) = winrt_voices {
                     if !voices.is_empty() {
                         let mut engine_name = framework::to_wide("WinRT");
                         let mut item = TVINSERTSTRUCTW::default();
@@ -935,6 +959,8 @@ fn populate_voices_inner(hwnd: HWND) {
         // TTS, its voices grouped by language. A voice is saved in a profile
         // with the engine `cloud:<id>`, so reading and audio export find it.
         for provider in crate::cloud_tts::providers() {
+            let stage = std::time::Instant::now();
+            let _timer = scopeguard_log(&provider.name, stage);
             let engine_key = provider.engine();
             let voices = provider.voices_or_builtin();
             let root = tree_insert(tree, 0, &provider.name, -1);
@@ -959,13 +985,26 @@ fn populate_voices_inner(hwnd: HWND) {
             }
         }
     }
+    let stage = std::time::Instant::now();
     refresh_elem_voice_combo(hwnd);
+    scanmaster_core::logging::log_info("SpeechSettings", &format!("element voice box filled in {:.2}s", stage.elapsed().as_secs_f32()));
+    let stage = std::time::Instant::now();
     unsafe {
         if let Ok(combo) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_SCOPE_COMBO) {
             populate_scope_combo(combo);
         }
     }
+    scanmaster_core::logging::log_info("SpeechSettings", &format!("scope box filled in {:.2}s", stage.elapsed().as_secs_f32()));
 }
+
+/// Logs how long a cloud provider's voices took to list when dropped.
+struct StageLog(String, std::time::Instant);
+impl Drop for StageLog {
+    fn drop(&mut self) {
+        scanmaster_core::logging::log_info("SpeechSettings", &format!("{} voices added in {:.2}s", self.0, self.1.elapsed().as_secs_f32()));
+    }
+}
+fn scopeguard_log(name: &str, started: std::time::Instant) -> StageLog { StageLog(name.to_string(), started) }
 
 /// Adds a row to the voice tree under `parent` (0 = a root), returning its handle.
 /// `lparam` is the row's index in `VOICE_IDS`, or -1 for a heading.
