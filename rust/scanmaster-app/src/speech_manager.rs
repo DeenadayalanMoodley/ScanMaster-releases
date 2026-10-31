@@ -1245,8 +1245,11 @@ fn neural_kind(engine: &str) -> Option<NeuralEngine> {
     }
 }
 
+/// Piper loads one model per voice, so its voice is part of the key; Kokoro and Supertonic switch
+/// voices on the loaded model (`LoadedNeural::set_voice`).
 fn neural_key(kind: NeuralEngine, home_dir: &str, voice_id: Option<&str>) -> String {
-    format!("{kind:?}|{}|{home_dir}", voice_id.unwrap_or(""))
+    let voice = if kind == NeuralEngine::Piper { voice_id.unwrap_or("") } else { "" };
+    format!("{kind:?}|{voice}|{home_dir}")
 }
 
 /// The cached engine if it's this one, else a fresh load (the old one is
@@ -1256,7 +1259,13 @@ pub(crate) fn take_or_load_neural(kind: NeuralEngine, home_dir: &str, voice_id: 
     let key = neural_key(kind, home_dir, voice_id);
     let cached = NEURAL_CACHE.lock().unwrap_or_else(|e| e.into_inner()).take();
     match cached {
-        Some((k, loaded)) if k == key => Ok(loaded),
+        Some((k, mut loaded)) if k == key => match voice_id {
+            Some(v) if kind != NeuralEngine::Piper && !loaded.set_voice(home_dir, v) => {
+                drop(loaded);
+                LoadedNeural::load(kind, home_dir, voice_id)
+            }
+            _ => Ok(loaded),
+        },
         other => {
             drop(other);
             LoadedNeural::load(kind, home_dir, voice_id)
@@ -1697,7 +1706,7 @@ fn voice_ids_in_dir(dir: &std::path::Path, extension: &str) -> Vec<String> {
     ids
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NeuralEngine {
     Piper,
     Kokoro,
@@ -1793,12 +1802,7 @@ impl LoadedNeural {
                     .unwrap_or_else(|| inference.voice_ids().first().copied().unwrap_or("af_heart").to_string());
                 let lang = scanmaster_core::kokoro::language::Lang::of_voice(&resolved_voice_id)
                     .ok_or_else(|| format!("{resolved_voice_id} is not a Kokoro voice ScanMaster knows."))?;
-                // espeak-ng comes with the Piper add-on; Kokoro uses it for non-English voices and for English words its dictionary lacks.
-                let piper_dir = std::path::Path::new(home_dir).join("speech").join("piper");
-                let espeak: Option<std::sync::Arc<dyn scanmaster_core::kokoro::espeak_map::Espeak>> =
-                    crate::kokoro_espeak::KokoroEspeak::in_dir(&piper_dir).map(|e| std::sync::Arc::new(e) as _);
-                let reader = if lang == scanmaster_core::kokoro::language::Lang::Ja { Some(crate::kokoro_japanese::shared()?) } else { None };
-                let phonemizer = scanmaster_core::kokoro::KokoroPhonemizer::new_with_reader(lang, espeak, reader)?;
+                let phonemizer = kokoro_phonemizer(home_dir, lang)?;
                 Ok(LoadedNeural::Kokoro { inference, phonemizer, voice_id: resolved_voice_id })
             }
             NeuralEngine::Supertonic => {
@@ -1887,10 +1891,17 @@ impl LoadedNeural {
                 if voice_id == voice {
                     return true;
                 }
-                // A voice that reads another language needs that language's phonemiser: load again.
-                let same_language = scanmaster_core::kokoro::language::Lang::of_voice(voice) == Some(phonemizer.lang());
-                if !same_language || !inference.voice_ids().contains(&scanmaster_core::kokoro::language::Lang::model_voice(voice)) {
+                let Some(lang) = scanmaster_core::kokoro::language::Lang::of_voice(voice) else { return false };
+                if !inference.voice_ids().contains(&scanmaster_core::kokoro::language::Lang::model_voice(voice)) {
                     return false;
+                }
+                // A voice that reads another language (American to British English, say) needs that
+                // language's phonemiser; the model, which takes seconds to load, stays.
+                if lang != phonemizer.lang() {
+                    match kokoro_phonemizer(home_dir, lang) {
+                        Ok(p) => *phonemizer = p,
+                        Err(_) => return false,
+                    }
                 }
                 *voice_id = voice.to_string();
                 true
@@ -1908,6 +1919,16 @@ impl LoadedNeural {
             LoadedNeural::Piper { .. } => false,
         }
     }
+}
+
+/// The phonemiser for a Kokoro voice language.
+fn kokoro_phonemizer(home_dir: &str, lang: scanmaster_core::kokoro::language::Lang) -> Result<scanmaster_core::kokoro::KokoroPhonemizer, String> {
+    // espeak-ng comes with the Piper add-on; Kokoro uses it for non-English voices and for English words its dictionary lacks.
+    let piper_dir = std::path::Path::new(home_dir).join("speech").join("piper");
+    let espeak: Option<std::sync::Arc<dyn scanmaster_core::kokoro::espeak_map::Espeak>> =
+        crate::kokoro_espeak::KokoroEspeak::in_dir(&piper_dir).map(|e| std::sync::Arc::new(e) as _);
+    let reader = if lang == scanmaster_core::kokoro::language::Lang::Ja { Some(crate::kokoro_japanese::shared()?) } else { None };
+    scanmaster_core::kokoro::KokoroPhonemizer::new_with_reader(lang, espeak, reader)
 }
 
 /// The sentences of `text`, trimmed, without empty ones.
@@ -2957,6 +2978,24 @@ mod kokoro_tests {
         assert!(l_secs > s_secs * ratio * 0.7, "long paragraph cut short");
         assert!(longest_inner_gap(&l_pcm, rate) < 0.8);
         std::fs::write(std::env::temp_dir().join("kokoro_long.wav"), scanmaster_core::audio_export::write_wav(&l_pcm, rate)).unwrap();
+    }
+
+    /// Real Kokoro model: moving from an American to a British voice keeps the model and
+    /// only swaps the phonemiser, so it is much faster than loading again.
+    #[test]
+    #[ignore]
+    fn kokoro_switches_to_a_british_voice_without_reloading() {
+        let Ok(home) = std::env::var("SM_KOKORO_HOME") else { return };
+        let t = std::time::Instant::now();
+        let mut model = LoadedNeural::load(NeuralEngine::Kokoro, &home, Some("af_heart")).unwrap();
+        let loaded = t.elapsed();
+        let t = std::time::Instant::now();
+        assert!(model.set_voice(&home, "bf_emma"));
+        let switched = t.elapsed();
+        let (pcm, _) = model.synthesize("The meeting is on Monday.", 0).unwrap();
+        println!("full load {loaded:?}, switch to British {switched:?}");
+        assert!(pcm.iter().any(|s| s.abs() > 0.05));
+        assert!(switched < loaded, "switching should be quicker than loading");
     }
 
     /// Real Kokoro model + espeak-ng: each language's voice speaks a sample
