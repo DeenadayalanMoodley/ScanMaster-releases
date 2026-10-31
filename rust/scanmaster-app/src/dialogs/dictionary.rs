@@ -217,7 +217,15 @@ unsafe extern "system" fn dict_wndproc(
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 DICT_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
-                DICT_ID_LOOKUP_BTN => do_lookup(hwnd, true),
+                DICT_ID_LOOKUP_BTN => {
+                    // Enter reaches here through the default button. In the word list it means "look
+                    // up this word"; anywhere else it looks up what is typed in the Word box.
+                    if focus_is_results_list(hwnd) && !get_selected_list_text(hwnd, DICT_ID_RESULTS_LIST).is_empty() {
+                        lookup_selected_result(hwnd);
+                    } else {
+                        do_lookup(hwnd, true);
+                    }
+                }
                 DICT_ID_BACK_BTN => do_back(hwnd),
                 DICT_ID_FORWARD_BTN => do_forward(hwnd),
                 DICT_ID_INSERT_BTN => {
@@ -229,14 +237,9 @@ unsafe extern "system" fn dict_wndproc(
                         });
                     }
                 }
-                DICT_ID_RESULTS_LIST if code == 1 /* LBN_SELCHANGE */ => {
-                    // Follow selection: look up the selected word
-                    let word = get_selected_list_text(hwnd, DICT_ID_RESULTS_LIST);
-                    if !word.is_empty() {
-                        set_text(hwnd, DICT_ID_WORD_BOX, &word);
-                        do_lookup(hwnd, true);
-                    }
-                }
+                // Moving through the list only selects a word (and must not change the Word box);
+                // Enter (above) or a double click looks the selected word up.
+                DICT_ID_RESULTS_LIST if code == 2 /* LBN_DBLCLK */ => lookup_selected_result(hwnd),
                 DICT_ID_WORD_BOX if code == CBN_SELCHANGE => {
                     // User picked a word straight from the combo's history
                     // dropdown (mouse click, or Up/Down while it's closed -
@@ -254,6 +257,23 @@ unsafe extern "system" fn dict_wndproc(
         }
         DICT_WM_AI_DONE => { on_ai_thesaurus_done(hwnd); LRESULT(0) }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn focus_is_results_list(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+    unsafe {
+        let focus = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+        GetDlgItem(Some(hwnd), DICT_ID_RESULTS_LIST).is_ok_and(|list| list == focus)
+    }
+}
+
+/// Puts the word chosen in the results list into the Word box and looks it up.
+fn lookup_selected_result(hwnd: HWND) {
+    let word = get_selected_list_text(hwnd, DICT_ID_RESULTS_LIST);
+    if !word.is_empty() {
+        set_text(hwnd, DICT_ID_WORD_BOX, &word);
+        do_lookup(hwnd, true);
     }
 }
 

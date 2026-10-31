@@ -120,7 +120,7 @@ fn create_th_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     // Word input
     framework::control(hwnd, instance, &static_class, "&Word:", 0, 12, 10, 40, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 56, 8, 340, 22, TH_ID_WORD_BOX);
-    framework::control(hwnd, instance, &button_class, "&Lookup", framework::PUSHBUTTON_STYLE, 406, 8, 80, 22, TH_ID_LOOKUP_BTN);
+    framework::control(hwnd, instance, &button_class, "&Lookup", framework::DEFAULT_PUSHBUTTON_STYLE, 406, 8, 80, 22, TH_ID_LOOKUP_BTN);
 
     // Synonyms
     framework::control(hwnd, instance, &static_class, "&Synonyms:", 0, 12, 40, 230, 18, 0);
@@ -159,7 +159,13 @@ unsafe extern "system" fn th_wndproc(
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 TH_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
-                TH_ID_LOOKUP_BTN => do_lookup(hwnd),
+                TH_ID_LOOKUP_BTN => {
+                    // Enter reaches here through the default button: in a word list it looks that
+                    // word up, anywhere else it looks up what is typed in the Word box.
+                    if !lookup_selected_word(hwnd, true) {
+                        do_lookup(hwnd);
+                    }
+                }
                 TH_ID_INSERT_BTN => {
                     // Try synonyms first, then antonyms
                     let word = get_selected_list_text(hwnd, TH_ID_SYNONYMS_LIST)
@@ -170,19 +176,10 @@ unsafe extern "system" fn th_wndproc(
                         });
                     }
                 }
-                TH_ID_SYNONYMS_LIST if code == 1 => {
-                    let word = get_selected_list_text(hwnd, TH_ID_SYNONYMS_LIST);
-                    if let Some(w) = word {
-                        set_text(hwnd, TH_ID_WORD_BOX, &w);
-                        do_lookup(hwnd);
-                    }
-                }
-                TH_ID_ANTONYMS_LIST if code == 1 => {
-                    let word = get_selected_list_text(hwnd, TH_ID_ANTONYMS_LIST);
-                    if let Some(w) = word {
-                        set_text(hwnd, TH_ID_WORD_BOX, &w);
-                        do_lookup(hwnd);
-                    }
+                // Moving through a list only selects a word and leaves the Word box alone;
+                // Enter (above) or a double click looks the selected word up.
+                TH_ID_SYNONYMS_LIST | TH_ID_ANTONYMS_LIST if code == 2 /* LBN_DBLCLK */ => {
+                    lookup_selected_word(hwnd, false);
                 }
                 _ => {}
             }
@@ -190,6 +187,24 @@ unsafe extern "system" fn th_wndproc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// Looks up the word selected in the synonyms or antonyms list (only the one with focus when
+/// `focused_only`), putting it in the Word box. `false` when there was none to look up.
+fn lookup_selected_word(hwnd: HWND, focused_only: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+    let focus = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+    for id in [TH_ID_SYNONYMS_LIST, TH_ID_ANTONYMS_LIST] {
+        if focused_only && !unsafe { GetDlgItem(Some(hwnd), id) }.is_ok_and(|list| list == focus) {
+            continue;
+        }
+        if let Some(word) = get_selected_list_text(hwnd, id) {
+            set_text(hwnd, TH_ID_WORD_BOX, &word);
+            do_lookup(hwnd);
+            return true;
+        }
+    }
+    false
 }
 
 fn do_lookup(hwnd: HWND) {
