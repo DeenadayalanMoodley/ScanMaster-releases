@@ -32,6 +32,8 @@ pub mod earcons_page;
 pub mod ai_tasks_page;
 pub mod cloud_tts_page;
 pub mod cloud_tts_edit;
+pub mod api_keys_page;
+pub mod api_key_edit;
 pub mod find_replace;
 pub mod find_replace_constants;
 pub mod font;

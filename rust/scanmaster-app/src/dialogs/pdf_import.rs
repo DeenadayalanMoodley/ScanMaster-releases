@@ -234,7 +234,7 @@ fn apply_ai_defaults(hwnd: HWND, proofread: HWND, layout: HWND, describe: HWND) 
     let hint = if db.get_setting_bool("prefs.ai_enabled", false) {
         "AI features use the provider configured in Preferences > AI."
     } else {
-        "AI is currently disabled. Configure providers in Preferences > AI."
+        "AI is currently disabled. Add a provider key in Preferences > API Keys."
     };
     set_text(hwnd, PDF_ID_AI_HINT, hint);
 }
@@ -639,7 +639,7 @@ fn do_import(hwnd: HWND) {
                     super::pdf_progress::report_finished(
                         progress_hwnd_raw,
                         super::pdf_progress::FinishOutcome::Failed(format!(
-                            "{e}\n\nTry again, pick a different Import method, or check this engine's credentials in Preferences > Cloud OCR."
+                            "{e}\n\nTry again, pick a different Import method, or check this engine's credentials in Preferences > API Keys."
                         )),
                     );
                 }
@@ -843,7 +843,7 @@ fn ocr_failure_warning(failed_pages: u32, total_pages: usize, first_error: Optio
     Some(format!(
         "OCR failed on {failed_pages} of {total_pages} page(s) - those pages were imported blank.\n\n\
          First error: {first_error}\n\n\
-         This is often a temporary rate limit or network issue - try Import again, or check the engine's credentials in Preferences > Cloud OCR."
+         This is often a temporary rate limit or network issue - try Import again, or check the engine's credentials in Preferences > API Keys."
     ))
 }
 

@@ -45,6 +45,7 @@ mod image_processing;
 mod page_viewer;
 mod effect_presets;
 mod ai_providers;
+mod api_keys;
 mod cloud_tts;
 mod kokoro_espeak;
 mod kokoro_japanese;
@@ -3009,6 +3010,10 @@ fn run_app(
     MAIN_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd));
     MAIN_HWND_RAW.store(hwnd.0 as usize, std::sync::atomic::Ordering::Relaxed);
     load_recent_files(hwnd);
+    // Keys entered before there was one API Keys page are moved into it.
+    if let Some(db) = preferences_db_for_dialogs() {
+        api_keys::migrate(&db);
+    }
 
     // Log the Phase F backend selection. The tab factory
     // (create_tab_editor_handle) branches on this: RichEdit constructs
@@ -3195,6 +3200,7 @@ fn run_app(
                 || dialogs::speaker_detect::route_speaker_detect_is_dialog_message(&msg)
                 || dialogs::library_add::route_library_add_is_dialog_message(&msg)
                 || dialogs::cloud_tts_edit::route_cloud_tts_edit_is_dialog_message(&msg)
+                || dialogs::api_key_edit::route_api_key_edit_is_dialog_message(&msg)
                 || dialogs::library::route_library_is_dialog_message(&msg)
                 || dialogs::bug_report::route_bug_report_is_dialog_message(&msg)
                 || dialogs::batch_document_convert::route_batch_document_convert_is_dialog_message(&msg)

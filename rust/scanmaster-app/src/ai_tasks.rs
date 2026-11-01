@@ -166,7 +166,7 @@ fn check_and_configure(db: &PreferencesDb, provider_key: &str, model: &str, what
     }
     let has_key = non_empty(db.get_setting(&format!("prefs.ai_api_key_{provider_key}"))).is_some();
     if provider.requires_api_key() && !has_key {
-        return Err(format!("{} needs an API key: add it in Tools > Preferences > AI.", provider.display_name()));
+        return Err(format!("{} needs an API key: add it in Tools > Preferences > API Keys.", provider.display_name()));
     }
     Configured::for_provider(provider_key, model.trim())
 }

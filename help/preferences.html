@@ -48,6 +48,7 @@
 <li><a href="#scanning">Scanning</a></li>
 <li><a href="#keyboard">Keyboard</a></li>
 <li><a href="#autocorrect">Autocorrect</a></li>
+<li><a href="#api-keys">API Keys</a></li>
 <li><a href="#ai">AI</a><ul>
 <li><a href="#ai-account">Account and limits</a></li>
 </ul></li>
@@ -137,23 +138,19 @@ language packs on the <em>OCR</em> page.</p>
 </dl>
 
 <h2 id="cloud-ocr">Cloud OCR</h2>
-<p>API keys for the cloud OCR engines. The key is stored locally in your
-preferences database and sent only to the named provider's endpoint.</p>
+<p>The cloud OCR engines. Their keys are not entered here but on the
+<a href="#api-keys">API Keys</a> page: <strong>Mistral</strong> (token from
+<a href="https://console.mistral.ai/">console.mistral.ai</a>, also used for Mistral AI; calls
+<code>https://api.mistral.ai/v1/ocr</code>), <strong>Mathpix</strong> (an App ID and an App Key from
+<a href="https://accounts.mathpix.com/">accounts.mathpix.com</a>, excellent for math, tables and structured
+documents) and <strong>Datalab</strong> (from <a href="https://www.datalab.to/">datalab.to</a>, layout-aware OCR).</p>
 <dl>
-  <dt>Mistral OCR — API key</dt>
-  <dd>Token from <a href="https://console.mistral.ai/">console.mistral.ai</a>. Calls
-  <code>https://api.mistral.ai/v1/ocr</code>.</dd>
   <dt>Mistral OCR — model</dt>
   <dd>Which Mistral OCR model to use (<code>mistral-ocr-latest</code> by default).
   <strong>Refresh</strong> fetches the models your account can use right now. Large PDFs are sent in
   parts of up to 100 pages (fewer when the Speed setting below allows fewer pages a minute), and
   Scan Master waits between parts when Mistral's pages-per-minute limit for your account would
   otherwise be exceeded.</dd>
-  <dt>Mathpix — App ID + App Key</dt>
-  <dd>Two-field credential from <a href="https://accounts.mathpix.com/">accounts.mathpix.com</a>.
-  Excellent for math, tables, and structured documents.</dd>
-  <dt>Datalab Marker — API key</dt>
-  <dd>From <a href="https://www.datalab.to/">datalab.to</a>. Layout-aware OCR.</dd>
 </dl>
 <p>To have an AI model with vision read a scan or PDF instead (useful for handwriting), use
 <strong>File &rsaquo; Upload to AI…</strong> — see <a href="ai_features.html">AI Features</a>.</p>
@@ -162,8 +159,8 @@ preferences database and sent only to the named provider's endpoint.</p>
 <p>Choose Mistral, Mathpix or Datalab in the <strong>Account and limits for</strong> list.</p>
 <dl>
   <dt>Check account</dt>
-  <dd>Asks the provider what it will tell an API key about your account, using the key as typed on
-  this page (no document is sent and nothing is charged). The answer appears in the box below the
+  <dd>Asks the provider what it will tell an API key about your account, using the key saved on the
+  API Keys page (no document is sent and nothing is charged). The answer appears in the box below the
   buttons, followed by what that provider can and can't report and its prices.</dd>
   <dt>Test connection</dt>
   <dd>Sends one small real request and says whether the provider answered, how long it took and what
@@ -279,7 +276,6 @@ saved at once, not when you choose OK. The service bills you for the speech it m
   <dt>Add and Edit</dt>
   <dd>Open the window where you choose the <strong>Service</strong> (OpenAI, OpenAI-compatible server,
   ElevenLabs, Microsoft Azure Speech, Google Cloud Text-to-Speech, or Deepgram Aura), a <strong>Name</strong>, the
-  <strong>API key</strong> (kept on this computer, protected, and sent only to that service), the
   <strong>Server address</strong> (the region for Azure; for your own server, its address ending with
   <code>/v1</code>; empty for the others) and, where the service has several, the <strong>Model</strong>. For
   your own server you can type the <strong>Voice names</strong>, separated by commas, or leave it empty to ask
@@ -287,7 +283,7 @@ saved at once, not when you choose OK. The service bills you for the speech it m
   <dt>Remove</dt>
   <dd>Takes a service away. Speech profiles that used its voices read with SAPI 5 until you choose another voice.</dd>
 </dl>
-<p>The Speech page's Engine list also offers each service you added, as &ldquo;Cloud: name&rdquo;.</p>
+<p>The service's API key is not entered in this window but on the <a href="#api-keys">API Keys</a> page; the window says whether one is saved. The Speech page's Engine list also offers each service you added, as &ldquo;Cloud: name&rdquo;.</p>
 
 <h2 id="effect-presets">Effect Presets</h2>
 <p>Named settings for the eight voice effects (Reverb, Echo, Compression, Chorus, Distortion, Flanger,
@@ -380,21 +376,40 @@ with OK.</p>
   <kbd>Shift+F10</kbd> context menu.</dd>
 </dl>
 
+<h2 id="api-keys">API Keys</h2>
+<p>The one place where the keys of every online service are kept: the AI providers, the Cloud OCR services
+and Cloud TTS. A key is typed into a password box, so it is not shown on the screen and a screen reader does not
+read it out. Keys are kept on this computer, protected, and sent only to the service they belong to. Changes are
+saved as soon as you make them, not when you press OK. The AI, AI Tasks, Cloud OCR and Cloud TTS pages offer
+only the services that have a key here.</p>
+<dl>
+  <dt>Services with a key</dt>
+  <dd>The services you have added, each with what it is used for (AI, Cloud OCR, Cloud TTS) and whether a key
+  is saved. Press <kbd>Enter</kbd> or double-click to change one.</dd>
+  <dt>Add</dt>
+  <dd>Opens the window where you choose the <strong>Service</strong> and paste its key. OpenAI (AI and Cloud TTS),
+  Anthropic, Google Gemini, Mistral (AI and Cloud OCR), OpenRouter, Ollama Cloud and Hugging Face take an
+  <strong>API key</strong>; Mathpix takes an <strong>App ID</strong> and an <strong>App key</strong>; Datalab takes a key;
+  Ollama takes the <strong>Server address</strong> of your own server (it needs no key); ElevenLabs, Microsoft Azure
+  Speech, Google Cloud Text-to-Speech, Deepgram and an OpenAI-compatible speech server take a key for Cloud TTS.
+  A service that already has a key is not offered again.</dd>
+  <dt>Edit</dt>
+  <dd>Changes the key of the selected service. The key you saved is in the password box, hidden.</dd>
+  <dt>Remove</dt>
+  <dd>Forgets the key of the selected service, after asking. What used it stops working until you add a key again.</dd>
+</dl>
+<p>Keys you had entered on the AI, Cloud OCR and Cloud TTS pages before this page existed are moved here
+the first time you start this version.</p>
+
 <h2 id="ai">AI</h2>
 <dl>
   <dt>Enable AI features</dt>
   <dd>Master switch for AI proofread, image-description, and the AI Assistant dialog.</dd>
   <dt>Provider</dt>
-  <dd>Choose one of: OpenAI, Anthropic (Claude), Google Gemini, Mistral, OpenRouter,
-  Ollama (local), Ollama Cloud, or HuggingFace Inference. Each provider's API key
-  is stored separately (<code>prefs.ai_api_key_&lt;provider&gt;</code>) so switching
-  providers doesn't lose your other keys.</dd>
-  <dt>API key</dt>
-  <dd>API key for the selected provider. Each provider keeps its own key. Ollama (local) needs no key —
-  only a host URL.</dd>
-  <dt>Ollama host</dt>
-  <dd>Only visible when Ollama (local) is selected. Defaults to
-  <code>http://localhost:11434</code>.</dd>
+  <dd>The provider the AI features use unless a job is set to another one on the AI Tasks page. The list
+  offers only the providers that have a key on the <a href="#api-keys">API Keys</a> page (OpenAI, Anthropic
+  (Claude), Google Gemini, Mistral, OpenRouter, Ollama (local), Ollama Cloud, HuggingFace Inference); until there is
+  one, the page says so. Ollama needs no key, only the server address, which is also entered on the API Keys page.</dd>
   <dt>Model + Refresh models</dt>
   <dd>Editable list — pick from the live model list (fetched via the
   provider's API) or type a custom name. For HuggingFace Inference, the
@@ -419,8 +434,8 @@ so Scan Master looks the model up in OpenRouter's public list, which charges the
 for a name ending in <code>-latest</code> it gives the newest version's price. See <a href="#cloud-ocr-account">Cloud OCR account and limits</a> for what each provider reports.</p>
 <dl>
   <dt>Check account</dt>
-  <dd>Asks the provider what it will tell an API key about your account, using the key as typed on
-  this page (no document is sent and nothing is charged). The answer appears in the box below the
+  <dd>Asks the provider what it will tell an API key about your account, using the key saved on the
+  API Keys page (no document is sent and nothing is charged). The answer appears in the box below the
   buttons, followed by what that provider can and can't report and its prices.</dd>
   <dt>Test connection</dt>
   <dd>Sends one small real request and says whether the provider answered, how long it took and what
@@ -467,7 +482,11 @@ there is a <strong>provider</strong> list and a <strong>model</strong> box:</p>
   <dd>Each with its own provider and model.</dd>
   <dt>Default and an empty model</dt>
   <dd><em>Default</em> uses the provider on the AI page; an empty model uses the model chosen on the AI page
-  for that provider. API keys and the Ollama host always come from the AI page.</dd>
+  for that provider. API keys and the Ollama address always come from the API Keys page.</dd>
+  <dt>Providers offered</dt>
+  <dd>Each job's Provider list offers Default and only the providers that have a key on the API Keys page (for OCR,
+  also the document services whose key is saved there, and Docling when it is installed). A provider whose key was
+  removed after you chose it stays in the list marked &ldquo;(no API key)&rdquo;, so nothing is changed without you.</dd>
   <dt>Refresh model lists</dt>
   <dd>Fetches the models of every provider the jobs use (the lists are kept for next time). Until a
   provider&rsquo;s own list has been fetched, its model box offers well-known models and the model chosen

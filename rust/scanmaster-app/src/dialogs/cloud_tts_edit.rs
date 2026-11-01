@@ -1,6 +1,7 @@
 //! Add or edit a cloud text-to-speech provider (Preferences > Cloud TTS):
-//! which service, a name for it, the API key, and the few settings that
-//! service needs. On Save the service's voices are fetched (so Speech
+//! which service, a name for it, and the few settings that service needs. Its
+//! API key is not entered here but on the API Keys page, which every online
+//! service shares. On Save the service's voices are fetched (so Speech
 //! Settings can list them) and the provider is saved.
 
 use std::cell::{Cell, RefCell};
@@ -83,6 +84,17 @@ fn info_for(kind: Kind) -> &'static str {
     }
 }
 
+/// Whether the service's key is on the API Keys page, in words.
+fn key_state(kind: Kind) -> String {
+    let id = scanmaster_core::api_keys::service_for_tts(kind);
+    let has = crate::preferences_db_for_dialogs().is_some_and(|db| !crate::api_keys::key_of(&db, id).is_empty());
+    match (has, kind.needs_key()) {
+        (true, _) => "A key is saved on the API Keys page.".to_string(),
+        (false, true) => "No key yet. Add it on the API Keys page, then save this provider.".to_string(),
+        (false, false) => "No key saved. A key is needed only if the server asks for one; add it on the API Keys page.".to_string(),
+    }
+}
+
 fn kind_at(hwnd: HWND) -> Kind {
     let sel = unsafe { SendMessageW(item(hwnd, ID_KIND), CB_GETCURSEL, None, None).0 }.max(0) as usize;
     Kind::ALL[sel.min(Kind::ALL.len() - 1)]
@@ -103,7 +115,8 @@ fn on_kind_changed(hwnd: HWND) {
     let kind = kind_at(hwnd);
     framework::set_control_text(item(hwnd, ID_INFO), info_for(kind));
     framework::set_control_text(item(hwnd, ID_ENDPOINT_LABEL), kind.endpoint_label());
-    framework::set_control_text(item(hwnd, ID_KEY_LABEL), if kind.needs_key() { "&API key:" } else { "&API key (if the server needs one):" });
+    framework::set_control_text(item(hwnd, ID_KEY_LABEL), "API key:");
+    framework::set_control_text(item(hwnd, ID_KEY), &key_state(kind));
     let model = item(hwnd, ID_MODEL);
     let keep = framework::get_control_text(model);
     unsafe {
@@ -143,14 +156,13 @@ pub(crate) fn show_cloud_tts_edit_dialog(owner: HWND, existing: Option<CloudProv
     on_kind_changed(hwnd);
     if let Some(p) = &existing {
         framework::set_control_text(item(hwnd, ID_NAME), &p.name);
-        framework::set_control_text(item(hwnd, ID_KEY), &p.api_key);
         framework::set_control_text(item(hwnd, ID_ENDPOINT), &p.endpoint);
         if kind.has_models() && !p.model.is_empty() {
             framework::set_control_text(item(hwnd, ID_MODEL), &p.model);
         }
         framework::set_control_text(item(hwnd, ID_VOICES), &if kind.voices_typed() { core::voices_to_text(&p.voices) } else { String::new() });
     } else {
-        for id in [ID_KEY, ID_ENDPOINT, ID_VOICES] {
+        for id in [ID_ENDPOINT, ID_VOICES] {
             framework::set_control_text(item(hwnd, id), "");
         }
         on_kind_changed(hwnd);
@@ -212,8 +224,8 @@ fn ensure_dialog() -> HWND {
     add_strings(kinds, &Kind::ALL.map(Kind::label));
     framework::control(hwnd, instance, &static_class, "&Name:", 0, 12, 122, 150, 18, ID_NAME_LABEL);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 170, 118, 346, 22, ID_NAME);
-    framework::control(hwnd, instance, &static_class, "&API key:", 0, 12, 154, 150, 32, ID_KEY_LABEL);
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE | 0x0020 /* ES_PASSWORD */, 170, 150, 346, 22, ID_KEY);
+    framework::control(hwnd, instance, &static_class, "API key:", 0, 12, 154, 150, 18, ID_KEY_LABEL);
+    framework::control(hwnd, instance, &static_class, "", 0, 170, 154, 346, 28, ID_KEY);
     framework::control(hwnd, instance, &static_class, "", 0, 12, 186, 150, 48, ID_ENDPOINT_LABEL);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 170, 182, 346, 22, ID_ENDPOINT);
     framework::control(hwnd, instance, &static_class, "&Model:", 0, 12, 246, 150, 18, ID_MODEL_LABEL);
@@ -229,7 +241,6 @@ fn ensure_dialog() -> HWND {
 
 fn close(hwnd: HWND) {
     JOB.fetch_add(1, Ordering::SeqCst);
-    framework::set_control_text(item(hwnd, ID_KEY), "");
     framework::hide_dialog(hwnd);
 }
 
@@ -245,7 +256,7 @@ fn provider_from_boxes(hwnd: HWND) -> CloudProvider {
         name: text(hwnd, ID_NAME),
         endpoint: text(hwnd, ID_ENDPOINT),
         model: if model == kind.default_model() { String::new() } else { model },
-        api_key: framework::get_control_text(item(hwnd, ID_KEY)).trim().to_string(),
+        api_key: crate::preferences_db_for_dialogs().map(|db| crate::api_keys::key_of(&db, scanmaster_core::api_keys::service_for_tts(kind))).unwrap_or_default(),
         voices: if kind.voices_typed() { core::voices_from_text(&text(hwnd, ID_VOICES)) } else { Vec::new() },
     }
 }
@@ -253,7 +264,8 @@ fn provider_from_boxes(hwnd: HWND) -> CloudProvider {
 fn save(hwnd: HWND) {
     let provider = provider_from_boxes(hwnd);
     if let Err(msg) = provider.check() {
-        let _ = crate::show_message_box(hwnd, &msg, "Cloud TTS");
+        let hint = if provider.kind.needs_key() && provider.api_key.trim().is_empty() { "\n\nAdd the key on the API Keys page first." } else { "" };
+        let _ = crate::show_message_box(hwnd, &format!("{msg}{hint}"), "Cloud TTS");
         return;
     }
     let others = crate::cloud_tts::providers();
@@ -302,7 +314,7 @@ fn on_voices_fetched(hwnd: HWND) {
                 }
                 commit(hwnd, provider);
             } else {
-                framework::focus_control(hwnd, ID_KEY);
+                framework::focus_control(hwnd, ID_NAME);
             }
         }
     }

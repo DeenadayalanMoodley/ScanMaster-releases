@@ -447,7 +447,7 @@ fn send_with_retry_policy(
 pub fn mistral_ocr(image_bytes: &[u8], api_key: &str, model: &str) -> Result<OcrResult, String> {
     let api_key = api_key.trim();
     if api_key.is_empty() {
-        return Err("Mistral OCR: no API key set (Preferences > Cloud OCR).".to_string());
+        return Err("Mistral OCR: no API key set (Preferences > API Keys).".to_string());
     }
     pace(crate::provider_rate::MISTRAL_OCR, 1)?;
     let model = normalize_mistral_ocr_model(model);
@@ -486,7 +486,7 @@ pub fn mathpix_ocr(image_bytes: &[u8], app_id: &str, app_key: &str) -> Result<Oc
     let app_id = app_id.trim();
     let app_key = app_key.trim();
     if app_id.is_empty() || app_key.is_empty() {
-        return Err("Mathpix: app ID/key not set (Preferences > Cloud OCR).".to_string());
+        return Err("Mathpix: app ID/key not set (Preferences > API Keys).".to_string());
     }
     pace(crate::provider_rate::MATHPIX, 1)?;
     let body = serde_json::json!({ "src": image_data_url(image_bytes), "formats": ["text"] }).to_string();
@@ -521,7 +521,7 @@ pub fn mathpix_ocr(image_bytes: &[u8], app_id: &str, app_key: &str) -> Result<Oc
 pub fn datalab_ocr(image_bytes: &[u8], api_key: &str) -> Result<OcrResult, String> {
     let api_key = api_key.trim();
     if api_key.is_empty() {
-        return Err("Datalab: no API key set (Preferences > Cloud OCR).".to_string());
+        return Err("Datalab: no API key set (Preferences > API Keys).".to_string());
     }
 
     pace(crate::provider_rate::DATALAB, 1)?;
@@ -641,7 +641,7 @@ fn mistral_ocr_document(
 ) -> Result<(Vec<MarkdownPage>, Option<String>), String> {
     let api_key = api_key.trim();
     if api_key.is_empty() {
-        return Err("Mistral OCR: no API key set (Preferences > Cloud OCR).".to_string());
+        return Err("Mistral OCR: no API key set (Preferences > API Keys).".to_string());
     }
     let model = normalize_mistral_ocr_model(model);
     // If the PDF can't be split (e.g. lopdf can't parse it), still try it
@@ -854,7 +854,7 @@ fn mathpix_ocr_document(pdf_bytes: &[u8], app_id: &str, app_key: &str) -> Result
     let app_id = app_id.trim();
     let app_key = app_key.trim();
     if app_id.is_empty() || app_key.is_empty() {
-        return Err("Mathpix: app ID/key not set (Preferences > Cloud OCR).".to_string());
+        return Err("Mathpix: app ID/key not set (Preferences > API Keys).".to_string());
     }
 
     pace(crate::provider_rate::MATHPIX, 1)?;
@@ -1010,7 +1010,7 @@ fn fetch_mathpix_result(pdf_id: &str, app_id: &str, app_key: &str, ext: &str) ->
 fn datalab_ocr_document(pdf_bytes: &[u8], api_key: &str) -> Result<Vec<String>, String> {
     let api_key = api_key.trim();
     if api_key.is_empty() {
-        return Err("Datalab: no API key set (Preferences > Cloud OCR).".to_string());
+        return Err("Datalab: no API key set (Preferences > API Keys).".to_string());
     }
 
     pace(crate::provider_rate::DATALAB, 1)?;

@@ -168,7 +168,7 @@ pub(crate) fn list_models(target: &Target) -> Result<Vec<String>, String> {
             let p = crate::ai_providers::get(provider).ok_or("Unknown AI provider.")?;
             let cfg = ai_config(provider, "");
             if p.requires_api_key() && cfg.api_key.is_none() {
-                return Err(format!("no {} API key yet; add it in Tools > Preferences > AI", p.display_name()));
+                return Err(format!("no {} API key yet; add it in Tools > Preferences > API Keys", p.display_name()));
             }
             p.list_models(&cfg)?
         }
@@ -203,21 +203,21 @@ pub(crate) fn check_ready(target: &Target) -> Result<(), String> {
             }
             let cfg = ai_config(provider, model);
             if p.requires_api_key() && cfg.api_key.is_none() {
-                return Err(format!("{} needs an API key: add it in Tools > Preferences > AI.", p.display_name()));
+                return Err(format!("{} needs an API key: add it in Tools > Preferences > API Keys.", p.display_name()));
             }
             Ok(())
         }
         Target::MistralOcr if crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_mistral_key").is_empty() => {
-            Err("Mistral OCR needs an API key: add it in Tools > Preferences > Cloud OCR.".into())
+            Err("Mistral OCR needs an API key: add it in Tools > Preferences > API Keys.".into())
         }
         Target::Mathpix
             if crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_mathpix_app_id").is_empty()
                 || crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_mathpix_app_key").is_empty() =>
         {
-            Err("Mathpix needs an app ID and key: add them in Tools > Preferences > Cloud OCR.".into())
+            Err("Mathpix needs an app ID and key: add them in Tools > Preferences > API Keys.".into())
         }
         Target::Datalab if crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_datalab_key").is_empty() => {
-            Err("Datalab needs an API key: add it in Tools > Preferences > Cloud OCR.".into())
+            Err("Datalab needs an API key: add it in Tools > Preferences > API Keys.".into())
         }
         Target::Docling if !crate::ocr_docling::is_available() => Err("Docling is not installed: add it from Tools > Plugin Manager.".into()),
         _ => Ok(()),

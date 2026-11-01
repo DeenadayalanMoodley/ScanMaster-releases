@@ -65,10 +65,6 @@ pub(crate) const PREF_ID_OCR_LANG_COMBO: i32 = 4452;
 pub(crate) const PREF_ID_MANAGE_LANGUAGE_PACKS: i32 = 4453;
 
 // Cloud OCR page (4460 block)
-pub(crate) const PREF_ID_MISTRAL_KEY: i32 = 4461;
-pub(crate) const PREF_ID_MATHPIX_APP_ID: i32 = 4462;
-pub(crate) const PREF_ID_MATHPIX_APP_KEY: i32 = 4463;
-pub(crate) const PREF_ID_DATALAB_KEY: i32 = 4464;
 pub(crate) const PREF_ID_MISTRAL_MODEL: i32 = 4465;
 pub(crate) const PREF_ID_MISTRAL_REFRESH: i32 = 4466;
 
@@ -158,9 +154,7 @@ pub(crate) const PREF_ID_AC_SENTENCE_CASE: i32 = 4513;
 // AI page (4520 block)
 pub(crate) const PREF_ID_AI_ENABLED: i32 = 4521;
 pub(crate) const PREF_ID_AI_PROVIDER: i32 = 4522;
-pub(crate) const PREF_ID_AI_API_KEY: i32 = 4523;
 pub(crate) const PREF_ID_AI_MODEL: i32 = 4524;
-pub(crate) const PREF_ID_AI_OLLAMA_HOST: i32 = 4525;
 pub(crate) const PREF_ID_AI_REFRESH: i32 = 4526;
 pub(crate) const PREF_ID_AI_PROOFREAD: i32 = 4527;
 pub(crate) const PREF_ID_AI_LAYOUT: i32 = 4528;
@@ -242,7 +236,7 @@ const PAGE_IDS: &[&[i32]] = &[
     // OCR
     &[4715, 4716, PREF_ID_OCR_ENGINE_COMBO, 4717, PREF_ID_OCR_LANG_COMBO, PREF_ID_MANAGE_LANGUAGE_PACKS],
     // Cloud OCR
-    &[4718, 4719, PREF_ID_MISTRAL_KEY, 4720, PREF_ID_MATHPIX_APP_ID, 4721, PREF_ID_MATHPIX_APP_KEY, 4722, PREF_ID_DATALAB_KEY, 4890, PREF_ID_MISTRAL_MODEL, PREF_ID_MISTRAL_REFRESH,
+    &[4718, 4719, 4890, PREF_ID_MISTRAL_MODEL, PREF_ID_MISTRAL_REFRESH,
       4974, 4975, 4976, 4977, 4978, 4979, 4980, 4981, 4982, 4983, 4984, 4985, 4986],
     // Scanning
     &[4723, 4724, PREF_ID_SCAN_DRIVER, 4725, PREF_ID_SCAN_OPERATION, 4726, PREF_ID_SCAN_DPI, 4727, PREF_ID_SCAN_COLOR,
@@ -270,9 +264,11 @@ const PAGE_IDS: &[&[i32]] = &[
     &[4743, 4744, PREF_ID_KB_PROFILE, 4745],
     // Autocorrect
     &[4746, PREF_ID_AC_ENABLED, PREF_ID_AC_ON_SPACE, PREF_ID_AC_SENTENCE_CASE],
+    // API Keys
+    super::api_keys_page::PAGE_IDS,
     // AI
-    &[4747, PREF_ID_AI_ENABLED, 4748, PREF_ID_AI_PROVIDER, 4749, PREF_ID_AI_API_KEY, 4750, PREF_ID_AI_MODEL,
-      PREF_ID_AI_REFRESH, 4751, PREF_ID_AI_OLLAMA_HOST, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE,
+    &[4747, PREF_ID_AI_ENABLED, 4748, PREF_ID_AI_PROVIDER, 4749, 4750, PREF_ID_AI_MODEL,
+      PREF_ID_AI_REFRESH, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE,
       4755, PREF_ID_AI_PROMPT_KIND, PREF_ID_AI_PROMPT_RESET, 4913, PREF_ID_AI_PROMPT_TEXT,
       4990, 4992, 4993, 4994, 4995, 4996, 4997, 4998, 4999, 5000, 5001, 5002],
     // AI Tasks
@@ -284,7 +280,7 @@ const PAGE_IDS: &[&[i32]] = &[
 const CATEGORIES: &[&str] = &[
     "General", "Appearance", "Languages", "Spelling", "Grammar",
     "OCR", "Cloud OCR", "Scanning", "Speech", "Cloud TTS", "Effect Presets", "Earcons",
-    "Keyboard", "Autocorrect", "AI", "AI Tasks", "Advanced",
+    "Keyboard", "Autocorrect", "API Keys", "AI", "AI Tasks", "Advanced",
 ];
 
 /// Real freeze fixed here (found while auditing the AI options for
@@ -540,21 +536,14 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     // ── Cloud OCR page ──
     let y = 24i32;
     framework::control(hwnd, instance, &static_class, "Cloud OCR", 0, x, y, 200, 18, 4718);
-    framework::control(hwnd, instance, &static_class, "Mistral API key:", 0, x, y+30, 120, 18, 4719);
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+28, 200, 22, PREF_ID_MISTRAL_KEY);
-    framework::control(hwnd, instance, &static_class, "Mathpix App ID:", 0, x, y+60, 120, 18, 4720);
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+58, 200, 22, PREF_ID_MATHPIX_APP_ID);
-    framework::control(hwnd, instance, &static_class, "Mathpix App Key:", 0, x, y+90, 120, 18, 4721);
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+88, 200, 22, PREF_ID_MATHPIX_APP_KEY);
-    framework::control(hwnd, instance, &static_class, "Datalab API key:", 0, x, y+120, 120, 18, 4722);
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+118, 200, 22, PREF_ID_DATALAB_KEY);
+    framework::control(hwnd, instance, &static_class, "The keys for Mistral OCR, Mathpix and Datalab are kept on the API Keys page.", 0, x, y+22, 500, 34, 4719);
     // Editable combo: presets are verified real IDs, and Refresh loads the
     // live list for this account, since Mistral adds and retires models.
-    framework::control(hwnd, instance, &static_class, "Mistral OCR model:", 0, x, y+150, 120, 18, 4890);
-    let mistral_model = framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+130, y+148, 200, 200, PREF_ID_MISTRAL_MODEL);
+    framework::control(hwnd, instance, &static_class, "Mistral OCR model:", 0, x, y+70, 120, 18, 4890);
+    let mistral_model = framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+130, y+68, 200, 200, PREF_ID_MISTRAL_MODEL);
     populate_combo(mistral_model, crate::ocr_cloud::MISTRAL_OCR_MODEL_PRESETS);
-    framework::control(hwnd, instance, &button_class, "Re&fresh", framework::PUSHBUTTON_STYLE, x+336, y+148, 70, 22, PREF_ID_MISTRAL_REFRESH);
-    super::provider_account_section::create(hwnd, instance, super::provider_account_section::Section::CloudOcr, x, y+186);
+    framework::control(hwnd, instance, &button_class, "Re&fresh", framework::PUSHBUTTON_STYLE, x+336, y+68, 70, 22, PREF_ID_MISTRAL_REFRESH);
+    super::provider_account_section::create(hwnd, instance, super::provider_account_section::Section::CloudOcr, x, y+106);
 
     // ── Scanning page ──
     let y = 24i32;
@@ -690,6 +679,9 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &button_class, "Correct on &space", framework::CHECKBOX_STYLE, x, y+54, 150, 20, PREF_ID_AC_ON_SPACE);
     framework::control(hwnd, instance, &button_class, "Capitalize se&ntences", framework::CHECKBOX_STYLE, x, y+78, 150, 20, PREF_ID_AC_SENTENCE_CASE);
 
+    // ── API Keys page ──
+    super::api_keys_page::create(hwnd, instance, x);
+
     // ── AI page ──
     let y = 24i32;
     framework::control(hwnd, instance, &static_class, "AI", 0, x, y, 200, 18, 4747);
@@ -697,27 +689,25 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "&Provider:", 0, x, y+60, 60, 18, 4748);
     let ai_prov = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+58, 150, 200, PREF_ID_AI_PROVIDER);
     populate_combo(ai_prov, &["OpenAI", "Anthropic", "Gemini", "Mistral", "OpenRouter", "Ollama", "Ollama Cloud", "HuggingFace"]);
-    framework::control(hwnd, instance, &static_class, "API &key:", 0, x, y+90, 60, 18, 4749);
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+70, y+88, 200, 22, PREF_ID_AI_API_KEY);
-    framework::control(hwnd, instance, &static_class, "&Model:", 0, x, y+120, 60, 18, 4750);
-    framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+70, y+118, 200, 200, PREF_ID_AI_MODEL);
-    framework::control(hwnd, instance, &button_class, "&Refresh models", framework::PUSHBUTTON_STYLE, x+280, y+118, 100, 22, PREF_ID_AI_REFRESH);
-    framework::control(hwnd, instance, &static_class, "Ollama &host:", 0, x, y+150, 70, 18, 4751);
-    framework::control(hwnd, instance, &edit_class, "http://localhost:11434", framework::EDIT_STYLE, x+80, y+148, 200, 22, PREF_ID_AI_OLLAMA_HOST);
-    framework::control(hwnd, instance, &button_class, "Proofread &OCR by default", framework::CHECKBOX_STYLE, x, y+180, 180, 20, PREF_ID_AI_PROOFREAD);
-    framework::control(hwnd, instance, &button_class, "Preserve &layout by default", framework::CHECKBOX_STYLE, x, y+204, 180, 20, PREF_ID_AI_LAYOUT);
-    framework::control(hwnd, instance, &button_class, "&Describe images by default", framework::CHECKBOX_STYLE, x, y+228, 180, 20, PREF_ID_AI_DESCRIBE);
+    // Shown only while no provider has a key (the key itself is entered on the API Keys page).
+    framework::control(hwnd, instance, &static_class, "No AI provider has a key yet. Add one on the API Keys page.", 0, x+230, y+60, 300, 34, 4749);
+    framework::control(hwnd, instance, &static_class, "&Model:", 0, x, y+90, 60, 18, 4750);
+    framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+70, y+88, 200, 200, PREF_ID_AI_MODEL);
+    framework::control(hwnd, instance, &button_class, "&Refresh models", framework::PUSHBUTTON_STYLE, x+280, y+88, 100, 22, PREF_ID_AI_REFRESH);
+    framework::control(hwnd, instance, &button_class, "Proofread &OCR by default", framework::CHECKBOX_STYLE, x, y+120, 180, 20, PREF_ID_AI_PROOFREAD);
+    framework::control(hwnd, instance, &button_class, "Preserve &layout by default", framework::CHECKBOX_STYLE, x, y+144, 180, 20, PREF_ID_AI_LAYOUT);
+    framework::control(hwnd, instance, &button_class, "&Describe images by default", framework::CHECKBOX_STYLE, x, y+168, 180, 20, PREF_ID_AI_DESCRIBE);
     // The instructions sent to the AI for each job (were only changeable
     // by editing the settings database).
-    framework::control(hwnd, instance, &static_class, "Edit prompt &for:", 0, x, y+262, 95, 18, 4755);
-    let prompt_kind = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+100, y+258, 150, 200, PREF_ID_AI_PROMPT_KIND);
+    framework::control(hwnd, instance, &static_class, "Edit prompt &for:", 0, x, y+202, 95, 18, 4755);
+    let prompt_kind = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+100, y+198, 150, 200, PREF_ID_AI_PROMPT_KIND);
     populate_combo(prompt_kind, &ai_prompts().map(|p| p.0));
-    framework::control(hwnd, instance, &button_class, "Reset to defa&ult", framework::PUSHBUTTON_STYLE, x+260, y+258, 110, 22, PREF_ID_AI_PROMPT_RESET);
-    framework::control(hwnd, instance, &static_class, "Prompt te&xt:", 0, x, y+288, 200, 18, 4913);
-    let prompt_text = framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, x, y+308, 470, 66, PREF_ID_AI_PROMPT_TEXT);
+    framework::control(hwnd, instance, &button_class, "Reset to defa&ult", framework::PUSHBUTTON_STYLE, x+260, y+198, 110, 22, PREF_ID_AI_PROMPT_RESET);
+    framework::control(hwnd, instance, &static_class, "Prompt te&xt:", 0, x, y+228, 200, 18, 4913);
+    let prompt_text = framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, x, y+248, 470, 66, PREF_ID_AI_PROMPT_TEXT);
     // Tab leaves the box (it was trapped); Enter still starts a new line.
     framework::release_tab_keep_enter(prompt_text);
-    super::provider_account_section::create(hwnd, instance, super::provider_account_section::Section::Ai, x, y+384);
+    super::provider_account_section::create(hwnd, instance, super::provider_account_section::Section::Ai, x, y+324);
 
     // ── AI Tasks page ──
     super::ai_tasks_page::create(hwnd, instance, x);
@@ -939,10 +929,6 @@ fn load_all_settings(hwnd: HWND) {
     repopulate_ocr_lang_combo(hwnd, PREF_ID_OCR_LANG_COMBO, ocr_engine_label_for_lang_lookup(hwnd, PREF_ID_OCR_ENGINE_COMBO));
     set_combo_sel_by_code(hwnd, PREF_ID_OCR_LANG_COMBO, &db.get_setting("prefs.ocr_lang").unwrap_or_else(|| "en".to_string()));
     // Cloud OCR
-    set_text(hwnd, PREF_ID_MISTRAL_KEY, &db.get_setting("prefs.ocr_mistral_key").unwrap_or_default());
-    set_text(hwnd, PREF_ID_MATHPIX_APP_ID, &db.get_setting("prefs.ocr_mathpix_app_id").unwrap_or_default());
-    set_text(hwnd, PREF_ID_MATHPIX_APP_KEY, &db.get_setting("prefs.ocr_mathpix_app_key").unwrap_or_default());
-    set_text(hwnd, PREF_ID_DATALAB_KEY, &db.get_setting("prefs.ocr_datalab_key").unwrap_or_default());
     set_text(hwnd, PREF_ID_MISTRAL_MODEL, &crate::ocr_cloud::normalize_mistral_ocr_model(&db.get_setting("prefs.ocr_mistral_model").unwrap_or_default()));
     // Scanning
     set_combo_sel_by_text(hwnd, PREF_ID_SCAN_DRIVER, &db.get_setting("prefs.scan_driver").unwrap_or_else(|| "wia-default".to_string()));
@@ -1019,16 +1005,16 @@ fn load_all_settings(hwnd: HWND) {
     set_check(hwnd, PREF_ID_AC_SENTENCE_CASE, db.get_setting_bool("prefs.autocorrect_sentence_case", false));
     // AI
     set_check(hwnd, PREF_ID_AI_ENABLED, db.get_setting_bool("prefs.ai_enabled", false));
-    let saved_provider_key = db.get_setting("prefs.ai_provider").unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
-    set_combo_sel_by_text(hwnd, PREF_ID_AI_PROVIDER, ai_provider_display_from_key(&saved_provider_key));
-    set_text(hwnd, PREF_ID_AI_API_KEY, &db.get_setting(&format!("prefs.ai_api_key_{saved_provider_key}")).unwrap_or_default());
+    crate::api_keys::migrate(&db);
+    super::api_keys_page::load(hwnd);
+    // Only the providers that have a key are offered; the saved one if it is among them.
+    let saved_provider_key = refill_ai_provider_combo(hwnd, db.get_setting("prefs.ai_provider"));
     AI_CURRENT_PROVIDER_KEY.with(|c| *c.borrow_mut() = saved_provider_key.clone());
     // Each provider remembers its own model; `prefs.ai_model` (the current
     // provider's, read everywhere else) is the fallback for settings saved
     // before models were kept per provider.
     let saved_model = db.get_setting(&format!("prefs.ai_model_{saved_provider_key}")).filter(|m| !m.is_empty()).or_else(|| db.get_setting("prefs.ai_model"));
     set_text(hwnd, PREF_ID_AI_MODEL, &saved_model.unwrap_or_default());
-    set_text(hwnd, PREF_ID_AI_OLLAMA_HOST, &db.get_setting("prefs.ai_ollama_host").unwrap_or_else(|| "http://localhost:11434".to_string()));
     set_check(hwnd, PREF_ID_AI_PROOFREAD, db.get_setting_bool("prefs.ai_proofread_ocr_default", false));
     set_check(hwnd, PREF_ID_AI_LAYOUT, db.get_setting_bool("prefs.ai_preserve_layout_default", false));
     set_check(hwnd, PREF_ID_AI_DESCRIBE, db.get_setting_bool("prefs.ai_describe_images_default", false));
@@ -1083,10 +1069,6 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting("prefs.ocr_engine", &get_combo_text(hwnd, PREF_ID_OCR_ENGINE_COMBO).to_lowercase());
     let _ = db.set_setting("prefs.ocr_lang", &crate::language_packs::code_from_combo_label(&get_combo_text(hwnd, PREF_ID_OCR_LANG_COMBO)));
     // Cloud OCR
-    let _ = db.set_setting("prefs.ocr_mistral_key", &get_text(hwnd, PREF_ID_MISTRAL_KEY));
-    let _ = db.set_setting("prefs.ocr_mathpix_app_id", &get_text(hwnd, PREF_ID_MATHPIX_APP_ID));
-    let _ = db.set_setting("prefs.ocr_mathpix_app_key", &get_text(hwnd, PREF_ID_MATHPIX_APP_KEY));
-    let _ = db.set_setting("prefs.ocr_datalab_key", &get_text(hwnd, PREF_ID_DATALAB_KEY));
     let _ = db.set_setting("prefs.ocr_mistral_model", &crate::ocr_cloud::normalize_mistral_ocr_model(&get_text(hwnd, PREF_ID_MISTRAL_MODEL)));
     // Scanning
     let _ = db.set_setting("prefs.scan_driver", &get_combo_text(hwnd, PREF_ID_SCAN_DRIVER).to_lowercase());
@@ -1178,13 +1160,14 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting_bool("prefs.autocorrect_sentence_case", get_check(hwnd, PREF_ID_AC_SENTENCE_CASE));
     // AI
     let _ = db.set_setting_bool("prefs.ai_enabled", get_check(hwnd, PREF_ID_AI_ENABLED));
+    // With no provider keyed there is nothing chosen to save.
     let ai_provider_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
-    let _ = db.set_setting("prefs.ai_provider", &ai_provider_key);
-    let _ = db.set_setting(&format!("prefs.ai_api_key_{ai_provider_key}"), &get_text(hwnd, PREF_ID_AI_API_KEY));
-    let ai_model = typed_ai_model(hwnd);
-    let _ = db.set_setting("prefs.ai_model", &ai_model);
-    let _ = db.set_setting(&format!("prefs.ai_model_{ai_provider_key}"), &ai_model);
-    let _ = db.set_setting("prefs.ai_ollama_host", &get_text(hwnd, PREF_ID_AI_OLLAMA_HOST));
+    if !ai_provider_key.is_empty() {
+        let _ = db.set_setting("prefs.ai_provider", &ai_provider_key);
+        let ai_model = typed_ai_model(hwnd);
+        let _ = db.set_setting("prefs.ai_model", &ai_model);
+        let _ = db.set_setting(&format!("prefs.ai_model_{ai_provider_key}"), &ai_model);
+    }
     let _ = db.set_setting_bool("prefs.ai_proofread_ocr_default", get_check(hwnd, PREF_ID_AI_PROOFREAD));
     let _ = db.set_setting_bool("prefs.ai_preserve_layout_default", get_check(hwnd, PREF_ID_AI_LAYOUT));
     let _ = db.set_setting_bool("prefs.ai_describe_images_default", get_check(hwnd, PREF_ID_AI_DESCRIBE));
@@ -1235,6 +1218,9 @@ unsafe extern "system" fn preferences_wndproc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            if super::api_keys_page::on_command(hwnd, id, code) {
+                return LRESULT(0);
+            }
             if super::cloud_tts_page::on_command(hwnd, id, code) {
                 return LRESULT(0);
             }
@@ -1290,7 +1276,7 @@ unsafe extern "system" fn preferences_wndproc(
                     }
                     MISTRAL_REFRESH_RUNNING.with(|c| c.set(true));
                     set_enabled(hwnd, PREF_ID_MISTRAL_REFRESH, false);
-                    let api_key = get_text(hwnd, PREF_ID_MISTRAL_KEY);
+                    let api_key = crate::preferences_db_for_dialogs().map(|db| crate::api_keys::key_of(&db, "mistral")).unwrap_or_default();
                     let hwnd_raw = hwnd.0 as usize;
                     std::thread::spawn(move || {
                         *PENDING_MISTRAL_MODELS.lock().unwrap() = Some(crate::ocr_cloud::list_mistral_ocr_models(&api_key));
@@ -1306,7 +1292,8 @@ unsafe extern "system" fn preferences_wndproc(
                         return LRESULT(0); // already in flight - see PENDING_AI_MODELS' own doc comment
                     }
                     let provider_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
-                    let api_key = get_text(hwnd, PREF_ID_AI_API_KEY);
+                    let saved = crate::preferences_db_for_dialogs().map(|db| crate::api_keys::get(&db, &provider_key)).unwrap_or_default();
+                    let api_key = saved.key.clone();
                     let model = get_text(hwnd, PREF_ID_AI_MODEL);
                     // Real gap fixed here: only the local Ollama provider's
                     // base URL was ever threaded through anywhere - a
@@ -1317,8 +1304,7 @@ unsafe extern "system" fn preferences_wndproc(
                     // `do_send` scoping (only local Ollama needs this -
                     // Ollama Cloud has a real default endpoint baked in).
                     let base_url = if provider_key == scanmaster_core::ai::provider_keys::OLLAMA {
-                        let host = get_text(hwnd, PREF_ID_AI_OLLAMA_HOST);
-                        if host.trim().is_empty() { None } else { Some(host) }
+                        if saved.host.trim().is_empty() { None } else { Some(saved.host.clone()) }
                     } else {
                         None
                     };
@@ -1455,15 +1441,11 @@ unsafe extern "system" fn preferences_wndproc(
 fn on_ai_provider_changed(hwnd: HWND) {
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
     let old_key = AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone());
-    let typed = get_text(hwnd, PREF_ID_AI_API_KEY);
-    let _ = db.set_setting(&format!("prefs.ai_api_key_{old_key}"), &typed);
     // The model goes with its provider too (it used to be one setting for
     // all of them, so each provider showed the last model chosen anywhere).
     let _ = db.set_setting(&format!("prefs.ai_model_{old_key}"), &typed_ai_model(hwnd));
 
     let new_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
-    let new_saved_key = db.get_setting(&format!("prefs.ai_api_key_{new_key}")).unwrap_or_default();
-    set_text(hwnd, PREF_ID_AI_API_KEY, &new_saved_key);
     let new_model = db.get_setting(&format!("prefs.ai_model_{new_key}")).unwrap_or_default();
     AI_CURRENT_PROVIDER_KEY.with(|c| *c.borrow_mut() = new_key.clone());
     super::provider_account_section::show(hwnd, super::provider_account_section::Section::Ai, &new_key);
@@ -1484,6 +1466,54 @@ fn on_ai_provider_changed(hwnd: HWND) {
     super::provider_account_section::refresh_price(hwnd, &new_key, &new_model);
 }
 
+/// Fills the AI page's Provider list with the providers that have a key, and
+/// chooses `select` if it is among them (else the first). Returns the chosen
+/// provider's key, or the one asked for when there are none.
+fn refill_ai_provider_combo(hwnd: HWND, select: Option<String>) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, IsWindowVisible, SendMessageW, ShowWindow, CB_ADDSTRING, CB_RESETCONTENT, CB_SETCURSEL, SW_HIDE, SW_SHOW};
+    let configured: Vec<&'static str> = crate::preferences_db_for_dialogs().map(|db| crate::api_keys::configured_ai_providers(&db)).unwrap_or_default();
+    let wanted = select.unwrap_or_default();
+    let index = configured.iter().position(|k| k.eq_ignore_ascii_case(&wanted)).unwrap_or(0);
+    unsafe {
+        if let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_AI_PROVIDER) {
+            let _ = SendMessageW(combo, CB_RESETCONTENT, None, None);
+            for key in &configured {
+                let w = framework::to_wide(ai_provider_display_from_key(key));
+                let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
+            }
+            if !configured.is_empty() {
+                let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(index)), None);
+            }
+        }
+        // The note shows only while there is nothing to choose (and the AI page is the one showing).
+        if let Ok(note) = GetDlgItem(Some(hwnd), 4749) {
+            let on_ai_page = GetDlgItem(Some(hwnd), PREF_ID_AI_PROVIDER).is_ok_and(|c| IsWindowVisible(c).as_bool());
+            let _ = ShowWindow(note, if configured.is_empty() && on_ai_page { SW_SHOW } else { SW_HIDE });
+        }
+    }
+    for id in [PREF_ID_AI_PROVIDER, PREF_ID_AI_MODEL, PREF_ID_AI_REFRESH] {
+        set_enabled(hwnd, id, !configured.is_empty());
+    }
+    configured.get(index).map(|k| k.to_string()).unwrap_or(wanted)
+}
+
+/// After a key was added, changed or removed on the API Keys page: the pages
+/// that offer providers follow.
+pub(crate) fn keys_changed(hwnd: HWND) {
+    // AI page: the providers with a key; if the one in use went (or the first arrived), switch over.
+    let current = AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone());
+    let chosen = refill_ai_provider_combo(hwnd, Some(current.clone()));
+    if chosen != current {
+        on_ai_provider_changed(hwnd);
+    } else {
+        let model = typed_ai_model(hwnd);
+        super::provider_account_section::refresh_price(hwnd, &current, &model);
+    }
+    super::ai_tasks_page::keys_changed(hwnd);
+    super::cloud_tts_page::load(hwnd);
+    refresh_speech_lists(hwnd);
+}
+
 /// The model in the AI page's box, without the placeholder shown while the
 /// list loads.
 fn typed_ai_model(hwnd: HWND) -> String {
@@ -1491,22 +1521,26 @@ fn typed_ai_model(hwnd: HWND) -> String {
     if model == "Loading models…" { String::new() } else { model.trim().to_string() }
 }
 
-/// The credentials an account check uses: what's typed on the page now.
+/// The credentials an account check uses: the keys on the API Keys page, and the model chosen on the page now.
 fn account_credentials(hwnd: HWND, section: super::provider_account_section::Section, id: &str) -> crate::provider_account::Credentials {
     use crate::provider_account::Credentials;
     use crate::provider_rate::{DATALAB, MATHPIX};
+    // The keys come from the API Keys page.
+    let stored = |service: &str| crate::preferences_db_for_dialogs().map(|db| crate::api_keys::get(&db, service)).unwrap_or_default();
     match section {
         super::provider_account_section::Section::CloudOcr => match id {
-            MATHPIX => Credentials { key: get_text(hwnd, PREF_ID_MATHPIX_APP_KEY), app_id: get_text(hwnd, PREF_ID_MATHPIX_APP_ID), ..Default::default() },
-            DATALAB => Credentials { key: get_text(hwnd, PREF_ID_DATALAB_KEY), ..Default::default() },
-            _ => Credentials { key: get_text(hwnd, PREF_ID_MISTRAL_KEY), model: get_text(hwnd, PREF_ID_MISTRAL_MODEL), ..Default::default() },
+            MATHPIX => {
+                let e = stored("mathpix");
+                Credentials { key: e.key, app_id: e.app_id, ..Default::default() }
+            }
+            DATALAB => Credentials { key: stored("datalab").key, ..Default::default() },
+            _ => Credentials { key: stored("mistral").key, model: get_text(hwnd, PREF_ID_MISTRAL_MODEL), ..Default::default() },
         },
-        super::provider_account_section::Section::Ai => Credentials {
-            key: get_text(hwnd, PREF_ID_AI_API_KEY),
-            model: get_text(hwnd, PREF_ID_AI_MODEL),
-            ollama_host: get_text(hwnd, PREF_ID_AI_OLLAMA_HOST),
-            ..Default::default()
-        },
+        super::provider_account_section::Section::Ai => {
+            let provider = AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone());
+            let e = stored(&provider);
+            Credentials { key: e.key, model: get_text(hwnd, PREF_ID_AI_MODEL), ollama_host: e.host, ..Default::default() }
+        }
     }
 }
 

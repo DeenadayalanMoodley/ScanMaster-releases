@@ -19,12 +19,48 @@ pub(crate) fn providers() -> Vec<CloudProvider> {
     if let Some(list) = TEST_PROVIDERS.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return list;
     }
-    crate::preferences_db_for_dialogs().and_then(|db| db.get_setting(SETTING)).map(|json| core::providers_from_json(&json)).unwrap_or_default()
+    let Some(db) = crate::preferences_db_for_dialogs() else { return Vec::new() };
+    let mut list = db.get_setting(SETTING).map(|json| core::providers_from_json(&json)).unwrap_or_default();
+    for p in &mut list {
+        p.api_key = key_for(&db, p);
+    }
+    list
 }
 
+/// The key of a provider: the one entered on the API Keys page for its service
+/// (a key still in the provider's own settings, from before that page, until it is moved).
+fn key_for(db: &crate::preferences_db::PreferencesDb, p: &CloudProvider) -> String {
+    let stored = crate::api_keys::key_of(db, scanmaster_core::api_keys::service_for_tts(p.kind));
+    if stored.is_empty() { p.api_key.trim().to_string() } else { stored }
+}
+
+/// Saves the providers. Their keys are not saved with them: they live on the API Keys page.
 pub(crate) fn save_providers(list: &[CloudProvider]) -> Result<(), String> {
     let db = crate::preferences_db_for_dialogs().ok_or("The settings could not be opened.")?;
-    db.set_setting(SETTING, &core::providers_to_json(list))
+    let without_keys: Vec<CloudProvider> = list.iter().cloned().map(|mut p| { p.api_key.clear(); p }).collect();
+    db.set_setting(SETTING, &core::providers_to_json(&without_keys))
+}
+
+/// Moves the key of each provider that still holds one into the API Keys
+/// store (unless that service already has a key there) and saves the providers without keys.
+pub(crate) fn migrate_keys(db: &crate::preferences_db::PreferencesDb) {
+    let Some(json) = db.get_setting(SETTING) else { return };
+    let mut list = core::providers_from_json(&json);
+    if list.iter().all(|p| p.api_key.trim().is_empty()) {
+        return;
+    }
+    for p in &mut list {
+        let key = p.api_key.trim().to_string();
+        if key.is_empty() {
+            continue;
+        }
+        let id = scanmaster_core::api_keys::service_for_tts(p.kind);
+        if crate::api_keys::key_of(db, id).is_empty() {
+            let _ = crate::api_keys::set(db, id, &crate::api_keys::Entry { key, ..Default::default() });
+        }
+        p.api_key.clear();
+    }
+    let _ = db.set_setting(SETTING, &core::providers_to_json(&list));
 }
 
 /// The provider an engine name (`cloud:c1`) stands for.
@@ -539,5 +575,42 @@ mod rate_limit_tests {
         assert_eq!(seen.lock().unwrap().len(), 2);
         assert_eq!(first.1, second.1);
         assert_eq!(first.0.len(), second.0.len());
+    }
+}
+
+#[cfg(test)]
+mod key_migration_tests {
+    use super::*;
+    use scanmaster_core::cloud_tts::Kind;
+
+    fn provider(id: &str, kind: Kind, key: &str) -> CloudProvider {
+        CloudProvider { id: id.into(), kind, name: id.into(), endpoint: String::new(), model: String::new(), api_key: key.into(), voices: Vec::new() }
+    }
+
+    #[test]
+    fn a_providers_key_moves_to_the_api_keys_store_and_out_of_the_providers() {
+        let db = crate::preferences_db::PreferencesDb::open_in_memory().unwrap();
+        let list = vec![provider("c1", Kind::ElevenLabs, " el-key "), provider("c2", Kind::OpenAi, "oa-key")];
+        db.set_setting(SETTING, &core::providers_to_json(&list)).unwrap();
+        // OpenAI already has a key on the API Keys page: that one is kept.
+        crate::api_keys::set(&db, "openai", &crate::api_keys::Entry { key: "existing".into(), ..Default::default() }).unwrap();
+        migrate_keys(&db);
+        assert_eq!(crate::api_keys::key_of(&db, "elevenlabs"), "el-key");
+        assert_eq!(crate::api_keys::key_of(&db, "openai"), "existing");
+        let stored = core::providers_from_json(&db.get_setting(SETTING).unwrap());
+        assert_eq!(stored.len(), 2);
+        assert!(stored.iter().all(|p| p.api_key.is_empty()), "no key stays in the providers");
+        // Running it again changes nothing.
+        migrate_keys(&db);
+        assert_eq!(crate::api_keys::key_of(&db, "elevenlabs"), "el-key");
+    }
+
+    #[test]
+    fn a_provider_without_a_stored_key_still_uses_the_one_it_holds() {
+        let db = crate::preferences_db::PreferencesDb::open_in_memory().unwrap();
+        let p = provider("c1", Kind::Deepgram, "dg");
+        assert_eq!(key_for(&db, &p), "dg");
+        crate::api_keys::set(&db, "deepgram", &crate::api_keys::Entry { key: "stored".into(), ..Default::default() }).unwrap();
+        assert_eq!(key_for(&db, &p), "stored");
     }
 }

@@ -17,6 +17,7 @@ mod piper_voice_table;
 pub mod addon_models;
 pub mod ai;
 pub mod ai_structure;
+pub mod api_keys;
 pub mod app_paths;
 pub mod audio_resample;
 pub mod cloud_tts;

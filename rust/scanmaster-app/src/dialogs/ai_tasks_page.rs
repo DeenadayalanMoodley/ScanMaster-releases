@@ -2,7 +2,8 @@
 //! `crate::ai_tasks`). Each job has a Provider list ("Default" = the
 //! provider on the AI page; Grammar's default is LanguageTool; OCR also
 //! offers the document services) and a Model box (empty = the model chosen
-//! for that provider on the AI page).
+//! for that provider on the AI page). Only the providers that have a key on the
+//! API Keys page are offered.
 
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -64,16 +65,36 @@ fn provider_label(task: AiTask) -> &'static str {
     }
 }
 
-fn choices_for(task: AiTask) -> Vec<(String, String)> {
+/// Whether a provider (or document service) can be offered: it has what it needs on the API Keys page.
+fn offered(db: &crate::preferences_db::PreferencesDb, key: &str) -> bool {
+    match key {
+        "service:mistral_ocr" => crate::api_keys::is_configured(db, "mistral"),
+        "service:mathpix" => crate::api_keys::is_configured(db, "mathpix"),
+        "service:datalab" => crate::api_keys::is_configured(db, "datalab"),
+        "service:docling" => crate::ocr_docling::is_available(),
+        provider => crate::api_keys::is_configured(db, provider),
+    }
+}
+
+/// The providers a task can use: Default, then those with a key. `saved` (what the task is set to now)
+/// stays in the list, marked, if its key was removed, so nothing is changed behind the user's back.
+fn choices_for(task: AiTask, db: &crate::preferences_db::PreferencesDb, saved: &str) -> Vec<(String, String)> {
     let mut out = vec![if task == AiTask::Grammar {
         ("LanguageTool (offline, free)".to_string(), String::new())
     } else {
         ("Default (as on the AI page)".to_string(), String::new())
     }];
-    if task == AiTask::Ocr {
-        out.extend(crate::ai_upload::targets().into_iter().map(|(label, t)| (label, crate::ai_upload::target_key(&t))));
+    let all: Vec<(String, String)> = if task == AiTask::Ocr {
+        crate::ai_upload::targets().into_iter().map(|(label, t)| (label, crate::ai_upload::target_key(&t))).collect()
     } else {
-        out.extend(crate::ai_providers::all().into_iter().map(|p| (p.display_name().to_string(), p.key().to_string())));
+        crate::ai_providers::all().into_iter().map(|p| (p.display_name().to_string(), p.key().to_string())).collect()
+    };
+    for (label, key) in all {
+        if offered(db, &key) {
+            out.push((label, key));
+        } else if key == saved {
+            out.push((format!("{label} (no API key)"), key));
+        }
     }
     out
 }
@@ -88,27 +109,18 @@ pub(crate) fn create(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE
     framework::control(hwnd, instance, &static_class, "AI Tasks", 0, x, y, 200, 18, ID_TITLE);
     framework::control(
         hwnd, instance, &static_class,
-        "The provider and model each job uses. Default uses the provider on the AI page; an empty model uses the model chosen there for that provider.",
+        "The provider and model each job uses. Only providers with a key on the API Keys page are offered. Default uses the provider on the AI page; an empty model uses the model chosen there for that provider.",
         0, x, y + 22, 530, 34, ID_INTRO,
     );
-    let mut all = Vec::new();
     for (i, task) in AiTask::ALL.into_iter().enumerate() {
         let top = y + 62 + i as i32 * 58;
         framework::control(hwnd, instance, &static_class, provider_label(task), 0, x, top + 3, 200, 18, row_id(i, 0));
-        let list = framework::control(hwnd, instance, &combobox_class, "", list_style, x + 205, top, 260, 300, row_id(i, 1));
-        let choices = choices_for(task);
-        for (label, _) in &choices {
-            let w = framework::to_wide(label);
-            unsafe {
-                let _ = SendMessageW(list, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
-            }
-        }
-        all.push(choices);
+        // The providers are filled in when the page loads (and when the keys change).
+        framework::control(hwnd, instance, &combobox_class, "", list_style, x + 205, top, 260, 300, row_id(i, 1));
         let model_label = format!("{} model:", task.label());
         framework::control(hwnd, instance, &static_class, &model_label, 0, x, top + 29, 200, 18, row_id(i, 2));
         framework::control(hwnd, instance, &combobox_class, "", edit_style, x + 205, top + 26, 260, 300, row_id(i, 3));
     }
-    CHOICES.with(|c| *c.borrow_mut() = all);
     let bottom = y + 62 + AiTask::ALL.len() as i32 * 58;
     framework::control(hwnd, instance, &button_class, "Refresh model &lists", framework::PUSHBUTTON_STYLE, x, bottom, 140, 24, ID_REFRESH);
     framework::control(hwnd, instance, &static_class, "", 0, x + 150, bottom + 4, 380, 36, ID_STATUS);
@@ -246,8 +258,44 @@ fn update_status(hwnd: HWND) {
     framework::set_control_text(item(hwnd, ID_STATUS), &notes.join(" "));
 }
 
+/// Fills each task's provider list with the providers that have a key, keeping `keep[i]` chosen.
+fn rebuild_choices(hwnd: HWND, db: &crate::preferences_db::PreferencesDb, keep: &[String]) {
+    let mut all = Vec::new();
+    for (i, task) in AiTask::ALL.into_iter().enumerate() {
+        let choices = choices_for(task, db, &keep[i]);
+        let list = item(hwnd, row_id(i, 1));
+        unsafe {
+            let _ = SendMessageW(list, CB_RESETCONTENT, None, None);
+            for (label, _) in &choices {
+                let w = framework::to_wide(label);
+                let _ = SendMessageW(list, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
+            }
+            let index = choices.iter().position(|(_, k)| *k == keep[i]).unwrap_or(0);
+            let _ = SendMessageW(list, CB_SETCURSEL, Some(WPARAM(index)), None);
+        }
+        all.push(choices);
+    }
+    CHOICES.with(|c| *c.borrow_mut() = all);
+}
+
+/// After a key was added, changed or removed: the lists offer the providers that have one now.
+pub(crate) fn keys_changed(hwnd: HWND) {
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    let keep: Vec<String> = (0..AiTask::ALL.len()).map(|i| selected_key(hwnd, i)).collect();
+    rebuild_choices(hwnd, &db, &keep);
+    for i in 0..AiTask::ALL.len() {
+        let provider = effective_provider(hwnd, i);
+        fill_models(hwnd, i, &models_for(i, &provider));
+        framework::set_enabled(hwnd, row_id(i, 3), has_models(&provider));
+    }
+    update_status(hwnd);
+    fetch_missing(hwnd);
+}
+
 pub(crate) fn load(hwnd: HWND) {
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    let saved: Vec<String> = AiTask::ALL.into_iter().map(|task| crate::ai_tasks::chosen(&db, task).0).collect();
+    rebuild_choices(hwnd, &db, &saved);
     for (i, task) in AiTask::ALL.into_iter().enumerate() {
         let (provider, model) = crate::ai_tasks::chosen(&db, task);
         let index = CHOICES.with(|c| c.borrow().get(i).and_then(|v| v.iter().position(|(_, k)| *k == provider))).unwrap_or(0);
@@ -261,8 +309,12 @@ pub(crate) fn load(hwnd: HWND) {
         framework::set_enabled(hwnd, row_id(i, 3), has_models(&effective));
     }
     update_status(hwnd);
-    // Providers whose lists were never fetched are fetched now, in the
-    // background, for those that already have what they need (a key).
+    fetch_missing(hwnd);
+}
+
+/// Providers whose lists were never fetched are fetched now, in the
+/// background, for those that already have what they need (a key).
+fn fetch_missing(hwnd: HWND) {
     let mut missing: Vec<String> = (0..AiTask::ALL.len())
         .map(|i| effective_provider(hwnd, i))
         .filter(|p| has_models(p) && !has_fetched(p) && can_list(p))

@@ -56,12 +56,13 @@ provider <em>you</em> choose and configure.</p>
   <li>Open <strong>Tools &rsaquo; Preferences…</strong> and go to the <strong>AI</strong> tab.</li>
   <li>Tick <strong>Enable AI</strong> — this is the master switch for every AI feature
       in the app. It is off by default.</li>
-  <li>Choose a <strong>Provider</strong>: OpenAI, Anthropic (Claude), Google Gemini, Mistral,
-      OpenRouter, Ollama (a model running on your own PC), Ollama Cloud, or HuggingFace
-      Inference.</li>
-  <li>Enter the <strong>API key</strong> for that provider (skip this for a local Ollama —
-      it only needs a host address, which defaults to <code>http://localhost:11434</code>).
-      Each provider's key is stored separately, so switching providers never loses the others.</li>
+  <li>Open the <strong>API Keys</strong> page, choose <strong>Add</strong>, pick the provider — OpenAI,
+      Anthropic (Claude), Google Gemini, Mistral, OpenRouter, Ollama Cloud or HuggingFace Inference — and paste its
+      key. The key is hidden as you type. (A local Ollama, a model running on your own PC, needs no key, only its
+      server address, such as <code>http://localhost:11434</code>.) Every online service's key is kept on this
+      one page.</li>
+  <li>Back on the <strong>AI</strong> page, choose a <strong>Provider</strong>: the list offers the providers
+      that have a key.</li>
   <li>Click <strong>Refresh models</strong> and pick a <strong>Model</strong> from the live
       list, or type a model name yourself. Each provider remembers its own model.</li>
   <li>Optionally, open the <strong>AI Tasks</strong> tab to give each job its own provider and model
@@ -247,7 +248,7 @@ lists, tables and image descriptions, ready to read, edit and save.</p>
       ScanMaster opens (Word, EPUB, HTML, text, Markdown, …) can be uploaded.</li>
   <li><strong>Provider</strong> — any AI provider (OpenAI, Anthropic Claude, Google Gemini, Mistral AI,
       OpenRouter, Ollama, Ollama Cloud, HuggingFace), or a document service as in PDF import (Mistral OCR,
-      Mathpix, Datalab, Docling). Keys come from Tools &rsaquo; Preferences &rsaquo; AI and Cloud OCR.</li>
+      Mathpix, Datalab, Docling). Keys come from Tools &rsaquo; Preferences &rsaquo; API Keys.</li>
   <li><strong>Model</strong> — when you choose a provider, its models are listed by themselves (the last
       list shows at once, then the provider's current list loads in the background); pick the one the file
       should go to, or type a name. Models that can't read files (embeddings, speech, image generation)
