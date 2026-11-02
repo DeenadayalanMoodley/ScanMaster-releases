@@ -435,7 +435,14 @@ for a name ending in <code>-latest</code> it gives the newest version's price. S
   <dt>Test connection</dt>
   <dd>Sends one small real request and says whether the provider answered, how long it took and what
   it said. On the AI page it asks the selected model to answer "OK", which costs a few tokens (choose
-  a model first). On the Cloud OCR page it sends a small picture of the words "ScanMaster connection
+  a model first), and then reports <strong>what the model can do</strong>: whether it chats, reasons (thinks
+  before it answers), reads pictures, reads the text in pictures (OCR), calls tools, listens to audio, speaks,
+  transcribes speech, makes embeddings or draws. Each is marked with how it is known: <em>tested</em> (the
+  model answered; its reply showed it thinking; it read a small test picture), <em>the provider says so</em>
+  (the service&rsquo;s own details for the model: Mistral, Ollama, OpenRouter, Gemini, Anthropic), or <em>judging by
+  its name</em> (OpenAI and Hugging Face say nothing about a model). What cannot be known is listed as not
+  known. A model that is not for chatting (an embedding, speech or OCR-only model) is described instead of
+  failing. A model the provider says cannot see is not sent the picture. On the Cloud OCR page it sends a small picture of the words "ScanMaster connection
   test 2468" and says whether they were read correctly; this counts as one page (about half a US cent
   or less). Use it when a key works for Check account but imports or AI features still fail: the
   answer shows the provider's own error, such as a used-up spending cap.</dd>

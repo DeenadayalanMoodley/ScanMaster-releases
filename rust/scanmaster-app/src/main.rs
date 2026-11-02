@@ -38,6 +38,7 @@ mod ai_tasks;
 mod char_styles;
 mod hyperlinks;
 mod ai_model_caps;
+mod ai_model_probe;
 mod math_speech;
 mod comment_feedback;
 mod earcons;

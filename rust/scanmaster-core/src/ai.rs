@@ -121,6 +121,22 @@ pub fn openai_body_fix(error_body: &str) -> (bool, bool) {
     (tokens, temperature)
 }
 
+/// Whether an error says the request must also set `top_p` to 1 (Mistral:
+/// "top_p must be 1 when using greedy sampling", which a `temperature` of 0 is).
+pub fn needs_top_p_one(error_body: &str) -> bool {
+    let lower = error_body.to_lowercase();
+    lower.contains("top_p") && lower.contains("must be 1")
+}
+
+/// The body with `top_p` set to 1, which is the default everywhere else.
+pub fn with_top_p_one(body: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(body) else { return body.to_string() };
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("top_p".to_string(), json!(1));
+    }
+    v.to_string()
+}
+
 /// Direct port of `OpenAiCompatibleProvider.PostChatAsync`'s defensive
 /// parse - falls back through `choices[0].message.content`,
 /// `choices[0].text`, then an Anthropic-shape `content[]` array (some
@@ -134,6 +150,17 @@ pub fn parse_openai_chat_response(body: &str, display_name: &str) -> Result<Stri
             if let Some(s) = choice.pointer("/message/content").and_then(|v| v.as_str()) {
                 if !s.is_empty() {
                     return Ok(s.to_string());
+                }
+            }
+            // Mistral's reasoning models answer with a list of parts: a "thinking" part, then the "text".
+            if let Some(parts) = choice.pointer("/message/content").and_then(|v| v.as_array()) {
+                let text: String = parts
+                    .iter()
+                    .filter(|p| p.get("type").and_then(|t| t.as_str()).is_none_or(|t| t == "text"))
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                    .collect();
+                if !text.is_empty() {
+                    return Ok(text);
                 }
             }
             if let Some(s) = choice.get("text").and_then(|v| v.as_str()) {
@@ -150,7 +177,7 @@ pub fn parse_openai_chat_response(body: &str, display_name: &str) -> Result<Stri
             }
         }
     }
-    Err(format!("{display_name} returned an unrecognised response shape: {}", truncate_snippet(body, 240)))
+    Err(format!("{display_name} returned an unrecognised response shape: {}", truncate_snippet(body, 900)))
 }
 
 pub fn parse_openai_models_response(body: &str) -> Vec<String> {
@@ -313,7 +340,7 @@ pub fn parse_ollama_cloud_response(body: &str) -> Result<String, String> {
             return Ok(s.to_string());
         }
     }
-    Err(format!("Ollama Cloud returned an unrecognised response shape: {}", truncate_snippet(body, 240)))
+    Err(format!("Ollama Cloud returned an unrecognised response shape: {}", truncate_snippet(body, 900)))
 }
 
 pub fn parse_ollama_models_response(body: &str) -> Vec<String> {
@@ -368,6 +395,27 @@ mod tests {
         assert_eq!(sniff_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
         assert_eq!(sniff_image_mime(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), "image/png");
         assert_eq!(sniff_image_mime(&[0x00, 0x01]), "image/jpeg");
+    }
+
+    #[test]
+    fn a_reasoning_model_answer_in_parts_gives_its_text_not_its_thinking() {
+        let body = r#"{"choices":[{"message":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"The user wants OK."}],"closed":true},{"type":"text","text":"OK"}]}}]}"#;
+        assert_eq!(parse_openai_chat_response(body, "Mistral AI").unwrap(), "OK");
+        let two = r#"{"choices":[{"message":{"content":[{"type":"text","text":"A"},{"type":"text","text":"B"}]}}]}"#;
+        assert_eq!(parse_openai_chat_response(two, "x").unwrap(), "AB");
+        assert!(parse_openai_chat_response(r#"{"choices":[{"message":{"content":[{"type":"thinking","thinking":[]}]}}]}"#, "x").is_err());
+    }
+
+    #[test]
+    fn mistral_greedy_sampling_refusal_is_answered_with_top_p_one() {
+        let err = r#"{"object":"error","message":"top_p must be 1 when using greedy sampling.","type":"invalid_request_greedy_sampling"}"#;
+        assert!(needs_top_p_one(err));
+        assert!(!needs_top_p_one(r#"{"error":"bad key"}"#));
+        let req = AiCompletionRequest { system_prompt: "s".into(), user_prompt: "u".into(), temperature: 0.0, max_tokens: 10 };
+        let body = with_top_p_one(&build_openai_chat_body(&req, "m", None));
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["top_p"], 1);
+        assert_eq!(v["temperature"], 0.0);
     }
 
     #[test]

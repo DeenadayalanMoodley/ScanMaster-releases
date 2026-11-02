@@ -321,6 +321,9 @@ pub const TEST_TEXT: &str = "ScanMaster connection test 2468";
 /// whole path works.
 pub fn test_connection(is_ocr: bool, id: &str, creds: &Credentials) -> Result<Vec<String>, String> {
     let started = std::time::Instant::now();
+    // What the model can do (AI models only), found out after the question is answered.
+    let mut abilities: Vec<String> = Vec::new();
+    let mut answered_in: Option<f32> = None;
     let answer = if is_ocr {
         let png = test_image_png()?;
         let model = if creds.model.trim().is_empty() { "mistral-ocr-latest" } else { creds.model.trim() };
@@ -345,11 +348,32 @@ pub fn test_connection(is_ocr: bool, id: &str, creds: &Credentials) -> Result<Ve
             system_prompt: "Answer with the single word OK.".into(),
             user_prompt: "Connection test. Answer OK.".into(),
             temperature: 0.0,
-            max_tokens: 200,
+            // Room for a reasoning model to think and then say OK.
+            max_tokens: 600,
         };
-        provider.complete(&req, &cfg)?
+        crate::ai_model_probe::reset_reply_notes();
+        let facts = crate::ai_model_probe::lookup(id, &cfg);
+        let reply = match provider.complete(&req, &cfg) {
+            Ok(reply) => reply,
+            Err(e) => {
+                // A model that is not for chatting (embeddings, speech, OCR only) is described, not failed.
+                if facts.chat.is_some_and(|f| !f.yes) {
+                    let mut lines = vec![format!("Connected, but {} is not a chat model, so it did not answer the question ({e}).", cfg.model)];
+                    lines.extend(crate::ai_model_probe::report(facts, &crate::ai_model_probe::Tested::default()));
+                    return Ok(lines);
+                }
+                return Err(e);
+            }
+        };
+        answered_in = Some(started.elapsed().as_secs_f32());
+        let thought = crate::ai_model_probe::reply_thought();
+        // A model the provider says cannot see is not sent the picture.
+        let cannot_see = facts.vision.is_some_and(|f| !f.yes && f.basis == crate::ai_model_probe::Basis::Provider);
+        let read_picture = if cannot_see { None } else { probe_picture(provider.as_ref(), &cfg) };
+        abilities = crate::ai_model_probe::report(facts, &crate::ai_model_probe::Tested { answered: true, thought, read_picture });
+        reply
     };
-    let secs = started.elapsed().as_secs_f32();
+    let secs = answered_in.unwrap_or_else(|| started.elapsed().as_secs_f32());
     let answer = answer.split_whitespace().collect::<Vec<_>>().join(" ");
     let shown: String = answer.chars().take(120).collect();
     let mut lines = vec![format!("Connected: the {} answered in {secs:.1} seconds.", if is_ocr { "OCR service" } else { "model" })];
@@ -358,7 +382,27 @@ pub fn test_connection(is_ocr: bool, id: &str, creds: &Credentials) -> Result<Ve
         let matched = normalise_words(&answer).contains(&normalise_words(TEST_TEXT));
         lines.push(if matched { "It read the test picture correctly.".into() } else { format!("The test picture said: {TEST_TEXT}.") });
     }
+    lines.extend(abilities);
     Ok(lines)
+}
+
+/// Sends the test picture and says whether the model read it: `Some(true)` it did, `Some(false)` the
+/// model refused pictures or read it wrongly, `None` it could not be tried (a network fault, say).
+fn probe_picture(provider: &dyn crate::ai_providers::AiProvider, cfg: &scanmaster_core::ai::AiProviderConfig) -> Option<bool> {
+    let png = test_image_png().ok()?;
+    let req = scanmaster_core::ai::AiCompletionRequest {
+        system_prompt: "Read the words in the picture. Reply with those words only.".into(),
+        user_prompt: "What does the picture say?".into(),
+        temperature: 0.0,
+        max_tokens: 600,
+    };
+    match provider.complete_with_images(&req, &[png], cfg) {
+        Ok(text) => Some(normalise_words(&text).contains(&normalise_words(TEST_TEXT))),
+        Err(e) => {
+            let e = e.to_lowercase();
+            ["400", "image", "vision", "multimodal", "not support", "unsupported"].iter().any(|w| e.contains(w)).then_some(false)
+        }
+    }
 }
 
 fn normalise_words(s: &str) -> String {
@@ -652,5 +696,27 @@ mod tests {
         println!("Mathpix: {:?}", check_cloud_ocr(crate::provider_rate::MATHPIX, &Credentials { key: k("prefs.ocr_mathpix_app_key"), app_id: k("prefs.ocr_mathpix_app_id"), ..Default::default() }));
         println!("Ollama: {:?}", check_ai(provider_keys::OLLAMA, &Credentials::default()));
         println!("Anthropic (no key): {:?}", check_ai(provider_keys::ANTHROPIC, &Credentials::default()));
+    }
+}
+
+#[cfg(test)]
+mod live_capability_tests {
+    use super::*;
+
+    /// Live: Test connection for the provider named in SM_PROVIDER, with its key and model from the
+    /// settings copy at SM_DB; SM_MODEL overrides the model.
+    #[test]
+    #[ignore]
+    fn test_connection_reports_what_the_model_can_do() {
+        let (Ok(path), Ok(provider)) = (std::env::var("SM_DB"), std::env::var("SM_PROVIDER")) else { return };
+        let db = crate::preferences_db::PreferencesDb::open(std::path::Path::new(&path)).unwrap();
+        let entry = crate::api_keys::get(&db, &provider);
+        let model = std::env::var("SM_MODEL").ok().or_else(|| db.get_setting(&format!("prefs.ai_model_{provider}"))).unwrap_or_default();
+        let creds = Credentials { key: entry.key, model, ollama_host: entry.host, ..Default::default() };
+        match test_connection(false, &provider, &creds) {
+            Ok(lines) => println!("{}", lines.join("
+")),
+            Err(e) => println!("ERROR: {e}"),
+        }
     }
 }

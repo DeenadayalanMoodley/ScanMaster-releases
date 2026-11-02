@@ -123,11 +123,22 @@ impl OpenAiCompatible {
         // `max_tokens`, but get the same fixes if they refuse.
         let openai = self.key == provider_keys::OPENAI;
         let mut json = if openai { ai::adapt_openai_body(&json, true, false) } else { json };
+        // Mistral refuses a temperature of 0 (greedy sampling) unless top_p is 1.
+        if self.key == provider_keys::MISTRAL {
+            json = ai::with_top_p_one(&json);
+        }
         let mut retried = false;
+        let mut top_p_set = self.key == provider_keys::MISTRAL;
         loop {
             let (status, body) = self.send_chat(&json, cfg)?;
             if (200..300).contains(&status) {
+                crate::ai_model_probe::note_reply(&body);
                 return ai::parse_openai_chat_response(&body, self.display_name);
+            }
+            if status == 400 && !top_p_set && ai::needs_top_p_one(&body) {
+                top_p_set = true;
+                json = ai::with_top_p_one(&json);
+                continue;
             }
             let (tokens, temperature) = ai::openai_body_fix(&body);
             if status == 400 && !retried && (tokens || temperature) {
@@ -483,6 +494,7 @@ impl AiProvider for OllamaProvider {
         if !(200..300).contains(&status) {
             return Err(http_error("Ollama", "chat", status, &body));
         }
+        crate::ai_model_probe::note_reply(&body);
         Ok(ai::parse_ollama_response(&body))
     }
 
@@ -498,6 +510,7 @@ impl AiProvider for OllamaProvider {
         if !(200..300).contains(&status) {
             return Err(http_error("Ollama", "chat", status, &body));
         }
+        crate::ai_model_probe::note_reply(&body);
         Ok(ai::parse_ollama_response(&body))
     }
 }
@@ -565,6 +578,7 @@ impl OllamaCloudProvider {
         if !(200..300).contains(&status) {
             return Err(http_error("Ollama Cloud", "chat", status, &body));
         }
+        crate::ai_model_probe::note_reply(&body);
         ai::parse_ollama_cloud_response(&body)
     }
 }
@@ -598,6 +612,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// Live: one tiny request to Mistral with the key and model in the settings copy at SM_DB
+    /// (a temperature of 0, as Test connection sends).
+    #[test]
+    #[ignore]
+    fn mistral_accepts_a_greedy_request() {
+        let Ok(path) = std::env::var("SM_DB") else { return };
+        let db = crate::preferences_db::PreferencesDb::open(std::path::Path::new(&path)).unwrap();
+        let key = crate::api_keys::key_of(&db, "mistral");
+        let model = db.get_setting("prefs.ai_model_mistral").unwrap_or_default();
+        assert!(!key.is_empty() && !model.is_empty(), "no Mistral key or model in the copy");
+        let cfg = AiProviderConfig { api_key: Some(key), base_url: None, model };
+        let req = AiCompletionRequest { system_prompt: "Answer with one word.".into(), user_prompt: "Say OK.".into(), temperature: 0.0, max_tokens: 300 };
+        let reply = get("mistral").unwrap().complete(&req, &cfg).unwrap();
+        println!("reply: {reply}");
+        assert!(!reply.trim().is_empty());
+    }
 
     #[test]
     fn all_returns_all_8_providers_with_the_expected_keys() {
