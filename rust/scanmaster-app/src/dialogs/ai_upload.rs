@@ -195,7 +195,7 @@ fn load_settings(hwnd: HWND) {
         }
     }
     // Last choice, else the provider set up in Preferences > AI.
-    // The provider set for OCR (Tools > Preferences > AI Tasks), which is
+    // The provider set for OCR (Tools > Preferences > AI), which is
     // also where this dialog's choice is kept.
     let wanted = crate::preferences_db_for_dialogs()
         .map(|db| crate::ai_tasks::resolve(&db, crate::ai_tasks::AiTask::Ocr).0)

@@ -246,7 +246,7 @@ fn do_check(hwnd: HWND) {
     ISSUES.with(|cell| cell.borrow_mut().clear());
 
     // An AI model checks grammar when one is chosen for it (Tools >
-    // Preferences > AI Tasks); it checks the selection if there is one, as
+    // Preferences > AI); it checks the selection if there is one, as
     // a whole book is many paid requests.
     if let Some(db) = crate::preferences_db_for_dialogs().filter(|db| crate::ai_tasks::grammar_uses_ai(db)) {
         match crate::ai_tasks::configured_in(&db, crate::ai_tasks::AiTask::Grammar) {

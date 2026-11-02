@@ -51,8 +51,8 @@
 <li><a href="#api-keys">API Keys</a></li>
 <li><a href="#ai">AI</a><ul>
 <li><a href="#ai-account">Account and limits</a></li>
+<li><a href="#ai-tasks">Settings for each job</a></li>
 </ul></li>
-<li><a href="#ai-tasks">AI Tasks</a></li>
 <li><a href="#advanced">Advanced</a></li>
 </ul>
 </nav>
@@ -118,7 +118,7 @@ language packs on the <em>OCR</em> page.</p>
   <dt>Enable grammar check</dt>
   <dd>Turns on Tools &rsaquo; Grammar, which uses LanguageTool. Scan Master comes with LanguageTool and starts
   it by itself. To check grammar with an AI model instead, choose one for Grammar checking on the
-  <a href="#ai-tasks">AI Tasks</a> page.</dd>
+  <a href="#ai-tasks">AI page</a>.</dd>
   <dt>LanguageTool host and port</dt>
   <dd>Where LanguageTool runs: <code>localhost</code> and <code>8081</code> for the copy that comes with Scan
   Master. Change them only to use a LanguageTool server of your own.</dd>
@@ -380,7 +380,7 @@ with OK.</p>
 <p>The one place where the keys of every online service are kept: the AI providers, the Cloud OCR services
 and Cloud TTS. A key is typed into a password box, so it is not shown on the screen and a screen reader does not
 read it out. Keys are kept on this computer, protected, and sent only to the service they belong to. Changes are
-saved as soon as you make them, not when you press OK. The AI, AI Tasks, Cloud OCR and Cloud TTS pages offer
+saved as soon as you make them, not when you press OK. The AI, Cloud OCR and Cloud TTS pages offer
 only the services that have a key here.</p>
 <dl>
   <dt>Services with a key</dt>
@@ -406,7 +406,7 @@ the first time you start this version.</p>
   <dt>Enable AI features</dt>
   <dd>Master switch for AI proofread, image-description, and the AI Assistant dialog.</dd>
   <dt>Provider</dt>
-  <dd>The provider the AI features use unless a job is set to another one on the AI Tasks page. The list
+  <dd>The provider the AI features use unless a job is set to another one further down this page. The list
   offers only the providers that have a key on the <a href="#api-keys">API Keys</a> page (OpenAI, Anthropic
   (Claude), Google Gemini, Mistral, OpenRouter, Ollama (local), Ollama Cloud, HuggingFace Inference); until there is
   one, the page says so. Ollama needs no key, only the server address, which is also entered on the API Keys page.</dd>
@@ -416,14 +416,9 @@ the first time you start this version.</p>
   model field is a repo path such as <code>Qwen/Qwen2-VL-7B-Instruct</code> or
   <code>deepseek-ai/DeepSeek-OCR</code>. Each provider remembers its own model: switching provider
   shows the model last chosen for it, and the AI features use the selected provider's model.</dd>
-  <dt>Post-OCR defaults</dt>
-  <dd>Whether AI proofread / layout-preserving mode / image description run
-  by default after each new OCR pass.</dd>
-  <dt>Edit prompt for</dt>
-  <dd>The instructions sent to the AI for each job: <strong>Proofread OCR</strong>,
-  <strong>Preserve layout</strong> and <strong>Describe images</strong>. Choose one in the list and edit it
-  in the box below; <strong>Reset to default</strong> puts back the built-in text. An unchanged prompt
-  keeps following the built-in one when Scan Master is updated.</dd>
+  <dt>Job, and the settings of each job</dt>
+  <dd>The rest of the page is about one job at a time: choose it in the <strong>Job</strong> list and the
+  boxes below show that job&rsquo;s own settings (see <a href="#ai-tasks">Settings for each job</a>).</dd>
 </dl>
 
 <h3 id="ai-account">Account and limits</h3>
@@ -462,9 +457,13 @@ for a name ending in <code>-latest</code> it gives the newest version's price. S
   say so in the progress window; Cancel still stops at once.</dd>
 </dl>
 
-<h2 id="ai-tasks">AI Tasks</h2>
-<p>The provider and model each AI job uses, so each job can have the model that suits it. For every job
-there is a <strong>provider</strong> list and a <strong>model</strong> box:</p>
+<h3 id="ai-tasks">Settings for each job</h3>
+<p>Choose a job in the <strong>Job</strong> list. Every job has a <strong>provider</strong> list and a
+<strong>model</strong> box, so each can use the model that suits it; Proofreading, Layout and Image descriptions
+also have a box to run them <strong>by default</strong> after each new OCR pass, and Proofreading, Layout, Image
+descriptions and Grammar checking have their <strong>instructions</strong> (the text sent to the AI) to edit, with
+<strong>Reset to default</strong> to put back the built-in text; an unchanged text keeps following the built-in one
+when Scan Master is updated.</p>
 <dl>
   <dt>OCR</dt>
   <dd>Reading pages and files with AI (Upload to AI). Also offers the document services Mistral OCR,
@@ -477,11 +476,11 @@ there is a <strong>provider</strong> list and a <strong>model</strong> box:</p>
   <dt>Grammar checking</dt>
   <dd>LanguageTool (offline, free) by default. With an AI model, Tools &rsaquo; Grammar checks the
   selection, or the whole document when nothing is selected, and lists what it finds the same way. Its
-  instructions can be changed under Edit prompt for on the AI page.</dd>
+  instructions can be changed in the same place.</dd>
   <dt>AI Assistant, Dictionary</dt>
   <dd>Each with its own provider and model.</dd>
   <dt>Default and an empty model</dt>
-  <dd><em>Default</em> uses the provider on the AI page; an empty model uses the model chosen on the AI page
+  <dd><em>Default</em> uses the provider at the top of the AI page; an empty model uses the model chosen there
   for that provider. API keys and the Ollama address always come from the API Keys page.</dd>
   <dt>Providers offered</dt>
   <dd>Each job's Provider list offers Default and only the providers that have a key on the API Keys page (for OCR,
@@ -490,7 +489,7 @@ there is a <strong>provider</strong> list and a <strong>model</strong> box:</p>
   <dt>Refresh model lists</dt>
   <dd>Fetches the models of every provider the jobs use (the lists are kept for next time). Until a
   provider&rsquo;s own list has been fetched, its model box offers well-known models and the model chosen
-  for that provider on the AI page, and the page fetches the lists in the background when it opens, for
+  for that provider at the top of the page, and the page fetches the lists in the background when it opens, for
   providers that have an API key. You can always type a model name.</dd>
   <dt>Models offered for each job</dt>
   <dd>Image descriptions and OCR list only models that can read pictures; the other jobs list chat models,

@@ -1,4 +1,4 @@
-//! Which AI provider and model each job uses (Tools > Preferences > AI Tasks).
+//! Which AI provider and model each job uses (Tools > Preferences > AI).
 //!
 //! Every job - OCR, proofreading, layout, image descriptions, grammar, the
 //! AI Assistant and the dictionary - can have its own provider and model,
@@ -157,10 +157,10 @@ pub(crate) fn configured_default() -> Result<Configured, String> {
 
 fn check_and_configure(db: &PreferencesDb, provider_key: &str, model: &str, what: &str) -> Result<Configured, String> {
     let provider = crate::ai_providers::get(provider_key)
-        .ok_or_else(|| format!("Provider '{provider_key}' isn't recognised. Choose one in Tools > Preferences > AI Tasks."))?;
+        .ok_or_else(|| format!("Provider '{provider_key}' isn't recognised. Choose one in Tools > Preferences > AI."))?;
     if model.trim().is_empty() {
         return Err(format!(
-            "No {} model is chosen for {what}. Choose one in Tools > Preferences > AI Tasks, or for the provider on the AI page.",
+            "No {} model is chosen for {what}. Choose one in Tools > Preferences > AI, or for the provider on the AI page.",
             provider.display_name()
         ));
     }

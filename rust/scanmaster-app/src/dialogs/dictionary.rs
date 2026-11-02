@@ -396,7 +396,7 @@ fn do_lookup(hwnd: HWND, add_to_history: bool) {
 fn try_ai_thesaurus_fallback(hwnd: HWND, word: &str, mut results: Vec<String>, had_synonyms: bool, had_antonyms: bool) {
     if had_synonyms && had_antonyms { return; }
 
-    // The provider and model set for the Dictionary (Tools > Preferences > AI Tasks).
+    // The provider and model set for the Dictionary (Tools > Preferences > AI).
     let Ok(configured) = crate::ai_tasks::configured(crate::ai_tasks::AiTask::Dictionary) else { return };
     if crate::ai_providers::get(&configured.provider_key).is_none() { return; }
     let cfg = configured.cfg.clone();

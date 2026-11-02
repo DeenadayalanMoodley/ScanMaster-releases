@@ -31,7 +31,7 @@
 <h2 id="on-this-page">On this page</h2>
 <ul>
 <li><a href="#turn-on-ai-features-and-choose-a-provider">Turn on AI features and choose a provider</a></li>
-<li><a href="#choose-a-provider-and-model-for-each-job-ai-tasks">Choose a provider and model for each job (AI Tasks)</a></li>
+<li><a href="#choose-a-provider-and-model-for-each-job-ai-tasks">Choose a provider and model for each job</a></li>
 <li><a href="#ai-assistant-ask-questions-about-your-document">AI Assistant — ask questions about your document</a></li>
 <li><a href="#proofread-ocr-text-with-ai">Proofread OCR text with AI</a></li>
 <li><a href="#describe-an-image-with-ai">Describe an image with AI</a></li>
@@ -65,15 +65,15 @@ provider <em>you</em> choose and configure.</p>
       that have a key.</li>
   <li>Click <strong>Refresh models</strong> and pick a <strong>Model</strong> from the live
       list, or type a model name yourself. Each provider remembers its own model.</li>
-  <li>Optionally, open the <strong>AI Tasks</strong> tab to give each job its own provider and model
+  <li>Optionally, choose a <strong>Job</strong> further down the same page to give it its own provider and model
       (see below). Every job you leave on <em>Default</em> uses the provider and model chosen here.</li>
 </ol>
 
-<h2 id="choose-a-provider-and-model-for-each-job-ai-tasks">Choose a provider and model for each job (AI Tasks)</h2>
+<h2 id="choose-a-provider-and-model-for-each-job-ai-tasks">Choose a provider and model for each job</h2>
 <p>Different jobs suit different models: a strong vision model reads scanned pages best, a cheaper text
 model is fine for proofreading hundreds of pages, and a model that is good at structured output rebuilds
-headings, lists and tables best. <strong>Tools &rsaquo; Preferences &rsaquo; AI Tasks</strong> has a
-<strong>provider</strong> and a <strong>model</strong> for each job:</p>
+headings, lists and tables best. <strong>Tools &rsaquo; Preferences &rsaquo; AI</strong> has a
+<strong>provider</strong> and a <strong>model</strong> for each job (choose the job in the <strong>Job</strong> list):</p>
 <ul>
   <li><strong>OCR</strong> — reading pages and files with AI (File &rsaquo; Upload to AI). Besides the AI
       providers it offers the document services Mistral OCR, Mathpix, Datalab and Docling. Choosing a
@@ -212,7 +212,7 @@ don't have to mark every line yourself. The narration is left alone, so it is re
 only who is speaking each one. Dialogue written as a script (<code>MARA: words</code>) or set off with dashes is
 found by the model instead. Check the characters before you apply: the model works out who is speaking from the
 story, which is harder when the speaker is never named, and a small model makes more mistakes than a large
-one. Choose the provider and model for this job in <strong>Tools › Preferences › AI Tasks › Speaker
+one. Choose the provider and model for this job in <strong>Tools › Preferences › AI › Speaker
 detection</strong>. If the document changes while the speakers are being found, nothing is applied and you are
 asked to run it again.</p>
 <div class="tip">The whole text of the document is sent to the AI provider. For a private book, use a local

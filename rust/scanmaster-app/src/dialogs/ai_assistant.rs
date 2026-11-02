@@ -344,7 +344,7 @@ fn do_send(hwnd: HWND) {
         return;
     }
 
-    // The provider and model set for the AI Assistant (Tools > Preferences > AI Tasks).
+    // The provider and model set for the AI Assistant (Tools > Preferences > AI).
     let configured = match crate::ai_tasks::configured(crate::ai_tasks::AiTask::Assistant) {
         Ok(c) => c,
         Err(e) => {
@@ -439,7 +439,7 @@ fn update_provider_info(hwnd: HWND) {
         if let Some(provider) = crate::ai_providers::get(&provider_key) {
             set_text(hwnd, AI_ID_PROVIDER_INFO, &format!("Provider: {}    Model: {}", provider.display_name(), model));
         } else {
-            set_text(hwnd, AI_ID_PROVIDER_INFO, "Provider not configured. Open Preferences > AI Tasks to set one up.");
+            set_text(hwnd, AI_ID_PROVIDER_INFO, "Provider not configured. Open Preferences > AI to set one up.");
         }
     } else {
         set_text(hwnd, AI_ID_PROVIDER_INFO, "Preferences not available.");

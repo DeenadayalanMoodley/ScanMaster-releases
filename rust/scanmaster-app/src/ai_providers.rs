@@ -39,7 +39,7 @@ fn read_body(response: &mut ureq::http::Response<ureq::Body>) -> String {
 fn http_error(display_name: &str, action: &str, status: u16, body: &str) -> String {
     let snippet = if body.len() <= 240 { body.to_string() } else { format!("{}…", &body[..240]) };
     let hint = if body.contains("unknown model architecture") {
-        "\n\nThis Ollama is too old to run that model (it does not know the model's design, for example mllama for Llama 3.2 Vision). Update Ollama to the latest version and pull the model again, or choose a different model in Preferences > AI Tasks."
+        "\n\nThis Ollama is too old to run that model (it does not know the model's design, for example mllama for Llama 3.2 Vision). Update Ollama to the latest version and pull the model again, or choose a different model in Preferences > AI."
     } else {
         ""
     };
@@ -437,7 +437,7 @@ fn ollama_not_vision_error(display_name: &str, base: &str, key: &str, model: &st
         format!("Models you have that can read images: {}", seeing.join(", "))
     };
     format!(
-        "{display_name} model \"{model}\" can't read images, so it can't describe them. {advice}. Choose it for Image descriptions in Tools > Preferences > AI Tasks."
+        "{display_name} model \"{model}\" can't read images, so it can't describe them. {advice}. Choose it for Image descriptions in Tools > Preferences > AI."
     )
 }
 

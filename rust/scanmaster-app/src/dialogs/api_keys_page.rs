@@ -2,7 +2,7 @@
 //! kept (AI providers, Cloud OCR services and Cloud TTS). Add a key, change it
 //! or remove it. A key is typed into a password box, so it is not shown or read
 //! out. Changes are saved at once (not on the dialog's OK), and the pages that
-//! offer providers (AI, AI Tasks, Cloud TTS, Speech) follow.
+//! offer providers (AI, Cloud TTS, Speech) follow.
 
 use std::cell::RefCell;
 
@@ -39,7 +39,7 @@ pub(crate) fn create(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE
     framework::control(hwnd, instance, &static_class, "API Keys", 0, x, y, 200, 18, ID_TITLE);
     framework::control(
         hwnd, instance, &static_class,
-        "The keys of the online services ScanMaster uses, kept in one place: the AI providers, the Cloud OCR services and Cloud TTS. Keys are hidden when you type them and are kept on this computer, protected. The AI, AI Tasks, Cloud OCR and Cloud TTS pages offer only the services that have a key here.",
+        "The keys of the online services ScanMaster uses, kept in one place: the AI providers, the Cloud OCR services and Cloud TTS. Keys are hidden when you type them and are kept on this computer, protected. The AI, Cloud OCR and Cloud TTS pages offer only the services that have a key here.",
         0, x, y + 22, 530, 66, ID_INTRO,
     );
     framework::control(hwnd, instance, &static_class, "&Services with a key:", 0, x, y + 98, 250, 18, ID_LIST_LABEL);

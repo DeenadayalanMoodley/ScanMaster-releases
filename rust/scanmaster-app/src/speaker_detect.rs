@@ -122,11 +122,11 @@ fn explain_failure(error: String) -> String {
     if e.contains("failed to allocate") || e.contains("out of memory") {
         format!("{error}
 
-The model needs more memory than this computer has free. Choose a smaller model for Speakers in Preferences > AI Tasks, or use a cloud model.")
+The model needs more memory than this computer has free. Choose a smaller model for Speakers in Preferences > AI, or use a cloud model.")
     } else if is_passing_fault(&error) {
         format!("{error}
 
-The service kept failing after several tries, which is usually a fault on its side. Try again in a few minutes, or choose another provider or model for Speakers in Preferences > AI Tasks.")
+The service kept failing after several tries, which is usually a fault on its side. Try again in a few minutes, or choose another provider or model for Speakers in Preferences > AI.")
     } else {
         error
     }

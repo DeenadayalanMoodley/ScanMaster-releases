@@ -159,7 +159,6 @@ pub(crate) const PREF_ID_AI_REFRESH: i32 = 4526;
 pub(crate) const PREF_ID_AI_PROOFREAD: i32 = 4527;
 pub(crate) const PREF_ID_AI_LAYOUT: i32 = 4528;
 pub(crate) const PREF_ID_AI_DESCRIBE: i32 = 4529;
-pub(crate) const PREF_ID_AI_PROMPT_KIND: i32 = 4516;
 pub(crate) const PREF_ID_AI_PROMPT_TEXT: i32 = 4517;
 pub(crate) const PREF_ID_AI_PROMPT_RESET: i32 = 4518;
 
@@ -208,6 +207,8 @@ pub(crate) const PREF_ID_PDF_STRICT: i32 = 4536;
 
 // Effect Presets page (4540 block): see `effect_presets_page`.
 const EFFECT_PRESETS_PAGE: usize = 10;
+/// The AI page's place in `CATEGORIES`.
+const AI_PAGE: usize = 15;
 
 /// Real bug found via a live screenshot of this dialog: every page's
 /// static labels and group-box titles were created with control ID `0`
@@ -269,10 +270,10 @@ const PAGE_IDS: &[&[i32]] = &[
     // AI
     &[4747, PREF_ID_AI_ENABLED, 4748, PREF_ID_AI_PROVIDER, 4749, 4750, PREF_ID_AI_MODEL,
       PREF_ID_AI_REFRESH, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE,
-      4755, PREF_ID_AI_PROMPT_KIND, PREF_ID_AI_PROMPT_RESET, 4913, PREF_ID_AI_PROMPT_TEXT,
+      super::ai_tasks_page::ID_JOB_LABEL, super::ai_tasks_page::ID_JOB, super::ai_tasks_page::ID_PROVIDER_LABEL, super::ai_tasks_page::ID_PROVIDER,
+      super::ai_tasks_page::ID_MODEL_LABEL, super::ai_tasks_page::ID_MODEL, super::ai_tasks_page::ID_REFRESH, super::ai_tasks_page::ID_STATUS,
+      PREF_ID_AI_PROMPT_RESET, 4913, PREF_ID_AI_PROMPT_TEXT,
       4990, 4992, 4993, 4994, 4995, 4996, 4997, 4998, 4999, 5000, 5001, 5002],
-    // AI Tasks
-    super::ai_tasks_page::PAGE_IDS,
     // Advanced
     &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, PREF_ID_RECOVERY_COPIES, PREF_ID_PDF_STRICT, 4754, PREF_ID_LOG_LEVEL, PREF_ID_DEBUG_CONSOLE],
 ];
@@ -280,7 +281,7 @@ const PAGE_IDS: &[&[i32]] = &[
 const CATEGORIES: &[&str] = &[
     "General", "Appearance", "Languages", "Spelling", "Grammar",
     "OCR", "Cloud OCR", "Scanning", "Speech", "Cloud TTS", "Effect Presets", "Earcons",
-    "Keyboard", "Autocorrect", "API Keys", "AI", "AI Tasks", "Advanced",
+    "Keyboard", "Autocorrect", "API Keys", "AI", "Advanced",
 ];
 
 /// Real freeze fixed here (found while auditing the AI options for
@@ -683,34 +684,33 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     super::api_keys_page::create(hwnd, instance, x);
 
     // ── AI page ──
+    // The provider and model most things use, then the settings of one job at a
+    // time (chosen in the Job list): its provider and model, whether it runs by
+    // default after OCR, and its instructions. Which of the last two a job has
+    // is set by `apply_job_visibility`.
     let y = 24i32;
     framework::control(hwnd, instance, &static_class, "AI", 0, x, y, 200, 18, 4747);
-    framework::control(hwnd, instance, &button_class, "&Enable AI", framework::CHECKBOX_STYLE, x, y+30, 100, 20, PREF_ID_AI_ENABLED);
-    framework::control(hwnd, instance, &static_class, "&Provider:", 0, x, y+60, 60, 18, 4748);
-    let ai_prov = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+58, 150, 200, PREF_ID_AI_PROVIDER);
-    populate_combo(ai_prov, &["OpenAI", "Anthropic", "Gemini", "Mistral", "OpenRouter", "Ollama", "Ollama Cloud", "HuggingFace"]);
+    framework::control(hwnd, instance, &button_class, "&Enable AI", framework::CHECKBOX_STYLE, x, y+24, 100, 20, PREF_ID_AI_ENABLED);
+    framework::control(hwnd, instance, &static_class, "&Provider:", 0, x, y+54, 60, 18, 4748);
+    let ai_prov = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+52, 150, 200, PREF_ID_AI_PROVIDER);
     // Shown only while no provider has a key (the key itself is entered on the API Keys page).
-    framework::control(hwnd, instance, &static_class, "No AI provider has a key yet. Add one on the API Keys page.", 0, x+230, y+60, 300, 34, 4749);
-    framework::control(hwnd, instance, &static_class, "&Model:", 0, x, y+90, 60, 18, 4750);
-    framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+70, y+88, 200, 200, PREF_ID_AI_MODEL);
-    framework::control(hwnd, instance, &button_class, "&Refresh models", framework::PUSHBUTTON_STYLE, x+280, y+88, 100, 22, PREF_ID_AI_REFRESH);
-    framework::control(hwnd, instance, &button_class, "Proofread &OCR by default", framework::CHECKBOX_STYLE, x, y+120, 180, 20, PREF_ID_AI_PROOFREAD);
-    framework::control(hwnd, instance, &button_class, "Preserve &layout by default", framework::CHECKBOX_STYLE, x, y+144, 180, 20, PREF_ID_AI_LAYOUT);
-    framework::control(hwnd, instance, &button_class, "&Describe images by default", framework::CHECKBOX_STYLE, x, y+168, 180, 20, PREF_ID_AI_DESCRIBE);
-    // The instructions sent to the AI for each job (were only changeable
-    // by editing the settings database).
-    framework::control(hwnd, instance, &static_class, "Edit prompt &for:", 0, x, y+202, 95, 18, 4755);
-    let prompt_kind = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+100, y+198, 150, 200, PREF_ID_AI_PROMPT_KIND);
-    populate_combo(prompt_kind, &ai_prompts().map(|p| p.0));
-    framework::control(hwnd, instance, &button_class, "Reset to defa&ult", framework::PUSHBUTTON_STYLE, x+260, y+198, 110, 22, PREF_ID_AI_PROMPT_RESET);
-    framework::control(hwnd, instance, &static_class, "Prompt te&xt:", 0, x, y+228, 200, 18, 4913);
-    let prompt_text = framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, x, y+248, 470, 66, PREF_ID_AI_PROMPT_TEXT);
+    framework::control(hwnd, instance, &static_class, "No AI provider has a key yet. Add one on the API Keys page.", 0, x+230, y+54, 300, 34, 4749);
+    framework::control(hwnd, instance, &static_class, "&Model:", 0, x, y+82, 60, 18, 4750);
+    framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+70, y+78, 200, 200, PREF_ID_AI_MODEL);
+    framework::control(hwnd, instance, &button_class, "&Refresh models", framework::PUSHBUTTON_STYLE, x+280, y+78, 100, 22, PREF_ID_AI_REFRESH);
+    super::ai_tasks_page::create(hwnd, instance, x, y+112);
+    // Per job: run by default after OCR (the first three jobs that follow OCR).
+    framework::control(hwnd, instance, &button_class, "Proofread &OCR by default", framework::CHECKBOX_STYLE, x, y+194, 220, 20, PREF_ID_AI_PROOFREAD);
+    framework::control(hwnd, instance, &button_class, "Preserve &layout by default", framework::CHECKBOX_STYLE, x, y+194, 220, 20, PREF_ID_AI_LAYOUT);
+    framework::control(hwnd, instance, &button_class, "&Describe images by default", framework::CHECKBOX_STYLE, x, y+194, 220, 20, PREF_ID_AI_DESCRIBE);
+    // The instructions sent to the AI for the job (were only changeable by editing the settings database).
+    framework::control(hwnd, instance, &static_class, "Instructions for this job (&text):", 0, x, y+220, 250, 18, 4913);
+    framework::control(hwnd, instance, &button_class, "Reset to defa&ult", framework::PUSHBUTTON_STYLE, x+260, y+216, 110, 22, PREF_ID_AI_PROMPT_RESET);
+    let prompt_text = framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, x, y+240, 470, 52, PREF_ID_AI_PROMPT_TEXT);
     // Tab leaves the box (it was trapped); Enter still starts a new line.
     framework::release_tab_keep_enter(prompt_text);
-    super::provider_account_section::create(hwnd, instance, super::provider_account_section::Section::Ai, x, y+324);
-
-    // ── AI Tasks page ──
-    super::ai_tasks_page::create(hwnd, instance, x);
+    populate_combo(ai_prov, &["OpenAI", "Anthropic", "Gemini", "Mistral", "OpenRouter", "Ollama", "Ollama Cloud", "HuggingFace"]);
+    super::provider_account_section::create(hwnd, instance, super::provider_account_section::Section::Ai, x, y+334);
 
     // ── Advanced page ──
     let y = 24i32;
@@ -889,6 +889,12 @@ fn show_page(hwnd: HWND, page_idx: usize) {
     if page_idx == EFFECT_PRESETS_PAGE {
         super::effect_presets_page::on_shown(hwnd);
     }
+    if page_idx == AI_PAGE {
+        apply_job_visibility(hwnd, super::ai_tasks_page::current_job());
+        // The note about having no provider shows only on this page.
+        let chosen = AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone());
+        refill_ai_provider_combo(hwnd, Some(chosen));
+    }
 }
 
 fn load_all_settings(hwnd: HWND) {
@@ -1023,8 +1029,9 @@ fn load_all_settings(hwnd: HWND) {
         .map(|(_, key, default)| db.get_setting(key).filter(|p| !p.trim().is_empty()).unwrap_or_else(|| default.to_string()))
         .collect();
     AI_PROMPT_EDITS.with(|e| *e.borrow_mut() = prompts);
-    set_combo_sel(hwnd, PREF_ID_AI_PROMPT_KIND, 0);
+    // The first job's own settings (the instructions and default it has, if any).
     show_prompt(hwnd, 0);
+    job_changed(hwnd, super::ai_tasks_page::current_job());
     // Advanced
     set_text(hwnd, PREF_ID_MAX_RECENT, &db.get_setting_int("prefs.max_recent_files", 10).to_string());
     set_check(hwnd, PREF_ID_BACKUP_ON_SAVE, db.get_setting_bool("prefs.backup_on_save", false));
@@ -1253,10 +1260,6 @@ unsafe extern "system" fn preferences_wndproc(
                     let model = if code == 1 { get_combo_text(hwnd, PREF_ID_AI_MODEL) } else { get_text(hwnd, PREF_ID_AI_MODEL) };
                     super::provider_account_section::refresh_price(hwnd, &ai_key, &model);
                 }
-                PREF_ID_AI_PROMPT_KIND if code == 1 /* CBN_SELCHANGE */ => {
-                    stash_shown_prompt(hwnd);
-                    show_prompt(hwnd, get_combo_sel(hwnd, PREF_ID_AI_PROMPT_KIND));
-                }
                 PREF_ID_AI_PROMPT_RESET => {
                     let shown = AI_PROMPT_SHOWN.with(std::cell::Cell::get);
                     if let Some((_, _, default)) = ai_prompts().get(shown) {
@@ -1464,6 +1467,57 @@ fn on_ai_provider_changed(hwnd: HWND) {
     }
     set_text(hwnd, PREF_ID_AI_MODEL, &new_model);
     super::provider_account_section::refresh_price(hwnd, &new_key, &new_model);
+}
+
+/// The prompt (index into `ai_prompts`) a job has, if it has one.
+fn prompt_for_job(job: usize) -> Option<usize> {
+    use crate::ai_tasks::AiTask;
+    match crate::ai_tasks::AiTask::ALL.get(job)? {
+        AiTask::Proofread => Some(0),
+        AiTask::Layout => Some(1),
+        AiTask::Describe => Some(2),
+        AiTask::Grammar => Some(3),
+        _ => None,
+    }
+}
+
+/// The "by default" check box a job has, if any.
+fn default_checkbox_for_job(job: usize) -> Option<i32> {
+    use crate::ai_tasks::AiTask;
+    match crate::ai_tasks::AiTask::ALL.get(job)? {
+        AiTask::Proofread => Some(PREF_ID_AI_PROOFREAD),
+        AiTask::Layout => Some(PREF_ID_AI_LAYOUT),
+        AiTask::Describe => Some(PREF_ID_AI_DESCRIBE),
+        _ => None,
+    }
+}
+
+/// Shows the controls the job has: its "by default" box and its instructions.
+fn apply_job_visibility(hwnd: HWND, job: usize) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, ShowWindow, SW_HIDE, SW_SHOW};
+    let own_checkbox = default_checkbox_for_job(job);
+    let has_prompt = prompt_for_job(job).is_some();
+    let show = |id: i32, on: bool| unsafe {
+        if let Ok(c) = GetDlgItem(Some(hwnd), id) {
+            let _ = ShowWindow(c, if on { SW_SHOW } else { SW_HIDE });
+        }
+    };
+    for id in [PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE] {
+        show(id, Some(id) == own_checkbox);
+    }
+    for id in [4913, PREF_ID_AI_PROMPT_TEXT, PREF_ID_AI_PROMPT_RESET] {
+        show(id, has_prompt);
+    }
+}
+
+/// Another job was chosen in the Job list: its instructions replace the ones
+/// shown (what was edited is kept), and only the controls it has are shown.
+pub(crate) fn job_changed(hwnd: HWND, job: usize) {
+    stash_shown_prompt(hwnd);
+    if let Some(index) = prompt_for_job(job) {
+        show_prompt(hwnd, index);
+    }
+    apply_job_visibility(hwnd, job);
 }
 
 /// Fills the AI page's Provider list with the providers that have a key, and

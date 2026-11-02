@@ -191,7 +191,7 @@ fn describe(hwnd: HWND) {
             set(
                 hwnd,
                 ID_INFO,
-                &format!("{sent} Nothing is changed until you have looked at the characters it found and chosen a style for each. Choose the provider and model for this in Tools > Preferences > AI Tasks."),
+                &format!("{sent} Nothing is changed until you have looked at the characters it found and chosen a style for each. Choose the provider and model for this in Tools > Preferences > AI."),
             );
             set(hwnd, ID_STATUS, "");
         }
