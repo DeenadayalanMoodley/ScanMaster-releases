@@ -39,6 +39,7 @@
 <li><a href="#open-a-pdf">Open a PDF</a><ul>
 <li><a href="#import-methods">Import methods</a></li>
 </ul></li>
+<li><a href="#open-a-picture">Open a picture</a></li>
 <li><a href="#open-powerpoint-and-excel-files">Open PowerPoint and Excel files</a></li>
 <li><a href="#cloud-ocr-speed-and-cost">Cloud OCR speed and cost</a></li>
 <li><a href="#when-the-scanner-isn-t-found">When the scanner isn&#x27;t found</a></li>
@@ -211,6 +212,24 @@ for particular situations:</p>
 <strong>Auto</strong>. Use a cloud engine when a scan is poor or the book is full of equations.
 Docling sets heading levels from section numbers such as &ldquo;2.1&rdquo;, so in books
 without numbered sections the headings all come out at the same level.</div>
+
+<h2 id="open-a-picture">Open a picture</h2>
+<p>Choose <strong>File &rsaquo; Open</strong> and pick a picture (PNG, JPEG, GIF, BMP, TIFF or WebP). The
+<strong>Open Picture</strong> dialog appears, like Import PDF does for a PDF, and says how big the picture is.</p>
+<ul>
+  <li><strong>What to do</strong> — <em>Auto</em> (the default) reads the text with Windows OCR and, if the picture has
+      no text (a photograph, a drawing), has the AI describe it instead. Or choose one engine to recognise the text:
+      Windows OCR, Tesseract, PaddleOCR, Docling (keeps headings and tables), Equations (local), or the cloud
+      services Mistral OCR, Mathpix and Datalab. <em>Describe the picture only</em> skips text recognition and has the AI
+      describe the picture for someone who cannot see it.</li>
+  <li><strong>OCR language</strong> — the language of the text, for the engines that need to know.</li>
+  <li><strong>AI assistance</strong> — proofread the recognised text, preserve its exact layout, and add a description
+      of the picture as well as the text. These start as the defaults on the AI page, and need AI turned on there with
+      a key on the API Keys page. A description needs a model that can see pictures.</li>
+</ul>
+<p>The picture opens as a one-page document: the picture itself (shown in the page panel), the text found in it, and its
+description where there is one. It opens as an untitled document, so saving never overwrites the picture file. A
+picture with several pages (a multi-page TIFF) opens its first page; open a multi-page scan as a PDF to read it all.</p>
 
 <h2 id="open-powerpoint-and-excel-files">Open PowerPoint and Excel files</h2>
 <p>With the Docling add-on installed, <strong>File &rsaquo; Open</strong> also opens PowerPoint

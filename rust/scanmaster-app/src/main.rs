@@ -3202,6 +3202,7 @@ fn run_app(
                 || dialogs::library_add::route_library_add_is_dialog_message(&msg)
                 || dialogs::cloud_tts_edit::route_cloud_tts_edit_is_dialog_message(&msg)
                 || dialogs::api_key_edit::route_api_key_edit_is_dialog_message(&msg)
+                || dialogs::image_import::route_image_import_is_dialog_message(&msg)
                 || dialogs::library::route_library_is_dialog_message(&msg)
                 || dialogs::bug_report::route_bug_report_is_dialog_message(&msg)
                 || dialogs::batch_document_convert::route_batch_document_convert_is_dialog_message(&msg)
@@ -3584,6 +3585,9 @@ fn apply_blank_document_direction() {
 }
 
 /// The file types Scan Master opens and saves: label and extensions (without the dot).
+/// Types File > Open reads that can't be saved to: pictures are opened by recognising them.
+const OPEN_ONLY_TYPES: &[(&str, &[&str])] = &[("Pictures", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"])];
+
 const FILE_TYPES: &[(&str, &[&str])] = &[
     ("ScanMaster Documents", &["smdx"]),
     ("Legacy ScanMaster Documents", &["smf"]),
@@ -3609,13 +3613,18 @@ fn file_dialog_filter(save: bool) -> String {
     let patterns = |exts: &[&str]| exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
     let mut filter = String::new();
     if !save {
-        let all: Vec<&str> = FILE_TYPES.iter().flat_map(|(_, exts)| exts.iter().copied()).collect();
+        let all: Vec<&str> = FILE_TYPES.iter().chain(OPEN_ONLY_TYPES).flat_map(|(_, exts)| exts.iter().copied()).collect();
         filter.push_str(&format!("All Supported Files {} ", patterns(&all)));
     }
     for (label, exts) in FILE_TYPES {
         // Saving to .zip writes a web page with its images, so say so there.
         let label = if save && *label == "ZIP Archives" { "Web Page with Images" } else { label };
         filter.push_str(&format!("{label} ({}) {} ", patterns(exts).replace(';', "; "), patterns(exts)));
+    }
+    if !save {
+        for (label, exts) in OPEN_ONLY_TYPES {
+            filter.push_str(&format!("{label} ({}) {} ", patterns(exts).replace(';', "; "), patterns(exts)));
+        }
     }
     filter.push_str("All Files (*.*) *.*  ");
     filter
@@ -4158,6 +4167,11 @@ fn open_document_at_path(hwnd: HWND, path: std::path::PathBuf) {
     // paragraphs, with no OCR fallback and no dialog offering one at all).
     if file_format_for(&path) == FileFormat::Pdf {
         dialogs::pdf_import::show_pdf_import_dialog(hwnd, path);
+        return;
+    }
+    // A picture asks what to do with it (recognise its text, describe it), like a PDF.
+    if dialogs::image_import::is_picture(&path) {
+        dialogs::image_import::show_image_import_dialog(hwnd, path);
         return;
     }
     // ZIP needs the self-describing-container check / picker-dialog logic
@@ -11034,7 +11048,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // itself. Same "already open, switch instead of duplicating"
                 // check `open_document_at_path` does.
                 if let Some((doc, path, label, warning)) = PENDING_PDF_IMPORT.take() {
-                    if let Some(existing_index) = find_tab_by_path(&path) {
+                    if dialogs::image_import::is_picture(&path) {
+                        // A picture opens as an untitled document: saving never overwrites the picture file.
+                        open_new_tab(hwnd, Some(doc.clone()), None, label);
+                        CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+                        CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
+                    } else if let Some(existing_index) = find_tab_by_path(&path) {
                         switch_to_tab(hwnd, existing_index);
                     } else {
                         open_new_tab(hwnd, Some(doc.clone()), Some(path.clone()), label);

@@ -51,6 +51,18 @@ pub fn convert(
     result
 }
 
+/// Converts a picture (PNG, JPEG, ...) with Docling: text recognised with Tesseract, in layout
+/// (headings, lists, tables), as a one-page document.
+pub fn convert_picture(bytes: &[u8], extension: &str, title: &str, language: &str, cancel: Option<&AtomicBool>) -> Result<scanmaster_core::Document, String> {
+    let root = find_root().ok_or("Docling is not installed. Install it from Tools > Plugin Manager.")?;
+    let work = std::env::temp_dir().join(format!("scanmaster_docling_{}_{}", std::process::id(), unique_suffix()));
+    std::fs::create_dir_all(&work).map_err(|e| format!("could not create a temp folder: {e}"))?;
+    let ext: String = extension.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let result = run(&root, &work, &format!("picture.{ext}"), bytes, title, language, &|_, _| {}, cancel);
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
 /// File types Docling opens directly (no layout models or OCR involved, so
 /// they convert in well under a second): PowerPoint and Excel, which
 /// ScanMaster has no importer of its own for.
