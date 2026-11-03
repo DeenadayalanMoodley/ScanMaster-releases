@@ -39,6 +39,7 @@ mod char_styles;
 mod hyperlinks;
 mod ai_model_caps;
 mod ai_model_probe;
+mod cli;
 mod math_speech;
 mod comment_feedback;
 mod earcons;
@@ -3030,6 +3031,8 @@ fn run_app(
     install_autosave_timer(hwnd);
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(hwnd), WM_APP_OFFER_RECOVERY, WPARAM(0), LPARAM(0));
+        // Files named on the command line open once the window is up.
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(hwnd), WM_APP_COMMAND_LINE, WPARAM(0), LPARAM(0));
     }
 
     // Build the editor for this initial tab. Phase F: routes through
@@ -4606,6 +4609,117 @@ fn install_autosave_timer(hwnd: HWND) {
 const RECOVERED_LABEL_PREFIX: &str = "Recovered - ";
 /// Posted once the window is up: offer to open what a session that did not end properly left.
 const WM_APP_OFFER_RECOVERY: u32 = 0x80B1;
+/// Files named on the command line, or by another ScanMaster, are waiting in `cli`.
+const WM_APP_COMMAND_LINE: u32 = 0x80B2;
+/// Opens the next waiting file once the one before it has finished opening.
+const OPEN_QUEUE_TIMER_ID: usize = 0x4F50_4E51; // "OPNQ"
+
+/// A file waiting to be opened because of the command line.
+struct OpenJob {
+    path: std::path::PathBuf,
+    /// A PDF or picture opens without asking how.
+    auto: bool,
+    /// What to do once it is open.
+    then: cli::Action,
+}
+
+thread_local! {
+    static OPEN_QUEUE: std::cell::RefCell<std::collections::VecDeque<OpenJob>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    /// The file being opened and what to do when it is open (read it aloud, show Save as Audio).
+    static AFTER_OPEN: std::cell::RefCell<Option<(std::path::PathBuf, cli::Action)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Puts the window in front, restoring it if it was minimised.
+fn bring_to_front(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, SW_RESTORE};
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Takes the requests waiting in `cli` (files from the command line, or from another process) and
+/// opens their files one after another: a file starts opening only when the one before it is done.
+fn handle_command_line(hwnd: HWND) {
+    let mut any = false;
+    while let Some(request) = cli::next_request() {
+        for (i, path) in request.files.into_iter().enumerate() {
+            OPEN_QUEUE.with(|q| {
+                q.borrow_mut().push_back(OpenJob { path, auto: request.action != cli::Action::Open, then: if i == 0 { request.action } else { cli::Action::Open } })
+            });
+            any = true;
+        }
+    }
+    if any {
+        bring_to_front(hwnd);
+        pump_open_queue(hwnd);
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), OPEN_QUEUE_TIMER_ID, 300, None);
+        }
+    }
+}
+
+/// Starts the next waiting file if nothing is being opened or asked about. Stops the timer when none are left.
+fn pump_open_queue(hwnd: HWND) {
+    let busy = dialogs::pdf_progress::is_import_running() || dialogs::pdf_import::is_open() || dialogs::image_import::is_open();
+    if busy {
+        return;
+    }
+    match OPEN_QUEUE.with(|q| q.borrow_mut().pop_front()) {
+        Some(job) => start_open_job(hwnd, job),
+        None => unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), OPEN_QUEUE_TIMER_ID);
+        },
+    }
+}
+
+fn start_open_job(hwnd: HWND, job: OpenJob) {
+    let OpenJob { path, auto, then } = job;
+    if let Some(index) = find_tab_by_path(&path) {
+        switch_to_tab(hwnd, index);
+        run_after_open(hwnd, then);
+        return;
+    }
+    if !path.exists() {
+        let _ = show_message_box(hwnd, &format!("{} could not be found.", path.display()), "Open File");
+        return;
+    }
+    if then != cli::Action::Open {
+        AFTER_OPEN.with(|a| *a.borrow_mut() = Some((path.clone(), then)));
+    }
+    if auto && file_format_for(&path) == FileFormat::Pdf {
+        dialogs::pdf_import::import_without_asking(hwnd, path);
+    } else if auto && dialogs::image_import::is_picture(&path) {
+        dialogs::image_import::open_without_asking(hwnd, path);
+    } else {
+        open_document_at_path(hwnd, path);
+    }
+}
+
+/// Does what the command line asked for with the file that has just opened.
+fn run_after_open(hwnd: HWND, action: cli::Action) {
+    let command = match action {
+        cli::Action::Read => ID_SPEECH_READ_ALL,
+        cli::Action::Audio => ID_SPEECH_SAVE_AS_AUDIO,
+        cli::Action::Open | cli::Action::OpenAuto => return,
+    };
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(command), LPARAM(0));
+    }
+}
+
+/// A file finished opening: if it is the one the command line wanted read or turned into audio, do that.
+fn after_open_done(hwnd: HWND, path: &std::path::Path) {
+    let pending = AFTER_OPEN.with(|a| {
+        let mut slot = a.borrow_mut();
+        if slot.as_ref().is_some_and(|(p, _)| p == path) { slot.take() } else { None }
+    });
+    if let Some((_, action)) = pending {
+        run_after_open(hwnd, action);
+    }
+}
 
 thread_local! {
     /// When the next round of copies may be made.
@@ -11064,7 +11178,26 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     if let Some(warning) = warning {
                         let _ = show_message_box(hwnd, &warning, "Import PDF");
                     }
+                    after_open_done(hwnd, &path);
                 }
+                LRESULT(0)
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA => match cli::request_from_copydata(lparam.0) {
+                // Files from another ScanMaster (started from Explorer's menu, say): take them
+                // now, open them from the message loop, and tell the sender they were taken.
+                Some(request) => {
+                    cli::queue(request);
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(hwnd), WM_APP_COMMAND_LINE, WPARAM(0), LPARAM(0));
+                    LRESULT(1)
+                }
+                None => DefWindowProcW(hwnd, msg, wparam, lparam),
+            },
+            WM_APP_COMMAND_LINE => {
+                handle_command_line(hwnd);
+                LRESULT(0)
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == OPEN_QUEUE_TIMER_ID => {
+                pump_open_queue(hwnd);
                 LRESULT(0)
             }
             WM_SETFOCUS => {
@@ -11407,6 +11540,16 @@ fn dpi_mode_override() -> Option<&'static str> {
 }
 
 fn main() -> windows::core::Result<()> {
+    // Files named on the command line (double-clicked in Explorer, or chosen from its ScanMaster
+    // right-click menu) go to a ScanMaster that is already running, which opens them as tabs;
+    // this one then ends before it starts anything. `--new-window` keeps them here.
+    let request = cli::parse(&std::env::args().skip(1).collect::<Vec<_>>());
+    if request.wants_files() {
+        if !request.new_window && cli::forward_to_running(&request, "ScanMasterRustSpikeWindowClass") {
+            std::process::exit(0);
+        }
+        cli::queue(request);
+    }
     // Before any window exists, so it applies to all of them.
     let dpi_mode = dpi_mode_override();
     // The program has no manifest to say how it handles scaling, so until something said so it was

@@ -125,6 +125,22 @@ pub(crate) fn show_pdf_import_dialog(hwnd_owner: HWND, path: PathBuf) {
     framework::focus_first_control(hwnd);
 }
 
+/// Imports a PDF with the settings the dialog would start with (the method chosen
+/// from what the PDF holds, the default language and the AI defaults), without
+/// showing the dialog: for opening from the command line and Explorer's menu.
+pub(crate) fn import_without_asking(hwnd_owner: HWND, path: PathBuf) {
+    OWNER_HWND.with(|c| *c.borrow_mut() = Some(hwnd_owner));
+    PDF_PATH.with(|c| *c.borrow_mut() = Some(path.clone()));
+    let hwnd = ensure_dialog();
+    populate_info(hwnd, &path);
+    do_import(hwnd);
+}
+
+/// Whether the dialog is on the screen.
+pub(crate) fn is_open() -> bool {
+    DIALOG.with(|c| c.borrow().is_some_and(|h| unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool() }))
+}
+
 pub(crate) fn route_pdf_import_is_dialog_message(msg: &MSG) -> bool {
     DIALOG.with(|cell| {
         cell.borrow().map(|hwnd| unsafe { IsDialogMessageW(hwnd, msg).as_bool() }).unwrap_or(false)

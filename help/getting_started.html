@@ -36,6 +36,7 @@
 <li><a href="#save-your-document">Save your document</a></li>
 <li><a href="#recover-unsaved-work">Recover unsaved work</a></li>
 <li><a href="#open-create-and-switch-documents">Open, create, and switch documents</a></li>
+<li><a href="#open-files-from-explorer-or-the-command-line">Open files from Explorer or the command line</a></li>
 <li><a href="#print-a-document">Print a document</a></li>
 <li><a href="#get-help-any-time">Get help any time</a></li>
 <li><a href="#report-a-bug-or-suggest-a-feature">Report a bug or suggest a feature</a></li>
@@ -141,6 +142,31 @@ Save As: you get one ZIP file holding the page (<code>index.html</code>) and an
 <code>images</code> folder. Opening that ZIP later, or the <code>index.html</code> after
 unzipping it, brings the pictures back. A plain <code>.html</code> save keeps its pictures
 inside the file itself.</p>
+
+<h2 id="open-files-from-explorer-or-the-command-line">Open files from Explorer or the command line</h2>
+<p>Scan Master opens the files you name when you start it. In a command prompt, or in the Run box:</p>
+<pre>ScanMaster.exe [switches] file1 file2 ...</pre>
+<ul>
+  <li><kbd>--auto</kbd> — a PDF or picture opens with the automatic settings, without asking (the dialogs of Import PDF
+      and Open Picture are skipped).</li>
+  <li><kbd>--read</kbd> — open the file and start reading it aloud (Speech &rsaquo; Read All).</li>
+  <li><kbd>--audio</kbd> — open the file and show Save as Audio.</li>
+  <li><kbd>--new-window</kbd> — open in a window of its own.</li>
+</ul>
+<p>When Scan Master is already running, the files open as new tabs in that window and the second program ends at once:
+double-clicking several files, or choosing them in Explorer one after another, fills tabs in one window. Files that need
+a dialog or a long import open one after another.</p>
+<p>When you install Scan Master, the installer offers to add a <strong>ScanMaster</strong> submenu to the right-click menu
+of every kind of file it opens (documents, PDFs and pictures). Right-click a file, choose <strong>ScanMaster</strong>, then:</p>
+<ul>
+  <li><strong>Open</strong> — as File &rsaquo; Open does (a PDF or picture asks how).</li>
+  <li><strong>Open with automatic settings</strong> — for PDFs and pictures: no questions.</li>
+  <li><strong>Read aloud</strong> — for documents and PDFs.</li>
+  <li><strong>Save as audio</strong> — for documents and PDFs: opens the file and shows Save as Audio.</li>
+</ul>
+<p>On Windows 11 these are under <strong>Show more options</strong> (<kbd>Shift+F10</kbd> opens that menu straight away).
+Files with the .smdx and .smf extensions also open when you double-click them, if you chose that when installing. A
+portable copy changes nothing in the registry, so it has no right-click menu; the command line works there too.</p>
 
 <h2 id="print-a-document">Print a document</h2>
 <ul>

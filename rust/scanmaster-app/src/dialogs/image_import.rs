@@ -96,6 +96,22 @@ pub(crate) fn show_image_import_dialog(owner: HWND, path: PathBuf) {
     framework::focus_control(hwnd, ID_MODE);
 }
 
+/// Opens a picture the way Auto does (the AI boxes as the AI page has them), without showing
+/// the dialog: for opening from the command line and Explorer's menu.
+pub(crate) fn open_without_asking(owner: HWND, path: PathBuf) {
+    OWNER.with(|c| *c.borrow_mut() = Some(owner));
+    PICTURE.with(|c| *c.borrow_mut() = Some(path.clone()));
+    let hwnd = ensure_dialog();
+    describe_picture(hwnd, &path);
+    set_mode(hwnd, Mode::Auto);
+    do_open(hwnd);
+}
+
+/// Whether the dialog is on the screen.
+pub(crate) fn is_open() -> bool {
+    DIALOG.with(|c| c.borrow().is_some_and(|h| unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool() }))
+}
+
 pub(crate) fn route_image_import_is_dialog_message(msg: &MSG) -> bool {
     DIALOG.with(|c| c.borrow().map(|h| unsafe { IsDialogMessageW(h, msg).as_bool() }).unwrap_or(false))
 }
