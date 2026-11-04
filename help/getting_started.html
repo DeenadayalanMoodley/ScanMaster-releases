@@ -183,13 +183,23 @@ Sidebar, Producer Note, Poem Line, Definition Term, and so on), and a book is sh
 (see <a href="ai_features.html">AI Features</a>). A picture's alt text is saved as its <code>alt</code>, and a long description
 (the paragraph after the picture in the Image Description style) is saved as the picture's producer note
 (<code>prodnote</code>), which is where DAISY and NIMAS books keep descriptions.</p>
-<p>To save, choose <strong>File &rsaquo; Save</strong> or <strong>Save As</strong> with <strong>DAISY 3 and NIMAS Books (*.opf)</strong>.
-It writes the package (<code>name.opf</code>), the DTBook content (<code>name.xml</code>) and the pictures
-(an <code>images</code> folder) into the folder of the file you chose. Saving a book that was opened from its
-<kbd>.opf</kbd> writes it back in place. A DAISY 2.02 book cannot be saved back, because the audio would no longer match
-the text: use Save As and choose another format, such as DAISY 3 and NIMAS. Things a DTBook has no place for are not saved:
-underline, strike-through, colours, fonts, alignment and the audio. Each equation is saved with its text description; the
-fallback picture of an equation that NIMAS also asks for is not made.</p>
+<p>To save, choose <strong>File &rsaquo; Save As</strong> and pick one of three book types. None has audio; they are text with
+pictures. To make a book that is read aloud in step with its text, use <strong>Speech &rsaquo; Save as Audio</strong> and pick
+DAISY 2.02, DAISY 3 or EPUB 3 there.</p>
+<ul>
+  <li><strong>DAISY 3 Book, text with pictures (NISO Z39.86)</strong> (<kbd>.opf</kbd>): the package (<code>name.opf</code>), the
+      DTBook content (<code>name.xml</code>), a navigation file (<code>name.ncx</code>) listing the headings, and the pictures
+      (an <code>images</code> folder), in the folder of the file you chose.</li>
+  <li><strong>NIMAS Book, text with pictures</strong> (<kbd>.opf</kbd>): the same without the navigation file, as NIMAS packages are.</li>
+  <li><strong>DAISY 2.02 Book, text with pictures</strong> (<kbd>ncc.html</kbd>): the navigation control file (<code>ncc.html</code>),
+      the text (<code>content.html</code>, with the book's styles and layout), a SMIL file for each part from one heading to the
+      next, and the pictures. Unless the name you type is <kbd>ncc</kbd>, the book is made in a new folder with that name.</li>
+</ul>
+<p>Saving a book that was opened from its <kbd>.opf</kbd> or <kbd>ncc.html</kbd> writes it back in place, in the same kind. A
+DAISY 2.02 book that has audio is refused, because the audio would no longer match the text: use Save As to save its text as
+another book. Things a DTBook has no place for are not saved: underline, strike-through, colours, fonts, alignment and the
+audio. Each equation is saved with its text description; the fallback picture of an equation that NIMAS also asks for is not
+made.</p>
 
 <h2 id="print-a-document">Print a document</h2>
 <ul>

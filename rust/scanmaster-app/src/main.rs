@@ -3591,9 +3591,14 @@ fn apply_blank_document_direction() {
 /// Types File > Open reads that can't be saved to: pictures are opened by recognising them.
 const OPEN_ONLY_TYPES: &[(&str, &[&str])] = &[
     ("Pictures", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"]),
-    // A DAISY 2.02 book is opened from its navigation file; the name is the pattern.
-    ("DAISY 2.02 Books", &["ncc.html"]),
 ];
+
+/// The three kinds of DAISY book File > Save As can write; each is a list entry of its own in the Save As
+/// dialog and in File > Open. None has audio: Save as Audio makes the books that are read aloud in step with
+/// their text.
+const DAISY3_TYPE: &str = "DAISY 3 Book, text with pictures (NISO Z39.86)";
+const NIMAS_TYPE: &str = "NIMAS Book, text with pictures";
+const DAISY202_TYPE: &str = "DAISY 2.02 Book, text with pictures";
 
 const FILE_TYPES: &[(&str, &[&str])] = &[
     ("ScanMaster Documents", &["smdx"]),
@@ -3612,8 +3617,16 @@ const FILE_TYPES: &[(&str, &[&str])] = &[
     ("Excel Workbooks", &["xlsx", "xls"]),
     ("ZIP Archives", &["zip"]),
     // DAISY 3 (NISO Z39.86) and NIMAS books: the package file; the content and pictures sit beside it.
-    ("DAISY 3 and NIMAS Books", &["opf"]),
+    (DAISY3_TYPE, &["opf"]),
+    (NIMAS_TYPE, &["opf"]),
+    // A DAISY 2.02 book is its navigation file, ncc.html, with content.html and the pictures beside it.
+    (DAISY202_TYPE, &["ncc.html"]),
 ];
+
+thread_local! {
+    /// The file type picked in the last Save As dialog (its list entry's label), taken by the save that follows.
+    static SAVE_FILE_TYPE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
 
 /// The filter text of the Open and Save dialogs, entries separated by NUL. Open starts with
 /// "All Supported Files", made of every type below.
@@ -3716,6 +3729,10 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
         return None;
     }
     let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    if save {
+        let picked = (ofn.nFilterIndex as usize).checked_sub(1).and_then(|i| FILE_TYPES.get(i)).map(|(label, _)| *label);
+        SAVE_FILE_TYPE.with(|c| c.set(picked));
+    }
     Some(std::path::PathBuf::from(String::from_utf16_lossy(&file_buf[..len])))
 }
 
@@ -5649,6 +5666,21 @@ fn do_file_save_as(hwnd: HWND) {
         println!("[scanmaster-app] File > Save As cancelled");
         return;
     };
+    // A book type decides what the file is called: a DAISY 3 or NIMAS book is a .opf; a DAISY 2.02 book is
+    // an ncc.html, in a folder named after what was typed (unless that is ncc already).
+    let path = match SAVE_FILE_TYPE.with(|c| c.get()) {
+        Some(DAISY3_TYPE | NIMAS_TYPE) if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("opf")) => path.with_extension("opf"),
+        Some(DAISY202_TYPE) if !scanmaster_core::daisy::is_ncc(&path.to_string_lossy()) => {
+            let stem = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("book").to_string();
+            let dir = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default().join(stem);
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                let _ = show_message_box(hwnd, &format!("Could not make the folder {}: {e}", dir.display()), "Save As");
+                return;
+            }
+            dir.join("ncc.html")
+        }
+        _ => path,
+    };
     save_document_to(hwnd, path);
 }
 
@@ -5707,6 +5739,11 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
     // the background and the user may switch tabs or keep typing meanwhile.
     let (save_tab_id, save_revision) = with_active_tab(|t| (t.id, t.revision)).unwrap_or((0, 0));
     let format = file_format_for(&path);
+    // Which DAISY 3 flavour: the one picked in Save As; else the one the file already is (it has a navigation
+    // file or not); NIMAS otherwise.
+    let picked_type = SAVE_FILE_TYPE.with(|c| c.take());
+    let daisy_navigation = picked_type == Some(DAISY3_TYPE)
+        || (picked_type != Some(NIMAS_TYPE) && std::fs::read(&path).is_ok_and(|b| String::from_utf8_lossy(&b).contains("x-dtbncx+xml")));
     // Shared with File > Open's background import (`open_document_at_path`'s
     // own doc comment) and Batch/Split Convert - one progress dialog and one
     // `PENDING_*` hand-off slot per kind of background op, all serialised
@@ -5767,7 +5804,9 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
     let backup = preferences_db_for_dialogs().is_some_and(|db| db.get_setting_bool("prefs.backup_on_save", false));
     std::thread::spawn(move || {
         let result = if format == FileFormat::Daisy {
-            save_daisy_book(&doc, &path_for_thread, backup)
+            save_daisy_book(&doc, &path_for_thread, backup, daisy_navigation)
+        } else if format == FileFormat::DaisyNcc {
+            save_daisy202_text_book(&doc, &path_for_thread, backup)
         } else {
             encode_document_bytes(&doc, format).and_then(|bytes| {
                 let byte_count = bytes.len();
@@ -8035,7 +8074,7 @@ fn encode_tagged_pdf(doc: &scanmaster_core::Document) -> Result<Vec<u8>, String>
 
 fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) -> Result<Vec<u8>, String> {
     // A web page or a book with pictures nobody has described says so, as the PDF export does.
-    if matches!(format, FileFormat::Html | FileFormat::Epub | FileFormat::Daisy) {
+    if matches!(format, FileFormat::Html | FileFormat::Epub | FileFormat::Daisy | FileFormat::DaisyNcc) {
         let undescribed = scanmaster_core::html::count_undescribed_images(doc);
         if undescribed > 0 {
             let mut notice = ENCODE_NOTICE.lock().unwrap();
@@ -8056,7 +8095,7 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
         FileFormat::Chm => return Err("chm export is not supported (import-only format)".to_string()),
         FileFormat::Office => return Err("PowerPoint and Excel export is not supported (import-only formats)".to_string()),
         FileFormat::Daisy => return Err("a DAISY 3 or NIMAS book is several files; save it with File > Save As".to_string()),
-        FileFormat::DaisyNcc => return Err("a DAISY 2.02 book cannot be saved back (its audio would no longer match the text); use File > Save As and choose another format, such as DAISY 3 and NIMAS (*.opf)".to_string()),
+        FileFormat::DaisyNcc => return Err("a DAISY 2.02 book is several files; save it with File > Save As".to_string()),
         FileFormat::Kindle => return Err("saving as a Kindle book is not supported (import-only format); use Save As, e.g. EPUB".to_string()),
         FileFormat::Odt => pandoc::export_odt_via_pandoc(doc).map_err(|e| format!("failed to encode .odt: {e}"))?,
         FileFormat::Doc => return Err("doc export is not supported (import-only format)".to_string()),
@@ -8070,7 +8109,7 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
 /// Saves a DAISY 3 / NIMAS book: the package (`name.opf`, the file chosen), the content (`name.xml`) and the
 /// pictures (`images/`), all in the chosen file's folder. The book keeps the identifier it had (read from the
 /// package that is being replaced), else its ISBN, else a new one. Returns the bytes written.
-fn save_daisy_book(doc: &scanmaster_core::Document, opf_path: &std::path::Path, backup: bool) -> Result<usize, String> {
+fn save_daisy_book(doc: &scanmaster_core::Document, opf_path: &std::path::Path, backup: bool, navigation: bool) -> Result<usize, String> {
     let dir = opf_path.parent().ok_or("the book needs a folder")?;
     let base = opf_path.file_stem().and_then(|s| s.to_str()).unwrap_or("book");
     let existing = std::fs::read(opf_path).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| {
@@ -8083,7 +8122,11 @@ fn save_daisy_book(doc: &scanmaster_core::Document, opf_path: &std::path::Path, 
     let identifier = existing.unwrap_or_else(|| {
         if doc.metadata.isbn.trim().is_empty() { format!("urn:uuid:{}", new_uuid()) } else { format!("urn:isbn:{}", doc.metadata.isbn.trim()) }
     });
-    let files = scanmaster_core::daisy::export_fileset(doc, base, &identifier)?;
+    let files = if navigation {
+        scanmaster_core::daisy::export_daisy3_fileset(doc, base, &identifier)?
+    } else {
+        scanmaster_core::daisy::export_fileset(doc, base, &identifier)?
+    };
     let mut total = 0;
     // The package last: a save that fails part-way leaves the old package pointing at files that still exist.
     let (packages, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|(name, _)| name.ends_with(".opf"));
@@ -8093,6 +8136,42 @@ fn save_daisy_book(doc: &scanmaster_core::Document, opf_path: &std::path::Path, 
             std::fs::create_dir_all(parent).map_err(|e| format!("could not make {}: {e}", parent.display()))?;
         }
         if backup && (name.ends_with(".opf") || name.ends_with(".xml")) {
+            safe_write::make_backup(&target)?;
+        }
+        safe_write::write_atomically(&target, &bytes)?;
+        total += bytes.len();
+    }
+    Ok(total)
+}
+
+/// Saves a DAISY 2.02 text book: `ncc.html` (the file chosen), `content.html` and `images/` in its folder. A
+/// book that has audio is refused: its audio files would no longer match the text.
+fn save_daisy202_text_book(doc: &scanmaster_core::Document, ncc_path: &std::path::Path, backup: bool) -> Result<usize, String> {
+    let dir = ncc_path.parent().ok_or("the book needs a folder")?;
+    let existing = std::fs::read(ncc_path).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+    if let Some(text) = &existing {
+        let audio = regex::Regex::new(r#"(?is)name\s*=\s*"ncc:multimediaType"[^>]*content\s*=\s*"([^"]*)""#)
+            .ok()
+            .and_then(|re| re.captures(text).map(|c| c[1].to_string()))
+            .is_some_and(|kind| kind.to_ascii_lowercase().contains("audio"));
+        if audio {
+            return Err("This DAISY 2.02 book has audio, and saving the text over it would leave the audio not matching. Use File > Save As to save the text as another book, or make a new talking book with Save as Audio.".to_string());
+        }
+    }
+    let identifier = existing
+        .as_deref()
+        .and_then(|t| regex::Regex::new(r#"(?is)name\s*=\s*"dc:identifier"[^>]*content\s*=\s*"([^"]+)""#).ok().and_then(|re| re.captures(t).map(|c| c[1].to_string())))
+        .unwrap_or_else(|| if doc.metadata.isbn.trim().is_empty() { format!("urn:uuid:{}", new_uuid()) } else { format!("urn:isbn:{}", doc.metadata.isbn.trim()) });
+    let files = scanmaster_core::daisy::export_daisy202_text(doc, &identifier);
+    let mut total = 0;
+    // The navigation last: a save that fails part-way leaves the old navigation pointing at files that exist.
+    let (navigation, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|(name, _)| name == "ncc.html");
+    for (name, bytes) in others.into_iter().chain(navigation) {
+        let target = dir.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("could not make {}: {e}", parent.display()))?;
+        }
+        if backup && name.ends_with(".html") {
             safe_write::make_backup(&target)?;
         }
         safe_write::write_atomically(&target, &bytes)?;
@@ -11944,7 +12023,8 @@ mod file_dialog_filter_tests {
         let all = entries[1];
         for (_, exts) in FILE_TYPES {
             for ext in *exts {
-                assert!(all.split(';').any(|p| p == format!("*.{ext}")), "*.{ext} is missing from All Supported Files");
+                let pattern = if ext.contains('.') { (*ext).to_string() } else { format!("*.{ext}") };
+                assert!(all.split(';').any(|p| p == pattern), "{pattern} is missing from All Supported Files");
             }
         }
         assert!(all.split(';').any(|p| p == "*.smdx"));

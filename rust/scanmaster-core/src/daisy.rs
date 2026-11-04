@@ -974,6 +974,16 @@ pub fn find_entry(zip: &ZipFiles) -> Option<String> {
 /// The files of a DAISY 3 / NIMAS text book for `doc`: (path from the book's folder, bytes).
 /// `base` names the package and content files (`base.opf`, `base.xml`); pictures go in `images/`.
 pub fn export_fileset(doc: &Document, base: &str, identifier: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    fileset(doc, base, identifier, false)
+}
+
+/// The same book as a DAISY 3 (ANSI/NISO Z39.86-2005) text book: `export_fileset`'s files and a navigation
+/// control file (`{base}.ncx`) listing the headings, so a DAISY player can move by heading.
+pub fn export_daisy3_fileset(doc: &Document, base: &str, identifier: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    fileset(doc, base, identifier, true)
+}
+
+fn fileset(doc: &Document, base: &str, identifier: &str, with_navigation: bool) -> Result<Vec<(String, Vec<u8>)>, String> {
     let base: String = base.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') { c } else { '_' }).collect();
     let base = base.trim().trim_matches('.').to_string();
     let base = if base.is_empty() { "book".to_string() } else { base };
@@ -987,11 +997,14 @@ pub fn export_fileset(doc: &Document, base: &str, identifier: &str) -> Result<Ve
         files.push((format!("images/{name}"), bytes.clone()));
     }
     files.push((format!("{base}.xml"), dtbook.into_bytes()));
-    files.push((format!("{base}.opf"), package_xml(doc, &base, identifier, &images).into_bytes()));
+    if with_navigation {
+        files.push((format!("{base}.ncx"), ncx_xml(doc, &base, identifier, &writer.headings).into_bytes()));
+    }
+    files.push((format!("{base}.opf"), package_xml(doc, &base, identifier, &images, with_navigation).into_bytes()));
     Ok(files)
 }
 
-fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, String)]) -> String {
+fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, String)], with_navigation: bool) -> String {
     let m = &doc.metadata;
     let esc = html::esc;
     let mut opf = String::new();
@@ -1019,11 +1032,273 @@ fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, 
     opf.push_str("<x-metadata>\n<meta name=\"dtb:multimediaType\" content=\"textNCX\" />\n<meta name=\"dtb:multimediaContent\" content=\"text\" />\n</x-metadata>\n</metadata>\n<manifest>\n");
     opf.push_str(&format!("<item id=\"opf\" href=\"{}.opf\" media-type=\"text/xml\" />\n", html::esc_attr(base)));
     opf.push_str(&format!("<item id=\"dtbook\" href=\"{}.xml\" media-type=\"application/x-dtbook+xml\" />\n", html::esc_attr(base)));
+    if with_navigation {
+        opf.push_str(&format!("<item id=\"ncx\" href=\"{}.ncx\" media-type=\"application/x-dtbncx+xml\" />\n", html::esc_attr(base)));
+    }
     for (i, (path, mime)) in images.iter().enumerate() {
         opf.push_str(&format!("<item id=\"img{}\" href=\"{}\" media-type=\"{mime}\" />\n", i + 1, html::esc_attr(path)));
     }
     opf.push_str("</manifest>\n<spine>\n<itemref idref=\"dtbook\" />\n</spine>\n</package>\n");
     opf
+}
+
+/// The navigation control file of a DAISY 3 text book: one navigation point per heading, nested by level.
+fn ncx_xml(doc: &Document, base: &str, identifier: &str, headings: &[(i32, String, String)]) -> String {
+    let m = &doc.metadata;
+    let esc = html::esc;
+    let lang = if m.lang.trim().is_empty() { "en" } else { m.lang.as_str() };
+    let mut levels: Vec<i32> = Vec::new();
+    let mut previous = 0;
+    for (depth, _, _) in headings {
+        let level = (*depth).clamp(1, 6).min(previous + 1);
+        levels.push(level);
+        previous = level;
+    }
+    let mut x = String::new();
+    x.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE ncx PUBLIC \"-//NISO//DTD ncx 2005-1//EN\" \"http://www.daisy.org/z3986/2005/ncx-2005-1.dtd\">\n");
+    x.push_str(&format!("<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\" xml:lang=\"{}\">\n<head>\n", html::esc_attr(lang)));
+    for (name, value) in [
+        ("dtb:uid", identifier.to_string()),
+        ("dtb:depth", levels.iter().copied().max().unwrap_or(1).to_string()),
+        ("dtb:generator", format!("ScanMaster {}", env!("CARGO_PKG_VERSION"))),
+        ("dtb:totalPageCount", "0".to_string()),
+        ("dtb:maxPageNumber", "0".to_string()),
+    ] {
+        x.push_str(&format!("<meta name=\"{name}\" content=\"{}\" />\n", html::esc_attr(&value)));
+    }
+    x.push_str(&format!("</head>\n<docTitle><text>{}</text></docTitle>\n", esc(&m.title)));
+    if !m.author.trim().is_empty() {
+        x.push_str(&format!("<docAuthor><text>{}</text></docAuthor>\n", esc(&m.author)));
+    }
+    x.push_str("<navMap>\n");
+    if headings.is_empty() {
+        x.push_str(&format!(
+            "<navPoint id=\"nav1\" class=\"book\" playOrder=\"1\">\n<navLabel><text>{}</text></navLabel>\n<content src=\"{}.xml\" />\n</navPoint>\n",
+            esc(&m.title),
+            html::esc_attr(base)
+        ));
+    }
+    let mut open: Vec<i32> = Vec::new();
+    for (n, ((_, text, id), level)) in headings.iter().zip(&levels).enumerate() {
+        while open.last().is_some_and(|l| l >= level) {
+            x.push_str("</navPoint>\n");
+            open.pop();
+        }
+        x.push_str(&format!(
+            "<navPoint id=\"nav{}\" class=\"h{level}\" playOrder=\"{}\">\n<navLabel><text>{}</text></navLabel>\n<content src=\"{}.xml#{id}\" />\n",
+            n + 1,
+            n + 1,
+            esc(text),
+            html::esc_attr(base)
+        ));
+        open.push(*level);
+    }
+    for _ in open {
+        x.push_str("</navPoint>\n");
+    }
+    x.push_str("</navMap>\n</ncx>\n");
+    x
+}
+
+/// Today's date as YYYY-MM-DD (UTC).
+fn today() -> String {
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400) as i64;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// A DAISY 2.02 text book (no audio): `ncc.html` (the navigation control centre), `content.html` (the whole
+/// text, with the book's styles and layout), a SMIL file for each part from one heading to the next (the
+/// navigation points at these, as DAISY 2.02 has it; here they hold the text only), `master.smil` and the
+/// pictures as `images/...`. The text is the web-page export, so what that keeps (formatting, lists, tables,
+/// styles, alt text, notes, languages) is kept here.
+pub fn export_daisy202_text(doc: &Document, identifier: &str) -> Vec<(String, Vec<u8>)> {
+    let m = &doc.metadata;
+    let esc = html::esc;
+    let esc_a = html::esc_attr;
+    let lang = if m.lang.trim().is_empty() { "en" } else { m.lang.as_str() };
+    let generator = format!("ScanMaster {}", env!("CARGO_PKG_VERSION"));
+    let date = if m.publication_date.trim().is_empty() { today() } else { m.publication_date.trim().to_string() };
+    let parts = html::export_html_parts(doc);
+
+    // An id on every paragraph-level element outside a table (the SMIL files point at these); a heading
+    // starts a new part.
+    let element = regex::Regex::new(r"(?is)(</?table\b[^>]*>)|<(p|li|blockquote|pre|h[1-6])\b([^>]*)>").expect("valid regex");
+    let id_attr = regex::Regex::new(r#"(?is)\bid\s*=\s*"([^"]*)""#).expect("valid regex");
+    let mut table_depth = 0;
+    let mut counter = 0;
+    // (id, heading level when it is a heading)
+    let mut items: Vec<(String, Option<i32>)> = Vec::new();
+    let body = element
+        .replace_all(&parts.body, |c: &regex::Captures| {
+            if let Some(table) = c.get(1) {
+                let t = table.as_str();
+                if t.starts_with("</") {
+                    table_depth -= 1;
+                    return t.to_string();
+                }
+                table_depth += 1;
+                if table_depth > 1 {
+                    return t.to_string();
+                }
+                counter += 1;
+                let id = format!("sm{counter}");
+                items.push((id.clone(), None));
+                return format!("<table id=\"{id}\"{}", &t["<table".len()..]);
+            }
+            let tag = c[2].to_ascii_lowercase();
+            let attrs = c.get(3).map_or("", |a| a.as_str());
+            if table_depth > 0 {
+                return c[0].to_string();
+            }
+            let level = tag.strip_prefix('h').and_then(|l| l.parse::<i32>().ok());
+            if let Some(existing) = id_attr.captures(attrs) {
+                items.push((existing[1].to_string(), level));
+                return c[0].to_string();
+            }
+            counter += 1;
+            let id = format!("sm{counter}");
+            items.push((id.clone(), level));
+            format!("<{tag} id=\"{id}\"{attrs}>")
+        })
+        .into_owned();
+
+    // The headings' texts.
+    let heading = regex::Regex::new(r##"(?is)<h[1-6]\b[^>]*\bid\s*=\s*"([^"]*)"[^>]*>(.*?)</h[1-6]>"##).expect("valid regex");
+    let tags = regex::Regex::new(r"(?s)<[^>]*>").expect("valid regex");
+    let heading_text: HashMap<String, String> = heading
+        .captures_iter(&body)
+        .map(|c| (c[1].to_string(), decode_entities(&tags.replace_all(&c[2], "")).split_whitespace().collect::<Vec<_>>().join(" ")))
+        .collect();
+
+    // Parts: the start (the book's title), then one from each heading.
+    struct Part {
+        title: String,
+        level: i32,
+        ids: Vec<String>,
+    }
+    let mut book_parts: Vec<Part> = vec![Part { title: m.title.clone(), level: 1, ids: vec!["sm0".to_string()] }];
+    let mut previous = 1;
+    for (id, level) in &items {
+        if let Some(l) = level {
+            let level = (*l).clamp(1, 6).min(previous + 1);
+            previous = level;
+            book_parts.push(Part { title: heading_text.get(id).cloned().unwrap_or_default(), level, ids: Vec::new() });
+        }
+        book_parts.last_mut().expect("a part").ids.push(id.clone());
+    }
+    let smil_name = |n: usize| format!("s{:04}.smil", n + 1);
+    let par_id = |n: usize, k: usize| format!("p{}_{}", n + 1, k + 1);
+
+    let mut content = String::new();
+    content.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\">\n");
+    content.push_str(&format!("<html xmlns=\"http://www.w3.org/1999/xhtml\" lang=\"{}\" xml:lang=\"{}\">\n<head>\n", esc_a(lang), esc_a(lang)));
+    content.push_str(&format!("<meta http-equiv=\"Content-type\" content=\"text/html; charset=utf-8\" />\n<title>{}</title>\n", esc(&m.title)));
+    content.push_str(&format!(
+        "<meta name=\"dc:title\" content=\"{}\" />\n<meta name=\"dc:identifier\" content=\"{}\" />\n<meta name=\"dc:format\" content=\"Daisy 2.02\" />\n",
+        esc_a(&m.title),
+        esc_a(identifier)
+    ));
+    content.push_str(&format!("<style type=\"text/css\">\n{}</style>\n</head>\n<body>\n<a id=\"sm0\"></a>\n{body}\n</body>\n</html>\n", parts.css));
+
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+
+    // The navigation: the first entry is the book's title, then every heading, one level deeper at most each time.
+    let mut ncc = String::new();
+    ncc.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\">\n");
+    ncc.push_str(&format!("<html xmlns=\"http://www.w3.org/1999/xhtml\" lang=\"{}\" xml:lang=\"{}\">\n<head>\n", esc_a(lang), esc_a(lang)));
+    ncc.push_str(&format!("<meta http-equiv=\"Content-type\" content=\"text/html; charset=utf-8\" />\n<title>{}</title>\n", esc(&m.title)));
+    let mut entries = String::new();
+    let mut max_level = 1;
+    for (n, part) in book_parts.iter().enumerate() {
+        max_level = max_level.max(part.level);
+        let class = if n == 0 { " class=\"title\"" } else { "" };
+        entries.push_str(&format!("<h{0}{class} id=\"n{n}\"><a href=\"{1}#{2}\">{3}</a></h{0}>\n", part.level, smil_name(n), par_id(n, 0), esc(&part.title)));
+    }
+    let meta = [
+        ("dc:title", m.title.clone()),
+        ("dc:creator", m.author.clone()),
+        ("dc:date", date.clone()),
+        ("dc:format", "Daisy 2.02".to_string()),
+        ("dc:identifier", identifier.to_string()),
+        ("dc:language", lang.to_string()),
+        ("dc:publisher", if m.publisher.trim().is_empty() { generator.clone() } else { m.publisher.clone() }),
+        ("ncc:charset", "utf-8".to_string()),
+        ("ncc:depth", max_level.to_string()),
+        ("ncc:files", (3 + book_parts.len() + parts.images.len()).to_string()),
+        ("ncc:footnotes", "0".to_string()),
+        ("ncc:generator", generator.clone()),
+        ("ncc:kByteSize", "0".to_string()),
+        ("ncc:maxPageNormal", "0".to_string()),
+        ("ncc:multimediaType", "textNcc".to_string()),
+        ("ncc:pageFront", "0".to_string()),
+        ("ncc:pageNormal", "0".to_string()),
+        ("ncc:pageSpecial", "0".to_string()),
+        ("ncc:prodNotes", "0".to_string()),
+        ("ncc:setInfo", "1 of 1".to_string()),
+        ("ncc:sidebars", "0".to_string()),
+        ("ncc:tocItems", book_parts.len().to_string()),
+        ("ncc:totalTime", "00:00:00".to_string()),
+    ];
+    for (name, value) in meta {
+        if value.trim().is_empty() {
+            continue;
+        }
+        ncc.push_str(&format!("<meta name=\"{name}\" content=\"{}\" />\n", esc_a(&value)));
+    }
+    ncc.push_str(&format!("</head>\n<body>\n{entries}</body>\n</html>\n"));
+    files.push(("ncc.html".to_string(), ncc.into_bytes()));
+    files.push(("content.html".to_string(), content.into_bytes()));
+
+    // A SMIL file for each part, pointing at its text.
+    for (n, part) in book_parts.iter().enumerate() {
+        let mut smil = String::new();
+        smil.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE smil PUBLIC \"-//W3C//DTD SMIL 1.0//EN\" \"http://www.w3.org/TR/REC-smil/SMIL10.dtd\">\n<smil>\n<head>\n");
+        for (name, value) in [
+            ("dc:format", "Daisy 2.02".to_string()),
+            ("dc:title", part.title.clone()),
+            ("dc:identifier", identifier.to_string()),
+            ("ncc:generator", generator.clone()),
+            ("ncc:totalElapsedTime", "0:00:00".to_string()),
+            ("ncc:timeInThisSmil", "0:00:00".to_string()),
+        ] {
+            smil.push_str(&format!("<meta name=\"{name}\" content=\"{}\" />\n", esc_a(&value)));
+        }
+        smil.push_str("<layout>\n<region id=\"txtView\" />\n</layout>\n</head>\n<body>\n<seq dur=\"0s\">\n");
+        for (k, id) in part.ids.iter().enumerate() {
+            smil.push_str(&format!("<par endsync=\"last\" id=\"{}\">\n<text src=\"content.html#{}\" id=\"x{}_{}\" />\n</par>\n", par_id(n, k), esc_a(id), n + 1, k + 1));
+        }
+        smil.push_str("</seq>\n</body>\n</smil>\n");
+        files.push((smil_name(n), smil.into_bytes()));
+    }
+    let mut master = String::new();
+    master.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE smil PUBLIC \"-//W3C//DTD SMIL 1.0//EN\" \"http://www.w3.org/TR/REC-smil/SMIL10.dtd\">\n<smil>\n<head>\n");
+    for (name, value) in [
+        ("dc:format", "Daisy 2.02".to_string()),
+        ("dc:title", m.title.clone()),
+        ("dc:identifier", identifier.to_string()),
+        ("ncc:generator", generator.clone()),
+        ("ncc:timeInThisSmil", "0:00:00".to_string()),
+    ] {
+        master.push_str(&format!("<meta name=\"{name}\" content=\"{}\" />\n", esc_a(&value)));
+    }
+    master.push_str("<layout>\n<region id=\"txtView\" />\n</layout>\n</head>\n<body>\n");
+    for (n, part) in book_parts.iter().enumerate() {
+        master.push_str(&format!("<ref src=\"{}\" title=\"{}\" id=\"ms{}\" />\n", smil_name(n), esc_a(&part.title), n + 1));
+    }
+    master.push_str("</body>\n</smil>\n");
+    files.push(("master.smil".to_string(), master.into_bytes()));
+    files.extend(parts.images);
+    files
 }
 
 struct DtbWriter<'a> {
@@ -1035,13 +1310,15 @@ struct DtbWriter<'a> {
     next_id: usize,
     /// Ids of the notes the text refers to.
     noted: HashSet<String>,
+    /// The headings written: (depth, text, id), for the navigation file.
+    headings: Vec<(i32, String, String)>,
 }
 
 type Flat<'b> = Vec<&'b Block>;
 
 impl<'a> DtbWriter<'a> {
     fn new(doc: &'a Document) -> Self {
-        Self { doc, out: String::new(), image_names: HashMap::new(), images_out: Vec::new(), next_id: 0, noted: HashSet::new() }
+        Self { doc, out: String::new(), image_names: HashMap::new(), images_out: Vec::new(), next_id: 0, noted: HashSet::new(), headings: Vec::new() }
     }
 
     fn id(&mut self, prefix: &str) -> String {
@@ -1167,7 +1444,10 @@ impl<'a> DtbWriter<'a> {
                 open += 1;
                 let text = self.inline(&b.runs);
                 let lang = lang_attr(b.lang.as_deref());
-                self.out.push_str(&format!("<level{open}>\n<h{open}{lang}>{text}</h{open}>\n"));
+                let id = format!("h{}", self.headings.len() + 1);
+                let plain: String = b.runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("");
+                self.headings.push((open, plain.split_whitespace().collect::<Vec<_>>().join(" "), id.clone()));
+                self.out.push_str(&format!("<level{open}>\n<h{open} id=\"{id}\"{lang}>{text}</h{open}>\n"));
                 i += 1;
                 continue;
             }
@@ -1718,6 +1998,24 @@ mod tests {
         }
     }
 
+    /// Writes the DAISY 3 text book (SM_OUT_DIR/d3) and the DAISY 2.02 text book (SM_OUT_DIR/d202) for the validators.
+    #[test]
+    #[ignore]
+    fn write_the_text_books_for_the_validators() {
+        let Ok(dir) = std::env::var("SM_OUT_DIR") else { return };
+        let doc = import_package(&book(), "book.opf", "x").unwrap();
+        let id = "urn:uuid:00000000-0000-4000-8000-000000000000";
+        let mut sets: Vec<(&str, Vec<(String, Vec<u8>)>)> = vec![("d3", export_daisy3_fileset(&doc, "book", id).unwrap())];
+        sets.push(("d202", export_daisy202_text(&doc, id)));
+        for (sub, files) in sets {
+            for (name, bytes) in files {
+                let path = std::path::Path::new(&dir).join(sub).join(&name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, bytes).unwrap();
+            }
+        }
+    }
+
     /// Writes a DAISY 2.02 book made by Save as Audio's code to SM_OUT_DIR, to open in the program.
     #[test]
     #[ignore]
@@ -1782,6 +2080,55 @@ mod tests {
         // Lists keep their nesting and kinds.
         let lists = |d: &Document| all_blocks(d).iter().filter(|b| b.block_kind == BlockType::List).map(|b| (b.level, b.is_ordered, b.list_style.clone())).collect::<Vec<_>>();
         assert_eq!(lists(&first), lists(&second));
+    }
+
+    #[test]
+    fn a_daisy_3_text_book_has_navigation_and_opens_again() {
+        let first = import_package(&book(), "book.opf", "x").unwrap();
+        let files = export_daisy3_fileset(&first, "z3986", "urn:uuid:77").unwrap();
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"z3986.ncx") && names.contains(&"z3986.opf") && names.contains(&"z3986.xml"), "{names:?}");
+        let get = |n: &str| String::from_utf8(files.iter().find(|(f, _)| f == n).unwrap().1.clone()).unwrap();
+        let opf = get("z3986.opf");
+        assert!(opf.contains("application/x-dtbncx+xml") && opf.contains("textNCX"), "{opf}");
+        let ncx = get("z3986.ncx");
+        assert!(ncx.contains("<navPoint") && ncx.contains("Chapter One") && ncx.contains("z3986.xml#h1"), "{ncx}");
+        // Every navigation point leads to an id that is in the text.
+        let xml = get("z3986.xml");
+        for target in attr_values(&ncx, &regex::Regex::new(r#"<content src="[^#"]*#([^"]+)""#).unwrap()) {
+            assert!(xml.contains(&format!("id=\"{target}\"")), "{target} is not in the text");
+        }
+        let second = import_package(&Mem(files.into_iter().collect()), "z3986.opf", "x").unwrap();
+        assert_eq!(shape(&first), shape(&second));
+    }
+
+    #[test]
+    fn a_daisy_202_text_book_keeps_the_text_the_pictures_and_the_styles() {
+        let first = import_package(&book(), "book.opf", "x").unwrap();
+        let files = export_daisy202_text(&first, "urn:uuid:202");
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"ncc.html") && names.contains(&"content.html") && names.iter().any(|n| n.starts_with("images/")), "{names:?}");
+        let get = |n: &str| String::from_utf8(files.iter().find(|(f, _)| f == n).unwrap().1.clone()).unwrap();
+        let ncc = get("ncc.html");
+        assert!(ncc.contains("textNcc") && ncc.contains("class=\"title\"") && ncc.contains("Chapter One"), "{ncc}");
+        // Every link of the navigation leads to a SMIL file whose part points at an id in the content.
+        let content = get("content.html");
+        let links = attr_values(&ncc, &regex::Regex::new(r#"href="(s\d+\.smil)#[^"]+""#).unwrap());
+        assert!(links.len() >= 4, "{links:?}");
+        for smil_file in links {
+            for target in attr_values(&get(&smil_file), &regex::Regex::new(r#"src="content.html#([^"]+)""#).unwrap()) {
+                assert!(content.contains(&format!("id=\"{target}\"")), "{target} is not in the content");
+            }
+        }
+        let second = import_daisy202(&Mem(files.into_iter().collect()), "ncc.html", "x").unwrap();
+        assert_eq!(second.metadata.title, "Package Title");
+        let kinds = |d: &Document| all_blocks(d).iter().filter(|b| matches!(b.block_kind, BlockType::Heading | BlockType::Image | BlockType::Table | BlockType::List)).map(|b| (b.block_kind, b.level, text(b))).collect::<Vec<_>>();
+        let (a, b) = (kinds(&first), kinds(&second));
+        assert_eq!(a, b, "\nfirst:  {a:#?}\nsecond: {b:#?}");
+        let alts = |d: &Document| all_blocks(d).iter().filter(|b| b.block_kind == BlockType::Image).map(|b| b.image_alt.clone()).collect::<Vec<_>>();
+        assert_eq!(alts(&first), alts(&second));
+        assert_eq!(first.image_data.len(), second.image_data.len());
+        assert!(all_blocks(&second).iter().any(|b| b.style == SIDEBAR || b.style == PRODUCER_NOTE) == all_blocks(&first).iter().any(|b| b.style == SIDEBAR || b.style == PRODUCER_NOTE));
     }
 
     #[test]

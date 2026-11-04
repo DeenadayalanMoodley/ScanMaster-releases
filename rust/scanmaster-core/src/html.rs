@@ -68,6 +68,35 @@ pub fn export_html_zip(doc: &Document) -> Result<Vec<u8>, String> {
     Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
+/// The pieces of a web page with its pictures as separate files, for a format that wraps the markup itself
+/// (a DAISY 2.02 content document): the markup inside `<body>`, the style sheet, and the pictures as
+/// (`images/imageN.ext`, bytes).
+pub(crate) struct HtmlParts {
+    pub body: String,
+    pub css: String,
+    pub images: Vec<(String, Vec<u8>)>,
+}
+
+pub(crate) fn export_html_parts(doc: &Document) -> HtmlParts {
+    let mut images: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut by_key: HashMap<String, String> = HashMap::new();
+    let pages = pages_with_image_srcs(doc, |key, bytes| {
+        if let Some(name) = by_key.get(key) {
+            return name.clone();
+        }
+        let (ext, _) = image_ext_mime(bytes, key);
+        let name = format!("images/image{}.{ext}", images.len() + 1);
+        images.push((name.clone(), bytes.to_vec()));
+        by_key.insert(key.to_string(), name.clone());
+        name
+    });
+    let html = render_html(doc, &pages);
+    let start = html.find("<body>").map_or(0, |i| i + "<body>".len());
+    let end = html.rfind("</body>").unwrap_or(html.len());
+    let body = html[start..end].replace("<!-- page -->\n", "").trim().to_string();
+    HtmlParts { body, css: css_styles(&doc.styles), images }
+}
+
 /// A copy of the document's pages where every image block's `image_path` is
 /// the `src` to write (from `src_for(key, bytes)`); images without bytes keep
 /// no path and are written as their alt text only.
@@ -247,27 +276,48 @@ pub(crate) fn append_table_rows(out: &mut String, b: &Block, append_block: fn(&m
 /// items in ONE `<ul>`/`<ol>`. One list per item (the old output) made every
 /// numbered item "1." and made screen readers announce a new list each time.
 pub(crate) fn append_blocks(out: &mut String, blocks: &[Block], append_block: fn(&mut String, &Block)) {
-    let mut open: Option<&str> = None;
+    // The lists open, outermost first. A list of a deeper level goes inside the item before it.
+    let mut open: Vec<&str> = Vec::new();
+    let close_to = |out: &mut String, open: &mut Vec<&str>, depth: usize| {
+        while open.len() > depth {
+            let t = open.pop().unwrap_or("ul");
+            out.push_str(&format!("</{t}>\n"));
+            if !open.is_empty() {
+                out.push_str("</li>\n");
+            }
+        }
+    };
     for b in blocks {
-        let want = match b.block_kind {
-            BlockType::List if b.is_ordered => Some("ol"),
-            BlockType::List => Some("ul"),
-            _ => None,
-        };
-        if open != want {
-            if let Some(t) = open {
-                out.push_str(&format!("</{t}>\n"));
+        if b.block_kind == BlockType::List {
+            let tag = if b.is_ordered { "ol" } else { "ul" };
+            let level = b.level.max(1) as usize;
+            close_to(out, &mut open, level);
+            if open.len() == level && open.last() != Some(&tag) {
+                close_to(out, &mut open, level - 1);
             }
-            if let Some(t) = want {
-                out.push_str(&format!("<{t}>\n"));
+            while open.len() < level {
+                if open.is_empty() {
+                    // A first list, however deep its first item says it is: it opens at the top.
+                    out.push_str(&format!("<{tag}>\n"));
+                    open.push(tag);
+                    continue;
+                }
+                // Inside the item before: open it again by taking back its closing tag.
+                if let Some(stripped) = out.strip_suffix("</li>\n") {
+                    let keep = stripped.len();
+                    out.truncate(keep);
+                } else {
+                    out.push_str("<li>");
+                }
+                out.push_str(&format!("\n<{tag}>\n"));
+                open.push(tag);
             }
-            open = want;
+        } else {
+            close_to(out, &mut open, 0);
         }
         append_block(out, b);
     }
-    if let Some(t) = open {
-        out.push_str(&format!("</{t}>\n"));
-    }
+    close_to(out, &mut open, 0);
 }
 
 /// What an exported picture says when it has no description. A picture the author marked as
@@ -436,7 +486,7 @@ fn append_runs_with(out: &mut String, runs: &[Run], breaks_as_tags: bool) {
     }
 }
 
-fn css_styles(styles: &HashMap<String, Style>) -> String {
+pub(crate) fn css_styles(styles: &HashMap<String, Style>) -> String {
     let mut out = String::new();
     out.push_str("body { font-family: 'Times New Roman', serif; font-size: 12pt; margin: 2em; }\n");
     // Sorted: HashMap order changes run to run, so saving the same document
@@ -1115,20 +1165,7 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
             runs: vec![Run { text: element_value(el), ..Default::default() }],
             ..Default::default()
         }),
-        "ul" | "ol" => {
-            for li in direct_children_named(el, "li") {
-                blocks.push(Block {
-                    block_kind: BlockType::List,
-                    is_ordered: tag == "ol",
-                    style: style_of(li, "Normal"),
-                    alignment: alignment_of(li),
-                    lang: lang_of(li),
-                    direction: dir_of(li),
-                    runs: inline_runs(li, InlineFmt::default()),
-                    ..Default::default()
-                });
-            }
-        }
+        "ul" | "ol" => list_items(el, &tag, 1, blocks),
         "table" => {
             let rows = table_rows(el);
             if !rows.is_empty() {
@@ -1139,6 +1176,41 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
         "br" => {}
         "head" | "title" | "meta" | "link" | "style" | "script" | "noscript" | "nav" => {}
         _ => parse_children(el, blocks),
+    }
+}
+
+/// The items of a `<ul>`/`<ol>` at nesting `level` (1 at the top), then those of the lists inside each item
+/// one level deeper: an item's own text is what is not in a list inside it.
+fn list_items(list: &HtmlNode, tag: &str, level: i32, blocks: &mut Vec<Block>) {
+    for li in direct_children_named(list, "li") {
+        let own = match li {
+            HtmlNode::Element { name, attrs, children } => HtmlNode::Element {
+                name: name.clone(),
+                attrs: attrs.clone(),
+                children: children.iter().filter(|c| !matches!(c, HtmlNode::Element { name, .. } if name == "ul" || name == "ol")).cloned().collect(),
+            },
+            other => other.clone(),
+        };
+        blocks.push(Block {
+            block_kind: BlockType::List,
+            is_ordered: tag == "ol",
+            level,
+            style: style_of(li, "Normal"),
+            alignment: alignment_of(li),
+            lang: lang_of(li),
+            direction: dir_of(li),
+            runs: inline_runs(&own, InlineFmt::default()),
+            ..Default::default()
+        });
+        if let HtmlNode::Element { children, .. } = li {
+            for inner in children {
+                if let HtmlNode::Element { name, .. } = inner {
+                    if name == "ul" || name == "ol" {
+                        list_items(inner, name, level + 1, blocks);
+                    }
+                }
+            }
+        }
     }
 }
 
