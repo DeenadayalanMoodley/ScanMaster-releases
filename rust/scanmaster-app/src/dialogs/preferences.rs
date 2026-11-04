@@ -200,6 +200,7 @@ fn show_prompt(hwnd: HWND, index: usize) {
 // Advanced page (4530 block)
 pub(crate) const PREF_ID_MAX_RECENT: i32 = 4531;
 pub(crate) const PREF_ID_BACKUP_ON_SAVE: i32 = 4532;
+pub(crate) const PREF_ID_ACCESSIBILITY_GATE: i32 = 4988;
 pub(crate) const PREF_ID_CONFIRM_OVERWRITE: i32 = 4533;
 pub(crate) const PREF_ID_LOG_LEVEL: i32 = 4534;
 pub(crate) const PREF_ID_RECOVERY_COPIES: i32 = 4535;
@@ -275,7 +276,7 @@ const PAGE_IDS: &[&[i32]] = &[
       PREF_ID_AI_PROMPT_RESET, 4913, PREF_ID_AI_PROMPT_TEXT,
       4990, 4992, 4993, 4994, 4995, 4996, 4997, 4998, 4999, 5000, 5001, 5002],
     // Advanced
-    &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, PREF_ID_RECOVERY_COPIES, PREF_ID_PDF_STRICT, 4754, PREF_ID_LOG_LEVEL, PREF_ID_DEBUG_CONSOLE],
+    &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, PREF_ID_RECOVERY_COPIES, PREF_ID_PDF_STRICT, PREF_ID_ACCESSIBILITY_GATE, 4754, PREF_ID_LOG_LEVEL, PREF_ID_DEBUG_CONSOLE],
 ];
 
 const CATEGORIES: &[&str] = &[
@@ -721,10 +722,11 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &button_class, "&Confirm overwrite", framework::CHECKBOX_STYLE, x, y+84, 120, 20, PREF_ID_CONFIRM_OVERWRITE);
     framework::control(hwnd, instance, &button_class, "&Keep recovery copies of unsaved work", framework::CHECKBOX_STYLE, x, y+108, 300, 20, PREF_ID_RECOVERY_COPIES);
     framework::control(hwnd, instance, &button_class, "Never save a &PDF without tags", framework::CHECKBOX_STYLE, x, y+132, 300, 20, PREF_ID_PDF_STRICT);
-    framework::control(hwnd, instance, &static_class, "&Log level:", 0, x, y+168, 60, 18, 4754);
-    let log_lvl = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+166, 150, 200, PREF_ID_LOG_LEVEL);
+    framework::control(hwnd, instance, &button_class, "Check &accessibility before saving or making audio", framework::CHECKBOX_STYLE, x, y+156, 380, 20, PREF_ID_ACCESSIBILITY_GATE);
+    framework::control(hwnd, instance, &static_class, "&Log level:", 0, x, y+192, 60, 18, 4754);
+    let log_lvl = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+190, 150, 200, PREF_ID_LOG_LEVEL);
     populate_combo(log_lvl, &["None", "Info", "Debug", "Verbose (I/O)"]);
-    framework::control(hwnd, instance, &button_class, "Show the &debug output window", framework::CHECKBOX_STYLE, x, y+200, 240, 20, PREF_ID_DEBUG_CONSOLE);
+    framework::control(hwnd, instance, &button_class, "Show the &debug output window", framework::CHECKBOX_STYLE, x, y+224, 240, 20, PREF_ID_DEBUG_CONSOLE);
 
     // OK + Cancel
     framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 540, 652, 90, 24, PREF_ID_OK_BTN);
@@ -1035,6 +1037,7 @@ fn load_all_settings(hwnd: HWND) {
     // Advanced
     set_text(hwnd, PREF_ID_MAX_RECENT, &db.get_setting_int("prefs.max_recent_files", 10).to_string());
     set_check(hwnd, PREF_ID_BACKUP_ON_SAVE, db.get_setting_bool("prefs.backup_on_save", false));
+    set_check(hwnd, PREF_ID_ACCESSIBILITY_GATE, db.get_setting_bool("prefs.check_accessibility_before_save", true));
     set_check(hwnd, PREF_ID_RECOVERY_COPIES, db.get_setting_bool("prefs.recovery_copies", true));
     set_check(hwnd, PREF_ID_PDF_STRICT, db.get_setting_bool("prefs.pdf_strict_accessible", false));
     set_check(hwnd, PREF_ID_CONFIRM_OVERWRITE, db.get_setting_bool("prefs.confirm_overwrite", true));
@@ -1188,6 +1191,7 @@ fn save_all_settings(hwnd: HWND) {
     // Advanced
     if let Ok(v) = get_text(hwnd, PREF_ID_MAX_RECENT).parse::<i32>() { let _ = db.set_setting_int("prefs.max_recent_files", v); }
     let _ = db.set_setting_bool("prefs.backup_on_save", get_check(hwnd, PREF_ID_BACKUP_ON_SAVE));
+    let _ = db.set_setting_bool("prefs.check_accessibility_before_save", get_check(hwnd, PREF_ID_ACCESSIBILITY_GATE));
     let _ = db.set_setting_bool("prefs.pdf_strict_accessible", get_check(hwnd, PREF_ID_PDF_STRICT));
     let recovery = get_check(hwnd, PREF_ID_RECOVERY_COPIES);
     let _ = db.set_setting_bool("prefs.recovery_copies", recovery);

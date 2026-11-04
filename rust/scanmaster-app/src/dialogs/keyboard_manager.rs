@@ -291,6 +291,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("navigate.heading_6_prev", "Alt+Shift+D6", "Previous heading 6", "Pages"),
     ("navigate.toggle_browse_mode", "Ctrl+Shift+OemTilde", "Toggle browse mode", "View"),
     ("review.heading_lint", "", "Check heading structure", "Review"),
+    ("review.accessibility_check", "Ctrl+Shift+F8", "Check accessibility", "Review"),
     ("speech.rate_set", "", "Set absolute rate", "Speech"),
     ("speech.volume_set", "", "Set absolute volume", "Speech"),
     ("speech.pitch_set", "", "Set absolute pitch", "Speech"),

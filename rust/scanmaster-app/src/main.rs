@@ -504,6 +504,7 @@ const ID_REVIEW_NEXT_COMMENT: usize = 2101;
 const ID_REVIEW_PREV_COMMENT: usize = 2102;
 const ID_REVIEW_MANAGE_COMMENTS: usize = 2103;
 const ID_REVIEW_CHECK_HEADING_STRUCTURE: usize = 2104;
+const ID_REVIEW_CHECK_ACCESSIBILITY: usize = 2105;
 
 const VIRTUAL_HOST: &str = "scanmaster-editor.local";
 const START_PAGE: &str = "https://scanmaster-editor.local/editor-host.html";
@@ -2516,6 +2517,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(review_menu, ID_REVIEW_MANAGE_COMMENTS, "&Manage Comments…");
         append_sep(review_menu);
         append_str(review_menu, ID_REVIEW_CHECK_HEADING_STRUCTURE, "Check &Heading Structure…");
+        append_str(review_menu, ID_REVIEW_CHECK_ACCESSIBILITY, "Check &Accessibility…\tCtrl+Shift+F8");
 
         // Order matches C#'s MainWindow.xaml menu bar exactly: File, Edit,
         // View, Insert, Format, Pages, Speech, Scan, Tools, Review, Help.
@@ -2664,6 +2666,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("review.comment_insert", ID_REVIEW_INSERT_COMMENT), ("review.comment_next", ID_REVIEW_NEXT_COMMENT),
     ("review.comment_prev", ID_REVIEW_PREV_COMMENT), ("review.comment_list", ID_REVIEW_MANAGE_COMMENTS),
     ("review.heading_lint", ID_REVIEW_CHECK_HEADING_STRUCTURE),
+    ("review.accessibility_check", ID_REVIEW_CHECK_ACCESSIBILITY),
     ("tools.thesaurus", ID_TOOLS_THESAURUS), ("tools.autocorrect_add", ID_TOOLS_AUTOCORRECT_ADD),
     ("speech.rate_set", ID_SPEECH_RATE_SET), ("speech.volume_set", ID_SPEECH_VOLUME_SET),
     ("speech.pitch_set", ID_SPEECH_PITCH_SET), ("speech.sapi_voice", ID_SPEECH_SAPI_VOICE),
@@ -3222,6 +3225,7 @@ fn run_app(
                 || dialogs::page_reorder::route_page_reorder_is_dialog_message(&msg)
                 || dialogs::sapi_voice::route_sapi_voice_is_dialog_message(&msg)
                 || dialogs::heading_lint::route_heading_lint_is_dialog_message(&msg)
+                || dialogs::accessibility_check::route_accessibility_is_dialog_message(&msg)
                 || dialogs::update::route_update_is_dialog_message(&msg)
                 || dialogs::language_packs::route_language_packs_is_dialog_message(&msg)
                 || dialogs::scanner_diagnostics::route_scanner_diagnostics_is_dialog_message(&msg)
@@ -5787,6 +5791,12 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
     // written, not intentionally deferred.
     merge_document_metadata(&mut doc, &metadata_source);
     doc.comments = comments_of_active_tab();
+    // Errors a screen reader user would meet in the file this becomes: offer to look at them first.
+    if let Some(target) = scanmaster_core::accessibility::Target::for_file_name(&path.to_string_lossy()) {
+        if !accessibility_gate(hwnd, &doc, target, "save it") {
+            return;
+        }
+    }
 
     // Real freeze fixed here (see `WM_APP_SAVE_DONE`'s own doc comment for
     // the measured PDF-specific numbers that made this necessary): encode
@@ -7628,6 +7638,81 @@ unsafe extern "system" fn input_dialog_wndproc(
 /// format + split-mode choice; this function plans the real chapters and
 /// renders them (sequentially - see `run_audio_export`'s own doc comment
 /// for the real, flagged gap: no parallel rendering exists in this port).
+/// The document as the accessibility checker sees it: the editor's content with the tab's own details
+/// (title, language, notes) and comments, as a save would have it.
+fn document_for_checking() -> Option<scanmaster_core::Document> {
+    let (mut doc, images) = with_active_editor(|editor| editor.extract_document())?;
+    doc.image_data = images;
+    if let Some(cached) = with_active_tab(|t| t.document.clone()).flatten() {
+        merge_document_metadata(&mut doc, &cached);
+    }
+    doc.comments = comments_of_active_tab();
+    Some(doc)
+}
+
+/// Review > Check Accessibility: checks for the kind of file the document came from (Word if it has none).
+fn do_check_accessibility(hwnd: HWND) {
+    let Some(doc) = document_for_checking() else { return };
+    let target = with_active_tab(|t| t.file_path.clone())
+        .flatten()
+        .and_then(|p| scanmaster_core::accessibility::Target::for_file_name(&p.to_string_lossy()))
+        .unwrap_or(scanmaster_core::accessibility::Target::Word);
+    dialogs::accessibility_check::show_accessibility_dialog(hwnd, doc, target);
+}
+
+thread_local! {
+    /// The errors (by tab, and a fingerprint of them) the user has already chosen to go ahead with, so saving
+    /// the same document again does not ask the same question every time.
+    static ACCESSIBILITY_ACKNOWLEDGED: std::cell::RefCell<std::collections::HashSet<(u64, u64)>> = std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// Before a document becomes a `target` file (or audio): looks for accessibility errors and, if there are
+/// any, asks whether to look at them first. Returns false when the save or export should not go ahead.
+/// `doing` finishes "Go ahead and ..." ("save it", "make the audio").
+fn accessibility_gate(hwnd: HWND, doc: &scanmaster_core::Document, target: scanmaster_core::accessibility::Target, doing: &str) -> bool {
+    use scanmaster_core::accessibility::{check, Severity};
+    use std::hash::{Hash, Hasher};
+    if !preferences_db_for_dialogs().is_none_or(|db| db.get_setting_bool("prefs.check_accessibility_before_save", true)) {
+        return true;
+    }
+    let issues = check(doc, target);
+    let errors: Vec<&scanmaster_core::accessibility::Issue> = issues.iter().filter(|i| i.severity == Severity::Error).collect();
+    if errors.is_empty() {
+        return true;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for e in &errors {
+        e.message.hash(&mut hasher);
+    }
+    let key = (with_active_tab(|t| t.id as u64).unwrap_or(0), hasher.finish());
+    if ACCESSIBILITY_ACKNOWLEDGED.with(|a| a.borrow().contains(&key)) {
+        return true;
+    }
+    let shown: Vec<String> = errors.iter().take(6).map(|e| format!("- {}", e.message)).collect();
+    let more = if errors.len() > 6 { format!("\n(and {} more)", errors.len() - 6) } else { String::new() };
+    let text = format!(
+        "The accessibility check for {} found {} that a screen reader user would hit:\n\n{}{more}\n\n\
+         Yes: look at them now (the Accessibility Check list)\nNo: go ahead and {doing} anyway\nCancel: stop",
+        target.label(),
+        if errors.len() == 1 { "1 error".to_string() } else { format!("{} errors", errors.len()) },
+        shown.join("\n")
+    );
+    let answer = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_YESNOCANCEL};
+        MessageBoxW(Some(hwnd), PCWSTR(to_wide(&text).as_ptr()), PCWSTR(to_wide("Accessibility Check").as_ptr()), MB_YESNOCANCEL | MB_ICONWARNING)
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{IDNO, IDYES};
+    if answer == IDYES {
+        dialogs::accessibility_check::show_accessibility_dialog(hwnd, doc.clone(), target);
+        false
+    } else if answer == IDNO {
+        ACCESSIBILITY_ACKNOWLEDGED.with(|a| a.borrow_mut().insert(key));
+        true
+    } else {
+        false
+    }
+}
+
 fn do_save_as_audio(hwnd: HWND) {
     let Some((mut doc, _images)) = with_active_editor(|editor| editor.extract_document()) else { return };
     // The title and author (File > Document Properties) live in the tab's
@@ -7661,6 +7746,9 @@ fn do_save_as_audio(hwnd: HWND) {
         println!("[scanmaster-app] File > Save as Audio cancelled");
         return;
     };
+    if !accessibility_gate(hwnd, &doc, scanmaster_core::accessibility::Target::Audio, "make the audio") {
+        return;
+    }
 
     // A book is moved through by heading: say what is wrong with the
     // headings first (the book corrects skipped levels itself).
@@ -9604,6 +9692,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_REVIEW_CHECK_HEADING_STRUCTURE => {
             dialogs::heading_lint::show_heading_lint_dialog(hwnd);
         }
+        ID_REVIEW_CHECK_ACCESSIBILITY => do_check_accessibility(hwnd),
         ID_TB_OPEN => do_file_open(hwnd),
         ID_TB_SAVE => do_file_save(hwnd),
 

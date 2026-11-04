@@ -81,6 +81,11 @@ Put a page on the glass, press a key, and get editable text.
 - **PDFs your way:** open a PDF for its text, or run OCR on a scanned one, and save **accessible, tagged PDFs** that
   other people's screen readers can navigate.
 - **Batch conversion:** point it at a folder of documents and convert the lot in one go.
+- **Open a picture directly:** File > Open takes photos and image files too. A dialog lets you choose the OCR
+  engine, the language and the AI options, and a picture with no text in it is described for you instead.
+- **From Explorer or the command line:** right-click a file for a ScanMaster submenu (open, read aloud, make audio,
+  new window), or use the command-line options (`--auto`, `--read`, `--audio`, `--new-window`). A running ScanMaster
+  takes the file over rather than starting a second copy.
 
 ---
 
@@ -108,6 +113,11 @@ ScanMaster doesn't just read your documents aloud. It is a listening environment
 - **Chapters that work:** split by heading into separate files, or make a single file with chapter markers inside.
 - **Talking books:** export as **DAISY 2.02 / DAISY 3** or **EPUB 3 with synchronised audio**, ready for reading
   systems that follow the text as it is spoken.
+- **Text-only accessible books:** File > Save As writes **DAISY 3 (NISO Z39.86)**, **NIMAS** and **DAISY 2.02**
+  books with the text, headings, styles and pictures but no audio, checked against the official validators. Save as
+  Audio remains the way to make the synchronised versions.
+- **Edit existing talking books:** open a DAISY 2.02, DAISY 3 or NIMAS book, change the text and add descriptions to
+  its pictures, with the formatting and layout kept.
 - **Per-style voices in the finished audio:** the voices and stereo positions you chose for the narrator and each
   speaker carry through to the exported file.
 - **Batch audio:** queue up many books, in any format ScanMaster can open, and convert them all with one set of
@@ -150,6 +160,25 @@ machine) or Ollama Cloud, and choose a different provider and model for each tas
 
 ---
 
+## Check it before you share it
+
+**Review > Check Accessibility** (Ctrl+Shift+F8) is a built-in accessibility checker. It finds what would make a document hard
+to use with a screen reader, or fail an accessibility check, *before* you save it or turn it into audio.
+
+- **Rules from the checkers people already trust:** the Word Accessibility Checker and WCAG 2.2 for Word documents and web
+  pages, PDF/UA for PDF, EPUB Accessibility 1.1 and Ace for EPUB, the DAISY guidelines and Z39.86 for DAISY and NIMAS, and a set
+  for audio and talking books. Pick the format and it applies that format's rules.
+- **37 checks:** pictures without a real description, missing title, language or author, skipped or empty headings and
+  paragraphs that only look like headings, tables with no header row or an uneven grid, links that say "click here" or go
+  nowhere, footnotes with no text, low contrast, tiny text, spaces and empty paragraphs used for layout, hand-typed lists, pages
+  that are only a picture, and more.
+- **Errors, warnings and tips,** each with an explanation of how to fix it and the standard it comes from, and **Go To** to jump
+  to the place in the document.
+- **It speaks up at the right moment:** saving a Word, PDF, EPUB, DAISY, NIMAS or web page file, or making audio, stops and tells
+  you when there are errors, so you can fix them first or go ahead knowingly. It can be switched off in Preferences.
+
+---
+
 ## Made for screen reader users, all the way down
 
 Accessibility is the design, not a feature list item.
@@ -180,7 +209,9 @@ Accessibility is the design, not a feature list item.
 | PDF (text or OCR) | PDF, including accessible tagged PDF |
 | RTF, HTML, Markdown, plain text | RTF, HTML, Markdown, plain text |
 | PowerPoint and Excel (with the Docling add-on) | Audio books (MP3, M4A, M4B, FLAC, WAV, OGG) |
-| ZIP archives and web-page bundles | DAISY and EPUB 3 talking books |
+| DAISY 2.02, DAISY 3 (NISO Z39.86) and NIMAS books | DAISY 3, NIMAS and DAISY 2.02 text books with pictures |
+| Pictures and photos (with OCR or AI description) | DAISY and EPUB 3 talking books (with audio) |
+| ZIP archives and web-page bundles | |
 
 Formatting, styles, comments, tables and pictures are kept as far as each format allows.
 
@@ -210,6 +241,8 @@ Formatting, styles, comments, tables and pictures are kept as far as each format
 - Turn a scanned book into a clean, navigable document with real chapters, then into an audiobook.
 - Convert a folder of Word, PDF and web documents into audio in one overnight batch.
 - Prepare a PDF that is genuinely accessible, with headings, tables, picture descriptions and equations in place.
+- Open a NIMAS or DAISY book, describe its pictures, and save it back as a text book for a student who needs it.
+- Photograph a page, open the picture, and have the text read out in seconds.
 - Download a classic from Project Gutenberg, mark who is speaking, give each character a voice and a place in the
   stereo field, and export a full-cast recording.
 - Write a report with headings, tables, footnotes and comments, and check its structure before sharing it.
@@ -229,6 +262,7 @@ Formatting, styles, comments, tables and pictures are kept as far as each format
 | **OCR** | Tesseract (100+ languages), Windows OCR, PaddleOCR, cloud OCR, AI vision, Docling |
 | **Voices** | SAPI 5 and Windows voices, online natural voices, on-device Piper, Kokoro and Supertonic |
 | **Audio output** | MP3, M4A, M4B, FLAC, WAV, OGG; DAISY 2.02 / 3; EPUB 3 with audio |
+| **Accessible books** | DAISY 2.02, DAISY 3 (NISO Z39.86) and NIMAS text books, opened and saved; talking books with audio |
 | **AI services** | OpenAI, Anthropic, Gemini, Mistral, OpenRouter, Hugging Face, Ollama (local and cloud) |
 | **Online library** | Project Gutenberg, Internet Archive, any OPDS catalogue |
 | **Install** | Installer (about 700 MB download) or portable ZIP; runs on the CPU, no graphics card needed |

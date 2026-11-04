@@ -36,6 +36,7 @@
 <li><a href="#manage-comments">Manage Comments</a></li>
 <li><a href="#comments-in-other-formats">Comments and bookmarks in other formats</a></li>
 <li><a href="#check-your-heading-structure">Check your heading structure</a></li>
+<li><a href="#check-accessibility">Check accessibility before you save or make audio</a></li>
 </ul>
 </nav>
 <!-- help:end toc -->
@@ -126,6 +127,42 @@ screen reader users jump around long documents by heading.</p>
   <li>Press <kbd>Escape</kbd> (or <strong>Close</strong>) to close the list without moving the
       cursor.</li>
 </ol>
+<h2 id="check-accessibility">Check accessibility before you save or make audio</h2>
+<p><strong>Review &rsaquo; Check Accessibility</strong> (<kbd>Ctrl+Shift+F8</kbd>) looks for what would make the
+document hard to use with a screen reader, or fail an accessibility check, <em>before</em> you save it or make audio from
+it. It applies the rules of the checkers people already use, to the format the document is going to become.</p>
+<ol>
+  <li>Choose <strong>Review &rsaquo; Check Accessibility</strong>. The <strong>Check for</strong> list is set to the kind of
+      file the document came from (Word if it has none); change it to check for another.</li>
+  <li>The list shows the problems, errors first, then warnings, then tips. Each says what is wrong and where.</li>
+  <li>Choose one and read the <strong>Details</strong> box: what the problem is, <em>how to fix it</em> and which standard
+      it comes from.</li>
+  <li>Press <kbd>Enter</kbd> (or <strong>Go To</strong>, or double-click) to close the list and put the cursor on the
+      problem. Press <kbd>Escape</kbd> to close without moving.</li>
+</ol>
+<p>The formats and their rules:</p>
+<table>
+  <tr><th>Check for</th><th>Rules it applies</th></tr>
+  <tr><td>Word document</td><td>The Word Accessibility Checker and WCAG 2.2: pictures without alternative text, tables without a
+      header row, merged or blank table cells, links that say &ldquo;click here&rdquo;, repeated spaces and empty paragraphs used for
+      layout, skipped heading levels, low contrast.</td></tr>
+  <tr><td>PDF</td><td>PDF/UA: a title and a language are required, as are alternative text, table headers, real headings, and
+      text on every page (a page that is only a picture fails).</td></tr>
+  <tr><td>EPUB</td><td>EPUB Accessibility 1.1 and the Ace checker: title and language, image alternatives, heading order,
+      links and footnotes that point somewhere.</td></tr>
+  <tr><td>DAISY and NIMAS books</td><td>The DAISY guidelines and Z39.86: title, author and language, navigation by heading, picture
+      descriptions, tables, footnotes, and a note about equations.</td></tr>
+  <tr><td>Web page</td><td>WCAG 2.2 level A and AA.</td></tr>
+  <tr><td>Audio and talking books</td><td>What a listener meets: headings to move by, pictures that are described, empty documents,
+      long passages in capital letters.</td></tr>
+</table>
+<p>A missing title or language is an error for PDF, EPUB and DAISY but only a warning for Word and web pages, as in those standards.
+Every rule is either an <strong>error</strong> (it fails the standard), a <strong>warning</strong> (it makes the document harder to use) or
+a <strong>tip</strong> (good practice). A scan with many undescribed pictures shows the first 25 and counts the rest.</p>
+<p><strong>It runs for you.</strong> When you save a Word, PDF, EPUB, DAISY, NIMAS or web page file, or choose Save as Audio, and the check
+finds errors, ScanMaster tells you what they are and asks: <em>Yes</em> to look at them now, <em>No</em> to go ahead anyway, or
+<em>Cancel</em>. If you go ahead, it does not ask again about the same errors in that document. Warnings and tips never interrupt a save.
+Turn this off in <strong>Preferences &rsaquo; Advanced &rsaquo; Check accessibility before saving or making audio</strong>.</p>
 <!-- help:begin bottom -->
 </main>
 <footer class="site-footer">

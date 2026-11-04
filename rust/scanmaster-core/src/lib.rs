@@ -8,6 +8,7 @@ pub mod document_splitter;
 pub mod docling_json;
 pub mod docx;
 pub mod epub;
+pub mod accessibility;
 pub mod audio_effects;
 pub mod audio_export;
 pub mod sapi_xml;
