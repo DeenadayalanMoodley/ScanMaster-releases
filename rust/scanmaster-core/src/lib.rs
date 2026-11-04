@@ -21,6 +21,7 @@ pub mod api_keys;
 pub mod app_paths;
 pub mod audio_resample;
 pub mod cloud_tts;
+pub mod daisy;
 pub mod download_verify;
 pub mod html;
 pub mod image_classes;

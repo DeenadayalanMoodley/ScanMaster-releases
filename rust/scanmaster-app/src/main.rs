@@ -3589,11 +3589,14 @@ fn apply_blank_document_direction() {
 
 /// The file types Scan Master opens and saves: label and extensions (without the dot).
 /// Types File > Open reads that can't be saved to: pictures are opened by recognising them.
-const OPEN_ONLY_TYPES: &[(&str, &[&str])] = &[("Pictures", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"])];
+const OPEN_ONLY_TYPES: &[(&str, &[&str])] = &[
+    ("Pictures", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"]),
+    // A DAISY 2.02 book is opened from its navigation file; the name is the pattern.
+    ("DAISY 2.02 Books", &["ncc.html"]),
+];
 
 const FILE_TYPES: &[(&str, &[&str])] = &[
     ("ScanMaster Documents", &["smdx"]),
-    ("Legacy ScanMaster Documents", &["smf"]),
     ("Text Files", &["txt"]),
     ("Rich Text Format", &["rtf"]),
     ("HTML Files", &["html", "htm"]),
@@ -3608,12 +3611,15 @@ const FILE_TYPES: &[(&str, &[&str])] = &[
     ("PowerPoint Presentations", &["pptx"]),
     ("Excel Workbooks", &["xlsx", "xls"]),
     ("ZIP Archives", &["zip"]),
+    // DAISY 3 (NISO Z39.86) and NIMAS books: the package file; the content and pictures sit beside it.
+    ("DAISY 3 and NIMAS Books", &["opf"]),
 ];
 
 /// The filter text of the Open and Save dialogs, entries separated by NUL. Open starts with
 /// "All Supported Files", made of every type below.
 fn file_dialog_filter(save: bool) -> String {
-    let patterns = |exts: &[&str]| exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
+    // A name with a dot in it (ncc.html) is a pattern as it is; an extension gets "*." before it.
+    let patterns = |exts: &[&str]| exts.iter().map(|e| if e.contains('.') { (*e).to_string() } else { format!("*.{e}") }).collect::<Vec<_>>().join(";");
     let mut filter = String::new();
     if !save {
         let all: Vec<&str> = FILE_TYPES.iter().chain(OPEN_ONLY_TYPES).flat_map(|(_, exts)| exts.iter().copied()).collect();
@@ -3772,9 +3778,12 @@ enum FileFormat {
     /// PowerPoint/Excel (`.pptx`/`.xlsx`/`.xls`): import-only, converted by
     /// the Docling add-on (`ocr_docling::convert_office_file`).
     Office,
-    /// Legacy C# ScanMaster document (`.smf`): a ZIP of `pages/page_N.rtf`
-    /// plus `metadata.xml`. Import-only, like the C# app.
-    Smf,
+    /// A DAISY 3 (NISO Z39.86) or NIMAS book, by its package file (`.opf`): opened as text, saved as a
+    /// DTBook fileset.
+    Daisy,
+    /// A DAISY 2.02 book, by its `ncc.html`: opened for its text. It cannot be saved back (the audio would no
+    /// longer match), so it is saved as another format.
+    DaisyNcc,
     /// Kindle books without DRM (`.mobi`/`.prc`/`.azw`/`.azw3`; `.kfx`
     /// is refused with an explanation). Import-only.
     Kindle,
@@ -3787,7 +3796,11 @@ enum FileFormat {
 }
 
 fn file_format_for(path: &std::path::Path) -> FileFormat {
+    if scanmaster_core::daisy::is_ncc(&path.to_string_lossy()) {
+        return FileFormat::DaisyNcc;
+    }
     match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("opf") => FileFormat::Daisy,
         Some(ext) if ext.eq_ignore_ascii_case("txt") => FileFormat::PlainText,
         Some(ext) if ext.eq_ignore_ascii_case("rtf") => FileFormat::Rtf,
         Some(ext) if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => FileFormat::Html,
@@ -3799,7 +3812,6 @@ fn file_format_for(path: &std::path::Path) -> FileFormat {
         Some(ext) if ext.eq_ignore_ascii_case("doc") => FileFormat::Doc,
         Some(ext) if ext.eq_ignore_ascii_case("pdf") => FileFormat::Pdf,
         Some(ext) if ext.eq_ignore_ascii_case("zip") => FileFormat::Zip,
-        Some(ext) if ext.eq_ignore_ascii_case("smf") => FileFormat::Smf,
         Some(ext) if ["mobi", "prc", "azw", "azw3", "kfx"].iter().any(|k| ext.eq_ignore_ascii_case(k)) => FileFormat::Kindle,
         Some(ext) if ocr_docling::OFFICE_EXTENSIONS.iter().any(|o| ext.eq_ignore_ascii_case(o)) => FileFormat::Office,
         _ => FileFormat::Smdx,
@@ -3872,54 +3884,6 @@ unsafe extern "system" fn rtf_stream_in_callback(
 /// content after the table correctly. The earlier repro's malformed RTF was
 /// leaving RichEdit's parser stuck in table mode, silently swallowing
 /// everything after; not a real product-facing bug against real RTF files.
-/// Legacy C# ScanMaster `.smf` (port of `SmfImporter.cs`): a ZIP holding
-/// `metadata.xml` (title/author/subject/keywords) and one RTF per page,
-/// `pages/page_N.rtf`, read in page-number order through the RTF importer.
-fn import_smf(bytes: &[u8], fallback_title: &str) -> Result<scanmaster_core::Document, String> {
-    use std::io::Read;
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not an SMF (ZIP) file: {e}"))?;
-    let names: Vec<String> = zip.file_names().map(str::to_string).collect();
-    scanmaster_core::limits::begin_archive();
-    scanmaster_core::limits::check_entry_count(names.len()).map_err(|e| e.to_string())?;
-    let mut entry_bytes = |name: &str| -> Option<Vec<u8>> {
-        let e = zip.by_name(name).ok()?;
-        scanmaster_core::limits::read_archive_entry(e).ok()
-    };
-    let mut doc = scanmaster_core::Document::default();
-    doc.metadata.title = fallback_title.to_string();
-    if let Some(meta) = entry_bytes("metadata.xml").and_then(|b| scanmaster_core::xmltree::parse(&b).ok()) {
-        let field = |name: &str| meta.child(name).map(|n| n.text.trim().to_string()).filter(|t| !t.is_empty());
-        if let Some(t) = field("title") { doc.metadata.title = t; }
-        doc.metadata.author = field("author").unwrap_or_default();
-        doc.metadata.subject = field("subject").unwrap_or_default();
-        doc.metadata.keywords = field("keywords").unwrap_or_default();
-    }
-    let mut pages: Vec<(i32, String)> = names
-        .iter()
-        .filter_map(|name| {
-            let lower = name.to_ascii_lowercase();
-            if !lower.starts_with("pages/") || !lower.ends_with(".rtf") {
-                return None;
-            }
-            let stem = std::path::Path::new(name).file_stem()?.to_str()?;
-            let number = stem.rsplit_once('_')?.1.parse::<i32>().ok()?;
-            Some((number, name.to_string()))
-        })
-        .collect();
-    pages.sort();
-    for (number, name) in pages {
-        let Some(rtf) = entry_bytes(&name) else { continue };
-        let page_doc = import_rtf_via_richedit(&rtf, "");
-        doc.image_data.extend(page_doc.image_data);
-        let blocks = page_doc.pages.into_iter().flat_map(|p| p.blocks).collect();
-        doc.pages.push(scanmaster_core::Page { number, blocks, ..Default::default() });
-    }
-    if doc.pages.is_empty() {
-        return Err("no pages (pages/page_N.rtf) found in the SMF file".to_string());
-    }
-    Ok(doc)
-}
-
 fn import_rtf_via_richedit(rtf_bytes: &[u8], title: &str) -> scanmaster_core::Document {
     use windows::Win32::UI::Controls::RichEdit::{EDITSTREAM, EM_STREAMIN, SF_RTF};
     use windows::Win32::UI::WindowsAndMessaging::{ES_MULTILINE, WM_GETTEXT, WS_POPUP};
@@ -4272,9 +4236,38 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
     let has_entry = |archive: &mut zip::ZipArchive<std::io::Cursor<&Vec<u8>>>, name: &str| archive.by_name(name).is_ok();
     let is_epub = has_entry(&mut archive, "META-INF/container.xml");
     let is_smdx = !is_epub && has_entry(&mut archive, "document.xml");
-    let is_smf = !is_epub && !is_smdx && has_entry(&mut archive, "metadata.xml");
     // A "web page with images" as ScanMaster saves it (index.html + images/).
-    let is_web_page = !is_epub && !is_smdx && !is_smf && has_entry(&mut archive, "index.html");
+    let is_web_page = !is_epub && !is_smdx && has_entry(&mut archive, "index.html");
+
+    // A DAISY book in a ZIP (an ncc.html, or a package file with its DTBook).
+    if !is_epub && !is_smdx && !is_web_page {
+        let has_book_entry = archive.file_names().any(|name| scanmaster_core::daisy::is_ncc(name) || scanmaster_core::daisy::is_package(name));
+        if has_book_entry {
+            if let Ok(files) = scanmaster_core::daisy::ZipFiles::new(bytes.clone()) {
+                if let Some(entry) = scanmaster_core::daisy::find_entry(&files) {
+                    let title = zip_path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+                    let result = if scanmaster_core::daisy::is_ncc(&entry) {
+                        scanmaster_core::daisy::import_daisy202(&files, &entry, &title)
+                    } else {
+                        scanmaster_core::daisy::import_package(&files, &entry, &title)
+                    };
+                    match result {
+                        Ok(doc) => {
+                            // Opened as an untitled book: saving writes a DAISY 3 fileset beside a file the user chooses.
+                            let label = zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+                            open_new_tab(hwnd, Some(doc.clone()), None, label);
+                            CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+                            CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
+                        }
+                        Err(e) => {
+                            let _ = show_message_box(hwnd, &format!("Could not open '{}':\n{e}", zip_path.display()), "Open Error");
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
 
     if is_epub || is_smdx || is_web_page {
         let title = zip_path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
@@ -4301,27 +4294,9 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
         return;
     }
 
-    if is_smf {
-        // A legacy .smf saved with a .zip name.
-        let title = zip_path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-        match import_smf(&bytes, &title) {
-            Ok(doc) => {
-                let label = zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-                open_new_tab(hwnd, Some(doc.clone()), Some(zip_path.clone()), label);
-                CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
-                add_recent_file(hwnd, &zip_path);
-            }
-            Err(e) => {
-                let _ = show_message_box(hwnd, &format!("Could not open '{}':\n{e}", zip_path.display()), "Open Error");
-            }
-        }
-        return;
-    }
-
     // Not self-describing: list every entry whose extension this port can
-    // actually import (mirrors C#'s `ZipImporter.SupportedExtensions`,
-    // minus `.smf` since there's no importer for it here).
-    const SUPPORTED_EXTS: &[&str] = &["smdx", "smf", "mobi", "azw3", "azw", "prc", "txt", "rtf", "html", "htm", "md", "markdown", "docx", "epub", "chm", "odt", "doc", "pdf", "pptx", "xlsx", "xls"];
+    // actually import (mirrors C#'s `ZipImporter.SupportedExtensions`).
+    const SUPPORTED_EXTS: &[&str] = &["smdx", "mobi", "azw3", "azw", "prc", "txt", "rtf", "html", "htm", "md", "markdown", "docx", "epub", "chm", "odt", "doc", "pdf", "pptx", "xlsx", "xls"];
     let mut entries: Vec<String> = archive.file_names()
         .filter(|name| {
             std::path::Path::new(name).extension()
@@ -4335,7 +4310,7 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
 
     if entries.is_empty() {
         let _ = show_message_box(hwnd,
-            &format!("No supported files found inside '{}'.\n\nSupported: .smdx .smf .mobi .azw3 .txt .rtf .html .htm .md .docx .epub .chm .odt .doc .pdf .pptx .xlsx .xls",
+            &format!("No supported files found inside '{}'.\n\nSupported: .smdx .mobi .azw3 .txt .rtf .html .htm .md .docx .epub .chm .odt .doc .pdf .pptx .xlsx .xls",
                 zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("")),
             "Open Error");
         return;
@@ -5437,9 +5412,15 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
         }
         FileFormat::Chm => chm::import_chm(path, &title).map_err(|e| format!("failed to parse: {e}")),
         FileFormat::Office => ocr_docling::convert_office_file(path, &title),
-        FileFormat::Smf => {
-            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
-            import_smf(&bytes, &title)
+        FileFormat::Daisy | FileFormat::DaisyNcc => {
+            let root = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let files = scanmaster_core::daisy::FolderFiles { root };
+            if file_format_for(path) == FileFormat::DaisyNcc {
+                scanmaster_core::daisy::import_daisy202(&files, &name, &title)
+            } else {
+                scanmaster_core::daisy::import_package(&files, &name, &title)
+            }
         }
         FileFormat::Kindle => {
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
@@ -5785,15 +5766,19 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
     // kept beside the file as `<name>.bak` before it is overwritten.
     let backup = preferences_db_for_dialogs().is_some_and(|db| db.get_setting_bool("prefs.backup_on_save", false));
     std::thread::spawn(move || {
-        let result = encode_document_bytes(&doc, format).and_then(|bytes| {
-            let byte_count = bytes.len();
-            // A backup that was asked for and could not be made stops the save:
-            // overwriting without it would break what the setting promises.
-            if backup {
-                safe_write::make_backup(&path_for_thread)?;
-            }
-            safe_write::write_atomically(&path_for_thread, &bytes).map(|()| byte_count)
-        });
+        let result = if format == FileFormat::Daisy {
+            save_daisy_book(&doc, &path_for_thread, backup)
+        } else {
+            encode_document_bytes(&doc, format).and_then(|bytes| {
+                let byte_count = bytes.len();
+                // A backup that was asked for and could not be made stops the save:
+                // overwriting without it would break what the setting promises.
+                if backup {
+                    safe_write::make_backup(&path_for_thread)?;
+                }
+                safe_write::write_atomically(&path_for_thread, &bytes).map(|()| byte_count)
+            })
+        };
         match result {
             Ok(byte_count) => {
                 PENDING_SAVE_DONE.post(SaveDone { doc, path: path_for_thread, byte_count, tab_id: save_tab_id, revision: save_revision });
@@ -8050,7 +8035,7 @@ fn encode_tagged_pdf(doc: &scanmaster_core::Document) -> Result<Vec<u8>, String>
 
 fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) -> Result<Vec<u8>, String> {
     // A web page or a book with pictures nobody has described says so, as the PDF export does.
-    if matches!(format, FileFormat::Html | FileFormat::Epub) {
+    if matches!(format, FileFormat::Html | FileFormat::Epub | FileFormat::Daisy) {
         let undescribed = scanmaster_core::html::count_undescribed_images(doc);
         if undescribed > 0 {
             let mut notice = ENCODE_NOTICE.lock().unwrap();
@@ -8070,8 +8055,9 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
         FileFormat::Epub => scanmaster_core::epub::write_epub(doc).map_err(|e| format!("failed to encode .epub: {e}"))?,
         FileFormat::Chm => return Err("chm export is not supported (import-only format)".to_string()),
         FileFormat::Office => return Err("PowerPoint and Excel export is not supported (import-only formats)".to_string()),
+        FileFormat::Daisy => return Err("a DAISY 3 or NIMAS book is several files; save it with File > Save As".to_string()),
+        FileFormat::DaisyNcc => return Err("a DAISY 2.02 book cannot be saved back (its audio would no longer match the text); use File > Save As and choose another format, such as DAISY 3 and NIMAS (*.opf)".to_string()),
         FileFormat::Kindle => return Err("saving as a Kindle book is not supported (import-only format); use Save As, e.g. EPUB".to_string()),
-        FileFormat::Smf => return Err("saving as legacy .smf is not supported (import-only format); use Save As".to_string()),
         FileFormat::Odt => pandoc::export_odt_via_pandoc(doc).map_err(|e| format!("failed to encode .odt: {e}"))?,
         FileFormat::Doc => return Err("doc export is not supported (import-only format)".to_string()),
         FileFormat::Pdf => encode_tagged_pdf(doc)?,
@@ -8079,6 +8065,50 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
         // Saving to .zip writes a web page with its images (index.html + images/).
         FileFormat::Zip => scanmaster_core::html::export_html_zip(doc).map_err(|e| format!("failed to encode .zip: {e}"))?,
     })
+}
+
+/// Saves a DAISY 3 / NIMAS book: the package (`name.opf`, the file chosen), the content (`name.xml`) and the
+/// pictures (`images/`), all in the chosen file's folder. The book keeps the identifier it had (read from the
+/// package that is being replaced), else its ISBN, else a new one. Returns the bytes written.
+fn save_daisy_book(doc: &scanmaster_core::Document, opf_path: &std::path::Path, backup: bool) -> Result<usize, String> {
+    let dir = opf_path.parent().ok_or("the book needs a folder")?;
+    let base = opf_path.file_stem().and_then(|s| s.to_str()).unwrap_or("book");
+    let existing = std::fs::read(opf_path).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| {
+        let start = t.find("Identifier")?;
+        let rest = &t[start..];
+        let open = rest.find('>')? + 1;
+        let close = rest[open..].find('<')?;
+        Some(rest[open..open + close].trim().to_string()).filter(|id| !id.is_empty())
+    });
+    let identifier = existing.unwrap_or_else(|| {
+        if doc.metadata.isbn.trim().is_empty() { format!("urn:uuid:{}", new_uuid()) } else { format!("urn:isbn:{}", doc.metadata.isbn.trim()) }
+    });
+    let files = scanmaster_core::daisy::export_fileset(doc, base, &identifier)?;
+    let mut total = 0;
+    // The package last: a save that fails part-way leaves the old package pointing at files that still exist.
+    let (packages, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|(name, _)| name.ends_with(".opf"));
+    for (name, bytes) in others.into_iter().chain(packages) {
+        let target = dir.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("could not make {}: {e}", parent.display()))?;
+        }
+        if backup && (name.ends_with(".opf") || name.ends_with(".xml")) {
+            safe_write::make_backup(&target)?;
+        }
+        safe_write::write_atomically(&target, &bytes)?;
+        total += bytes.len();
+    }
+    Ok(total)
+}
+
+fn new_uuid() -> String {
+    use rand::Rng as _;
+    let mut b = [0u8; 16];
+    rand::rng().fill(&mut b);
+    b[6] = (b[6] & 0x0F) | 0x40;
+    b[8] = (b[8] & 0x3F) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
 /// Parses a `GetOpenFileNameW`+`OFN_ALLOWMULTISELECT`+`OFN_EXPLORER` result

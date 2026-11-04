@@ -479,7 +479,7 @@ pub(crate) fn esc_attr(s: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
-enum HtmlNode {
+pub(crate) enum HtmlNode {
     Text(String),
     Element { name: String, attrs: Vec<(String, String)>, children: Vec<HtmlNode> },
 }
@@ -487,7 +487,7 @@ enum HtmlNode {
 /// An open element on the parse stack: (tag name, attributes, children so far).
 type OpenElement = (String, Vec<(String, String)>, Vec<HtmlNode>);
 
-fn parse_ordered(xml: &[u8]) -> Result<HtmlNode, quick_xml::Error> {
+pub(crate) fn parse_ordered(xml: &[u8]) -> Result<HtmlNode, quick_xml::Error> {
     let mut reader = Reader::from_reader(Cursor::new(xml));
     // Mismatched closing tags are handled below, like a browser does
     // (they used to fail the whole parse - e.g. a fragment ending in a
@@ -657,7 +657,7 @@ fn try_parse(html: &str) -> Option<HtmlNode> {
 
 /// `XElement.Value` equivalent: all descendant text, concatenated, ignoring
 /// element boundaries entirely.
-fn element_value(node: &HtmlNode) -> String {
+pub(crate) fn element_value(node: &HtmlNode) -> String {
     let mut out = String::new();
     fn walk(n: &HtmlNode, out: &mut String) {
         match n {
@@ -692,7 +692,7 @@ fn find_named_inclusive<'a>(node: &'a HtmlNode, name: &str) -> Option<&'a HtmlNo
 }
 
 /// `el.Elements("li")` equivalent - direct children only, not descendants.
-fn direct_children_named<'a>(node: &'a HtmlNode, name: &str) -> Vec<&'a HtmlNode> {
+pub(crate) fn direct_children_named<'a>(node: &'a HtmlNode, name: &str) -> Vec<&'a HtmlNode> {
     match node {
         HtmlNode::Element { children, .. } => children
             .iter()
@@ -702,7 +702,7 @@ fn direct_children_named<'a>(node: &'a HtmlNode, name: &str) -> Vec<&'a HtmlNode
     }
 }
 
-fn attr_of<'a>(node: &'a HtmlNode, name: &str) -> Option<&'a str> {
+pub(crate) fn attr_of<'a>(node: &'a HtmlNode, name: &str) -> Option<&'a str> {
     if let HtmlNode::Element { attrs, .. } = node {
         attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     } else {
@@ -710,7 +710,7 @@ fn attr_of<'a>(node: &'a HtmlNode, name: &str) -> Option<&'a str> {
     }
 }
 
-fn make_image_block(el: &HtmlNode) -> Block {
+pub(crate) fn make_image_block(el: &HtmlNode) -> Block {
     Block {
         block_kind: BlockType::Image,
         image_path: Some(attr_of(el, "src").unwrap_or("").to_string()),
@@ -723,7 +723,7 @@ fn make_image_block(el: &HtmlNode) -> Block {
 }
 
 #[derive(Clone, Default)]
-struct InlineFmt {
+pub(crate) struct InlineFmt {
     bold: bool,
     italic: bool,
     underline: bool,
@@ -821,6 +821,13 @@ fn collect_inline(el: &HtmlNode, fmt: InlineFmt, out: &mut Vec<InlinePiece>) {
                     "br" => out.push(InlinePiece::Text(fmt.run("\n"))),
                     "img" => out.push(InlinePiece::Image(make_image_block(node))),
                     "math" => out.push(InlinePiece::Text(math_run(node, &fmt))),
+                    // A reference to a note (DTBook's <noteref>, rewritten by `daisy`): the marker text is
+                    // the run, pointing at the note with this id.
+                    _ if attr_of(node, "data-noteref").is_some_and(|m| !m.is_empty()) => {
+                        let mut r = fmt.run(&element_value(node));
+                        r.note_ref = attr_of(node, "data-noteref").map(str::to_string);
+                        out.push(InlinePiece::Text(r));
+                    }
                     // The editor saves an equation as <span data-math="MATHML">.
                     // Pieces of one equation next to each other are one run.
                     _ if attr_of(node, "data-math").is_some_and(|m| !m.is_empty()) => {
@@ -888,7 +895,7 @@ fn trim_end_space(pieces: &mut Vec<InlinePiece>) {
 }
 
 /// Text runs of `el` (images skipped), starting from `fmt`.
-fn inline_runs(el: &HtmlNode, fmt: InlineFmt) -> Vec<Run> {
+pub(crate) fn inline_runs(el: &HtmlNode, fmt: InlineFmt) -> Vec<Run> {
     let mut pieces = Vec::new();
     collect_inline(el, fmt, &mut pieces);
     trim_end_space(&mut pieces);
@@ -1019,7 +1026,7 @@ fn is_inline_tag(tag: &str) -> bool {
     )
 }
 
-fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
+pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
     let HtmlNode::Element { name, .. } = el else { return };
     let tag = name.to_lowercase();
     match tag.as_str() {

@@ -8,11 +8,6 @@
 //! archive's importable entries - ported the same way in
 //! `main.rs::open_zip_path`.
 //!
-//! SMF (`metadata.xml` marker) is intentionally not handled as
-//! self-describing here - this Rust port has no SMF importer at all yet
-//! (a separate, pre-existing gap), so an SMF zip falls through to the
-//! picker like any other archive and its `.smf`-extension entries (if any)
-//! would fail to import same as opening a bare `.smf` file would today.
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
@@ -177,7 +172,7 @@ fn icon_for(entry: &str) -> &'static str {
         "epub" => "\u{1F4D7}",
         "html" | "htm" => "\u{1F310}",
         "md" => "\u{1F4DD}",
-        "smdx" | "smf" => "\u{1F4C1}",
+        "smdx" => "\u{1F4C1}",
         "chm" => "\u{1F4DA}",
         _ => "\u{1F4C4}",
     }

@@ -37,6 +37,7 @@
 <li><a href="#recover-unsaved-work">Recover unsaved work</a></li>
 <li><a href="#open-create-and-switch-documents">Open, create, and switch documents</a></li>
 <li><a href="#open-files-from-explorer-or-the-command-line">Open files from Explorer or the command line</a></li>
+<li><a href="#daisy-niso-z39-86-and-nimas-books">DAISY, NISO Z39.86 and NIMAS books</a></li>
 <li><a href="#print-a-document">Print a document</a></li>
 <li><a href="#get-help-any-time">Get help any time</a></li>
 <li><a href="#report-a-bug-or-suggest-a-feature">Report a bug or suggest a feature</a></li>
@@ -131,12 +132,10 @@ Advanced</strong>; the copies already made are then removed.</p>
   <li><kbd>Ctrl+W</kbd> — close the current tab.</li>
 </ul>
 <p>Scan Master can open many file types, including Word (.docx), EPUB, HTML, plain text, RTF, Markdown,
-and PDF — and, with the free Docling add-on, PowerPoint (.pptx) and Excel (.xlsx, .xls). Documents
-from older versions of Scan Master (.smf) open too, and so do Kindle books without DRM (.mobi, .azw3, .azw,
-.prc). Protected Kindle books and the newer .kfx format can't be opened: convert those to EPUB first,
+and PDF — and, with the free Docling add-on, PowerPoint (.pptx) and Excel (.xlsx, .xls). Kindle books without DRM (.mobi, .azw3, .azw, .prc) open too. Protected Kindle books and the newer .kfx format can't be opened: convert those to EPUB first,
 for example with Calibre. Use
-<strong>File &rsaquo; Save As</strong> to save to those formats too (except PowerPoint, Excel, Kindle and
-.smf, which can only be opened; save an old .smf document as .smdx).</p>
+<strong>File &rsaquo; Save As</strong> to save to those formats too (except PowerPoint, Excel and Kindle,
+which can only be opened).</p>
 <p>To keep pictures with a web page, choose <strong>Web Page with Images (*.zip)</strong> in
 Save As: you get one ZIP file holding the page (<code>index.html</code>) and an
 <code>images</code> folder. Opening that ZIP later, or the <code>index.html</code> after
@@ -165,8 +164,32 @@ of every kind of file it opens (documents, PDFs and pictures). Right-click a fil
   <li><strong>Save as audio</strong> — for documents and PDFs: opens the file and shows Save as Audio.</li>
 </ul>
 <p>On Windows 11 these are under <strong>Show more options</strong> (<kbd>Shift+F10</kbd> opens that menu straight away).
-Files with the .smdx and .smf extensions also open when you double-click them, if you chose that when installing. A
+Files with the .smdx extension also open when you double-click them, if you chose that when installing. A
 portable copy changes nothing in the registry, so it has no right-click menu; the command line works there too.</p>
+
+<h2 id="daisy-niso-z39-86-and-nimas-books">DAISY, NISO Z39.86 and NIMAS books</h2>
+<p>Scan Master opens talking books and accessible textbooks so you can read and edit their text and add descriptions
+to their pictures.</p>
+<ul>
+  <li><strong>DAISY 3 (NISO Z39.86) and NIMAS</strong> — choose <strong>File &rsaquo; Open</strong> and pick the package file
+      (<kbd>.opf</kbd>) of the book; its DTBook text and pictures are in the same folder. A ZIP file holding a book opens too.</li>
+  <li><strong>DAISY 2.02</strong> — pick the book's <kbd>ncc.html</kbd>. The text opens in reading order; the audio is not kept.</li>
+</ul>
+<p>The structure stays as the book has it: heading levels, nested lists, tables with their header rows, pictures with their
+captions and producer notes, page numbers, notes (as real notes), sidebars, poems, definition lists, block quotes,
+emphasis, links, languages and equations. The book's own parts have styles of their own in the Styles pane (Page Number,
+Sidebar, Producer Note, Poem Line, Definition Term, and so on), and a book is shown one top-level section to a page.</p>
+<p>To describe the pictures, use <strong>Format &rsaquo; Describe Image</strong> or <strong>Describe All Images with AI</strong>
+(see <a href="ai_features.html">AI Features</a>). A picture's alt text is saved as its <code>alt</code>, and a long description
+(the paragraph after the picture in the Image Description style) is saved as the picture's producer note
+(<code>prodnote</code>), which is where DAISY and NIMAS books keep descriptions.</p>
+<p>To save, choose <strong>File &rsaquo; Save</strong> or <strong>Save As</strong> with <strong>DAISY 3 and NIMAS Books (*.opf)</strong>.
+It writes the package (<code>name.opf</code>), the DTBook content (<code>name.xml</code>) and the pictures
+(an <code>images</code> folder) into the folder of the file you chose. Saving a book that was opened from its
+<kbd>.opf</kbd> writes it back in place. A DAISY 2.02 book cannot be saved back, because the audio would no longer match
+the text: use Save As and choose another format, such as DAISY 3 and NIMAS. Things a DTBook has no place for are not saved:
+underline, strike-through, colours, fonts, alignment and the audio. Each equation is saved with its text description; the
+fallback picture of an equation that NIMAS also asks for is not made.</p>
 
 <h2 id="print-a-document">Print a document</h2>
 <ul>

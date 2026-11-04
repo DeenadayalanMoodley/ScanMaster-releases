@@ -6,7 +6,7 @@ audio). Run it after changing the lists; the installer includes the result.
 """
 import os
 
-DOCUMENTS = ["smdx", "smf", "txt", "rtf", "html", "htm", "md", "markdown", "docx", "epub", "mobi", "azw3", "azw", "prc", "chm", "odt", "doc", "pptx", "xlsx", "xls"]
+DOCUMENTS = ["smdx", "opf", "txt", "rtf", "html", "htm", "md", "markdown", "docx", "epub", "mobi", "azw3", "azw", "prc", "chm", "odt", "doc", "pptx", "xlsx", "xls"]
 PDF = ["pdf"]
 PICTURES = ["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"]
 
