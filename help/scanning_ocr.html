@@ -31,7 +31,9 @@
 <h2 id="on-this-page">On this page</h2>
 <ul>
 <li><a href="#scan-a-paper-document">Scan a paper document</a></li>
-<li><a href="#capture-from-a-camera">Capture from a camera</a></li>
+<li><a href="#capture-from-a-camera">Capture from a camera</a><ul>
+<li><a href="#automatic-capture">Automatic capture</a></li>
+</ul></li>
 <li><a href="#cleaning-up-scanned-pages">Cleaning up scanned pages</a></li>
 <li><a href="#more-ways-to-scan">More ways to scan</a></li>
 <li><a href="#choosing-the-ocr-engine">Choosing the OCR engine</a></li>
@@ -80,12 +82,28 @@ button becomes <strong>Scan Next Page</strong>; load the next sheet and choose i
 Scan dialog closes, and Scan Master tells you when the scan has finished.</div>
 
 <h2 id="capture-from-a-camera">Capture from a camera</h2>
+<p>A webcam or a document camera takes pictures of pages, and each picture is added to the document as a page.
+Every picture makes a <strong>camera shutter</strong> sound, so you know it was taken (it is one of the
+<a href="speech_navigation.html#hear-formatting-with-earcons">earcons</a>; choose or turn off its sound in
+Preferences &rsaquo; Earcons, as &ldquo;Camera shutter&rdquo;).</p>
 <ol>
   <li>Choose <strong>Scan &rsaquo; Capture from Camera…</strong> (<kbd>Ctrl+Shift+C</kbd>).</li>
-  <li>Pick your camera and aim it at the page.</li>
-  <li>Click <strong>Capture</strong>, then <strong>Insert</strong>. The image is cleaned up (if you turned on any
-      page clean-up, see below) and read by OCR, and added as a new page.</li>
+  <li>Pick your <strong>Camera</strong> and aim it at the page.</li>
+  <li>Choose where the pages go in <strong>Place pages</strong>: after the current page, before it, at the beginning, or
+      <strong>at the end</strong> (the usual choice for a book). Tick <strong>Run OCR on each picture</strong> if you want the
+      text; without it, the page holds the picture.</li>
+  <li>Press <strong>Take Picture</strong> (<kbd>Alt+T</kbd>) when the page is ready. The picture is cleaned up (if you turned on
+      any page clean-up, see below), read by OCR if you asked, and added as a new page, and Scan Master says &ldquo;Page 4
+      added.&rdquo; There is no Insert step.</li>
 </ol>
+<h3 id="automatic-capture">Automatic capture</h3>
+<p>Tick <strong>Automatic: take each picture when the page has been still for a second</strong> to scan a book without touching
+the keyboard. Scan Master watches the camera; as soon as nothing has moved for a second, it takes the picture. Turn the page,
+take your hand away, and the new page is taken when it settles. A page left lying there is taken once, not over and over, and
+nothing is taken while a hand or a page is moving. Take Picture still works in automatic mode. Untick the box to go back to
+taking each picture yourself. The choice is remembered for next time. The camera is released when you close the dialog.</p>
+<p>Cleaning up and OCR run in the background, so you can turn to the next page straight away; the pages are added in the order
+they were taken.</p>
 
 <h2 id="cleaning-up-scanned-pages">Cleaning up scanned pages</h2>
 <p><strong>Tools &rsaquo; Preferences &rsaquo; Scanning</strong>, under <strong>Page clean-up</strong>, turns on

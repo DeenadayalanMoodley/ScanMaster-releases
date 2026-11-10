@@ -818,7 +818,7 @@ fn on_page_done(hwnd: HWND) {
 /// 0-based index. The OCR text becomes the page's paragraphs; a page with
 /// no text (Scan Only, or OCR found nothing) gets the image inline so it
 /// isn't empty.
-fn insert_scanned_page(editor: &dyn crate::editor_backend::EditorBackend, page: &ScannedPage, position: InsertPosition) -> usize {
+pub(crate) fn insert_scanned_page(editor: &dyn crate::editor_backend::EditorBackend, page: &ScannedPage, position: InsertPosition) -> usize {
     use crate::editor_backend::SelectionRange;
     use crate::page_manager;
     let text = page.ocr_text.lines().map(str::trim_end).collect::<Vec<_>>().join("\r\n");

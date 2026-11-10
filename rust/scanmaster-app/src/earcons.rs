@@ -66,12 +66,13 @@ pub(crate) const EVENTS: &[Event] = &[
     ev("char_style", "Character style (speaker) changes", ""),
     ev("equation", "Equation", ""),
     ev("image", "Picture", "Shutter"),
+    ev("camera_shutter", "Camera shutter (a picture is taken from the camera)", "Camera shutter"),
 ];
 
 /// The events the Essentials preset keeps (the rest are silent in it).
 const ESSENTIALS: &[&str] = &[
     "comment", "comment_line", "bookmark", "bookmark_line", "heading_1", "heading_2", "heading_3", "heading_4",
-    "heading_5", "heading_6", "list_on", "list_off", "table_on", "table_off", "link_on", "image",
+    "heading_5", "heading_6", "list_on", "list_off", "table_on", "table_off", "link_on", "image", "camera_shutter",
 ];
 
 pub(crate) const BUILT_IN_PRESETS: &[&str] = &["Standard", "Essentials"];
@@ -161,6 +162,8 @@ const SYNTHS: &[Synth] = &[
     s("Chord down", Wave::Sine, &[(784.0, 0.035), (659.0, 0.035), (523.0, 0.06)], false, 0.2),
     s("Trill", Wave::Sine, &[(1319.0, 0.03), (1480.0, 0.03), (1319.0, 0.03), (1480.0, 0.03)], false, 0.16),
     s("Shutter", Wave::Noise, &[(1.0, 0.03), (0.0, 0.03), (1.0, 0.03)], false, 0.12),
+    // A camera: a sharp click as the shutter opens, a short gap, a softer one as it closes.
+    s("Camera shutter", Wave::Noise, &[(1.0, 0.012), (0.0, 0.055), (0.7, 0.02)], false, 0.32),
     s("Knock", Wave::Pluck, &[(180.0, 0.06)], false, 0.35),
     s("Step 1", Wave::Triangle, &[(1047.0, 0.07)], false, 0.2),
     s("Step 2", Wave::Triangle, &[(932.0, 0.07)], false, 0.2),
