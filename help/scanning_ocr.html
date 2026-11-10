@@ -32,6 +32,8 @@
 <ul>
 <li><a href="#scan-a-paper-document">Scan a paper document</a></li>
 <li><a href="#capture-from-a-camera">Capture from a camera</a><ul>
+<li><a href="#camera-page-edges">Page edges</a></li>
+<li><a href="#camera-ocr">Choosing how the text is read</a></li>
 <li><a href="#automatic-capture">Automatic capture</a></li>
 </ul></li>
 <li><a href="#cleaning-up-scanned-pages">Cleaning up scanned pages</a></li>
@@ -92,10 +94,33 @@ Preferences &rsaquo; Earcons, as &ldquo;Camera shutter&rdquo;).</p>
   <li>Choose where the pages go in <strong>Place pages</strong>: after the current page, before it, at the beginning, or
       <strong>at the end</strong> (the usual choice for a book). Tick <strong>Run OCR on each picture</strong> if you want the
       text; without it, the page holds the picture.</li>
+  <li>Leave <strong>Detect page edges</strong> ticked to have each picture cut to the page and straightened (see below).</li>
+  <li>To read the text, tick <strong>Run OCR on each picture</strong> and choose the <strong>OCR engine</strong> and
+      <strong>OCR language</strong>, as in the Scan dialog (see below).</li>
   <li>Press <strong>Take Picture</strong> (<kbd>Alt+T</kbd>) when the page is ready. The picture is cleaned up (if you turned on
       any page clean-up, see below), read by OCR if you asked, and added as a new page, and Scan Master says &ldquo;Page 4
       added.&rdquo; There is no Insert step.</li>
 </ol>
+<h3 id="camera-page-edges">Page edges</h3>
+<p>With <strong>Detect page edges</strong> ticked, Scan Master finds the page in each picture (the white paper against the
+darker desk or mat) and cuts the picture to it. A page that is turned, or photographed at an angle, comes out as an upright
+rectangle. This happens before the clean-up in Preferences &rsaquo; Scanning and before the text is read. If no page outline is
+found (for example a page that fills the whole picture, or white paper on a white desk), the whole picture is used and the
+status line says so.</p>
+<h3 id="camera-ocr">Choosing how the text is read</h3>
+<p>Under <strong>Run OCR on each picture</strong>:</p>
+<ul>
+  <li><strong>OCR engine</strong>: Windows OCR, Tesseract, PaddleOCR, the Mistral OCR, Mathpix and Datalab cloud services, or
+      <strong>AI vision</strong>, where an AI model reads the picture. AI vision uses the provider and model chosen for OCR in
+      Preferences &rsaquo; AI Tasks, which must be able to see pictures. An engine that is not installed, or has no key, tells you
+      when you choose it.</li>
+  <li><strong>OCR language</strong>: the languages the engine has installed. The cloud services and AI vision find the language
+      themselves.</li>
+  <li><strong>Proofread the text with AI</strong>: an AI model corrects what OCR got wrong.</li>
+  <li><strong>If a picture has no text, describe it with AI</strong>: a photograph or drawing gets a description instead.</li>
+</ul>
+<p>The AI choices need AI turned on in Preferences &rsaquo; AI. Nothing is sent anywhere unless you choose a cloud service or an AI
+option.</p>
 <h3 id="automatic-capture">Automatic capture</h3>
 <p>Tick <strong>Automatic: take each picture when the page has been still for a second</strong> to scan a book without touching
 the keyboard. Scan Master watches the camera; as soon as nothing has moved for a second, it takes the picture. Turn the page,

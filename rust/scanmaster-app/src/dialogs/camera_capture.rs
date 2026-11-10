@@ -10,11 +10,17 @@
 //!   page left lying there is taken once. Take Picture still works as well.
 //!
 //! Every picture makes the camera shutter earcon (`camera_shutter`, one of
-//! Preferences > Earcons' events), is cleaned up as Preferences > Scanning
-//! says (a book spread can become two pages), has OCR run on it if asked, and
-//! is added as a page the way a scanned page is, at the place chosen: after
-//! the current page, before it, at the beginning or at the end. Cleaning up and
-//! OCR run on a worker thread, so the camera is watched for the next page
+//! Preferences > Earcons' events), is cut to the page and straightened if
+//! "Detect page edges" is on, is cleaned up as Preferences > Scanning says (a
+//! book spread can become two pages), has its text read if asked, and is added
+//! as a page the way a scanned page is, at the place chosen: after the current
+//! page, before it, at the beginning or at the end.
+//!
+//! Reading the text is chosen as in the Scan dialog: the OCR engine (Windows
+//! OCR, Tesseract, PaddleOCR, the Mistral, Mathpix and Datalab cloud services,
+//! or an AI model that reads the picture), its language, and the AI help: proofread
+//! the text, and describe a picture that has no text. Cutting, cleaning up and
+//! reading run on a worker thread, so the camera is watched for the next page
 //! meanwhile.
 
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -44,6 +50,14 @@ pub(crate) const CC_ID_STATUS: i32 = 5705;
 pub(crate) const CC_ID_AUTO_CHECK: i32 = 5707;
 pub(crate) const CC_ID_PLACE_LABEL: i32 = 5708;
 pub(crate) const CC_ID_PLACE_COMBO: i32 = 5709;
+pub(crate) const CC_ID_EDGES_CHECK: i32 = 5710;
+pub(crate) const CC_ID_ENGINE_LABEL: i32 = 5711;
+pub(crate) const CC_ID_ENGINE_COMBO: i32 = 5712;
+pub(crate) const CC_ID_LANG_LABEL: i32 = 5713;
+pub(crate) const CC_ID_LANG_COMBO: i32 = 5714;
+pub(crate) const CC_ID_AI_GROUP: i32 = 5715;
+pub(crate) const CC_ID_PROOFREAD_CHECK: i32 = 5716;
+pub(crate) const CC_ID_DESCRIBE_CHECK: i32 = 5717;
 pub(crate) const CC_ID_CLOSE_BTN: i32 = 2;
 
 /// A page has been processed: the UI thread adds it to the document.
@@ -54,12 +68,92 @@ const WATCH_MS: u32 = 200;
 /// How long the picture must be still before the photo is taken, in seconds.
 const STILL_SECONDS: f64 = 1.0;
 
-/// A picture to clean up, read and add as a page.
+/// How the text of a picture is read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Engine {
+    Windows,
+    Tesseract,
+    Paddle,
+    Mistral,
+    Mathpix,
+    Datalab,
+    /// An AI model reads the picture (the provider set for OCR in Preferences > AI Tasks).
+    Ai,
+}
+
+const ENGINES: &[(Engine, &str)] = &[
+    (Engine::Windows, "Windows OCR"),
+    (Engine::Tesseract, "Tesseract"),
+    (Engine::Paddle, "PaddleOCR"),
+    (Engine::Mistral, "Mistral OCR (cloud)"),
+    (Engine::Mathpix, "Mathpix (cloud)"),
+    (Engine::Datalab, "Datalab (cloud)"),
+    (Engine::Ai, "AI vision: an AI model reads the picture"),
+];
+
+impl Engine {
+    fn scanner_engine(self) -> OcrEngine {
+        match self {
+            Engine::Tesseract => OcrEngine::Tesseract,
+            Engine::Paddle => OcrEngine::Paddle,
+            Engine::Mistral => OcrEngine::MistralOcr,
+            Engine::Mathpix => OcrEngine::Mathpix,
+            Engine::Datalab => OcrEngine::Datalab,
+            _ => OcrEngine::Windows,
+        }
+    }
+
+    /// Whether the engine is told the language (the cloud services and the AI work it out).
+    fn uses_language(self) -> bool {
+        matches!(self, Engine::Windows | Engine::Tesseract | Engine::Paddle)
+    }
+
+    /// The name the installed languages are listed under.
+    fn language_list(self) -> &'static str {
+        match self {
+            Engine::Tesseract => "Tesseract",
+            Engine::Paddle => "PaddleOCR",
+            _ => "Windows OCR",
+        }
+    }
+}
+
+/// Why the engine cannot be used now, if it cannot.
+fn engine_unavailable(engine: Engine) -> Option<String> {
+    let missing = |k: &str| super::pdf_import::cloud_ocr_setting(k).is_empty();
+    match engine {
+        Engine::Windows if !crate::ocr_windows::is_available() => Some("Windows OCR is not available on this computer.".into()),
+        Engine::Tesseract if !crate::ocr_tesseract::is_available() => Some("Tesseract is not installed. Choose another OCR engine.".into()),
+        Engine::Paddle if !crate::ocr_paddle::is_available() => Some("PaddleOCR is not installed. Install it from Tools > Plugin Manager, or choose another OCR engine.".into()),
+        Engine::Mistral if missing("prefs.ocr_mistral_key") => Some("Mistral OCR needs an API key: add it in Preferences > API Keys.".into()),
+        Engine::Mathpix if missing("prefs.ocr_mathpix_app_id") || missing("prefs.ocr_mathpix_app_key") => Some("Mathpix needs an app ID and key: add them in Preferences > API Keys.".into()),
+        Engine::Datalab if missing("prefs.ocr_datalab_key") => Some("Datalab needs an API key: add it in Preferences > API Keys.".into()),
+        Engine::Ai => match crate::ai_tasks::configured(crate::ai_tasks::AiTask::Ocr) {
+            Ok(c) if c.vision => None,
+            Ok(c) => Some(format!("{} can't read pictures. Choose a model that can see for OCR in Preferences > AI Tasks.", c.provider_name)),
+            Err(e) => Some(e),
+        },
+        _ => None,
+    }
+}
+
+/// How a picture's text is read, as the dialog had it when the picture was taken.
+#[derive(Clone)]
+struct OcrJob {
+    engine: Engine,
+    lang: String,
+    keys: CloudOcrKeys,
+    proofread: bool,
+    describe: bool,
+}
+
+/// A picture to cut to the page, clean up, read and add as a page.
 struct Job {
     hwnd_raw: usize,
     bytes: Vec<u8>,
+    edges: bool,
     processing: crate::image_processing::ScanProcessing,
-    ocr: Option<(OcrEngine, String, CloudOcrKeys)>,
+    ocr: Option<OcrJob>,
 }
 
 static JOBS: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
@@ -88,6 +182,16 @@ pub(crate) fn show_camera_capture_dialog(hwnd_owner: HWND) {
         .unwrap_or(false);
     set_checked(hwnd, CC_ID_OCR_CHECK, db.as_ref().map_or(default_ocr, |db| db.get_setting_bool("prefs.camera_ocr", default_ocr)));
     set_checked(hwnd, CC_ID_AUTO_CHECK, false);
+    set_checked(hwnd, CC_ID_EDGES_CHECK, db.as_ref().is_none_or(|db| db.get_setting_bool("prefs.camera_edges", true)));
+    set_combo(hwnd, CC_ID_ENGINE_COMBO, db.as_ref().map_or(0, |db| db.get_setting_int("prefs.camera_engine", 0)).clamp(0, ENGINES.len() as i32 - 1) as usize);
+    set_checked(hwnd, CC_ID_PROOFREAD_CHECK, db.as_ref().is_some_and(|db| db.get_setting_bool("prefs.camera_proofread", db.get_setting_bool("prefs.ai_proofread_ocr_default", false))));
+    set_checked(hwnd, CC_ID_DESCRIBE_CHECK, db.as_ref().is_some_and(|db| db.get_setting_bool("prefs.camera_describe", db.get_setting_bool("prefs.ai_describe_images_default", false))));
+    fill_languages(hwnd, db.as_ref().and_then(|db| db.get_setting("prefs.camera_lang")).as_deref());
+    // An engine that is not ready is not switched on silently: the reason is shown when OCR is ticked.
+    if get_checked(hwnd, CC_ID_OCR_CHECK) && selected_engine(hwnd).is_some_and(|e| engine_unavailable(e).is_some()) {
+        set_checked(hwnd, CC_ID_OCR_CHECK, false);
+    }
+    update_ocr_controls(hwnd);
     set_combo(hwnd, CC_ID_PLACE_COMBO, db.as_ref().map_or(3, |db| db.get_setting_int("prefs.camera_place", 3)).clamp(0, 3) as usize);
     refresh_cameras(hwnd);
     framework::place_dialog(hwnd);
@@ -161,7 +265,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let static_class = framework::to_wide("STATIC");
     let button_class = framework::to_wide("BUTTON");
     let combobox_class = framework::to_wide("COMBOBOX");
-    let combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003; // CBS_DROPDOWNLIST
+    let combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 | 0x0020_0000; // CBS_DROPDOWNLIST | WS_VSCROLL
 
     // Created in tab order, each label just before what it names.
     framework::control(hwnd, instance, &static_class, "&Camera:", 0, 12, 14, 70, 18, 0);
@@ -180,26 +284,106 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
         20,
         CC_ID_AUTO_CHECK,
     );
-    framework::control(hwnd, instance, &button_class, "Run &OCR on each picture", framework::CHECKBOX_STYLE, 12, 70, 300, 20, CC_ID_OCR_CHECK);
+    framework::control(hwnd, instance, &button_class, "Detect page &edges: cut each picture to the page and straighten it", framework::CHECKBOX_STYLE, 12, 68, 470, 20, CC_ID_EDGES_CHECK);
 
     framework::control(hwnd, instance, &static_class, "&Place pages:", 0, 12, 100, 90, 18, CC_ID_PLACE_LABEL);
     let place = framework::control(hwnd, instance, &combobox_class, "", combo_style, 106, 96, 220, 200, CC_ID_PLACE_COMBO);
     for item in ["After the current page", "Before the current page", "At the beginning", "At the end"] {
-        let wide = framework::to_wide(item);
-        unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-                place,
-                windows::Win32::UI::WindowsAndMessaging::CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(wide.as_ptr() as isize)),
-            );
-        }
+        add_combo_item(place, item);
     }
 
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 132, 470, 100, CC_ID_STATUS);
+    framework::control(hwnd, instance, &button_class, "Run &OCR on each picture", framework::CHECKBOX_STYLE, 12, 130, 300, 20, CC_ID_OCR_CHECK);
+    framework::control(hwnd, instance, &static_class, "OCR en&gine:", 0, 30, 158, 76, 18, CC_ID_ENGINE_LABEL);
+    let engine = framework::control(hwnd, instance, &combobox_class, "", combo_style, 110, 154, 374, 220, CC_ID_ENGINE_COMBO);
+    for (_, label) in ENGINES {
+        add_combo_item(engine, label);
+    }
+    framework::control(hwnd, instance, &static_class, "OCR &language:", 0, 30, 188, 80, 18, CC_ID_LANG_LABEL);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 110, 184, 220, 220, CC_ID_LANG_COMBO);
+    framework::control(hwnd, instance, &button_class, "AI assistance", framework::GROUPBOX_STYLE, 12, 216, 472, 74, CC_ID_AI_GROUP);
+    framework::control(hwnd, instance, &button_class, "Proo&fread the text with AI", framework::CHECKBOX_STYLE, 24, 234, 300, 20, CC_ID_PROOFREAD_CHECK);
+    framework::control(hwnd, instance, &button_class, "If a picture has no text, de&scribe it with AI", framework::CHECKBOX_STYLE, 24, 258, 400, 20, CC_ID_DESCRIBE_CHECK);
 
-    framework::control(hwnd, instance, &button_class, "&Take Picture", framework::DEFAULT_PUSHBUTTON_STYLE, 12, 250, 110, 26, CC_ID_CAPTURE_BTN);
-    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 392, 250, 90, 26, CC_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 300, 472, 84, CC_ID_STATUS);
+
+    framework::control(hwnd, instance, &button_class, "&Take Picture", framework::DEFAULT_PUSHBUTTON_STYLE, 12, 396, 110, 26, CC_ID_CAPTURE_BTN);
+    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 394, 396, 90, 26, CC_ID_CLOSE_BTN);
+}
+
+fn add_combo_item(combo: HWND, text: &str) {
+    let wide = framework::to_wide(text);
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+            combo,
+            windows::Win32::UI::WindowsAndMessaging::CB_ADDSTRING,
+            Some(WPARAM(0)),
+            Some(LPARAM(wide.as_ptr() as isize)),
+        );
+    }
+}
+
+fn selected_engine(hwnd: HWND) -> Option<Engine> {
+    ENGINES.get(get_combo(hwnd, CC_ID_ENGINE_COMBO)).map(|(e, _)| *e)
+}
+
+/// The languages the chosen engine offers (the installed ones), with `wanted` (a code) chosen if it is there, else English.
+fn fill_languages(hwnd: HWND, wanted: Option<&str>) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT, CB_SETCURSEL};
+    let engine = selected_engine(hwnd).unwrap_or(Engine::Windows);
+    let codes = crate::language_packs::installed_codes_for_engine(engine.language_list());
+    unsafe {
+        let Ok(combo) = GetDlgItem(Some(hwnd), CC_ID_LANG_COMBO) else { return };
+        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+        for (code, display) in &codes {
+            add_combo_item(combo, &crate::language_packs::combo_label(code, display));
+        }
+        let english = |c: &str| matches!(c.to_ascii_lowercase().as_str(), "en" | "eng" | "en-us" | "en-gb");
+        let index = wanted
+            .and_then(|w| codes.iter().position(|(c, _)| c.eq_ignore_ascii_case(w)))
+            .or_else(|| codes.iter().position(|(c, _)| english(c)))
+            .unwrap_or(0);
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(index)), Some(LPARAM(0)));
+    }
+}
+
+fn selected_language(hwnd: HWND) -> String {
+    let code = crate::language_packs::code_from_combo_label(&framework::get_control_text(unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), CC_ID_LANG_COMBO).unwrap_or_default()
+    }));
+    if code.trim().is_empty() { "en".to_string() } else { code }
+}
+
+/// What can be chosen depends on whether text is read, and on the engine.
+fn update_ocr_controls(hwnd: HWND) {
+    let on = get_checked(hwnd, CC_ID_OCR_CHECK);
+    let engine = selected_engine(hwnd).unwrap_or(Engine::Windows);
+    set_enabled(hwnd, CC_ID_ENGINE_COMBO, on);
+    set_enabled(hwnd, CC_ID_LANG_COMBO, on && engine.uses_language());
+    set_enabled(hwnd, CC_ID_PROOFREAD_CHECK, on);
+    set_enabled(hwnd, CC_ID_DESCRIBE_CHECK, on);
+}
+
+/// After OCR is ticked or the engine changed: says why if the engine cannot be used, and switches OCR off.
+fn check_engine_ready(hwnd: HWND) {
+    if !get_checked(hwnd, CC_ID_OCR_CHECK) {
+        return;
+    }
+    if let Some(why) = selected_engine(hwnd).and_then(engine_unavailable) {
+        set_checked(hwnd, CC_ID_OCR_CHECK, false);
+        update_ocr_controls(hwnd);
+        set_text(hwnd, CC_ID_STATUS, &why);
+        let _ = crate::show_message_box(hwnd, &why, "Capture from Camera");
+        return;
+    }
+    // Describing a picture that has no text needs an AI model that can see.
+    if get_checked(hwnd, CC_ID_DESCRIBE_CHECK) {
+        if let Err(why) = crate::ai_describe::configured().and_then(|c| if c.vision { Ok(()) } else { Err(format!("{} can't read pictures.", c.provider_name)) }) {
+            set_checked(hwnd, CC_ID_DESCRIBE_CHECK, false);
+            let text = format!("Describing a picture with no text is off: {why}");
+            set_text(hwnd, CC_ID_STATUS, &text);
+            let _ = crate::show_message_box(hwnd, &text, "Capture from Camera");
+        }
+    }
 }
 
 fn refresh_cameras(hwnd: HWND) {
@@ -299,20 +483,26 @@ fn take_picture(hwnd: HWND, automatic: bool) {
     match photo {
         Ok(bytes) => {
             WATCHER.with(|w| w.borrow_mut().photo_taken());
-            let ocr = get_checked(hwnd, CC_ID_OCR_CHECK).then(|| {
-                let (engine, lang) = crate::preferences_db_for_dialogs()
-                    .map(|db| {
-                        let engine = db.get_setting("prefs.scan_ocr_engine").or_else(|| db.get_setting("prefs.ocr_engine")).unwrap_or_else(|| "windows".to_string());
-                        let lang = db.get_setting("prefs.scan_ocr_lang").or_else(|| db.get_setting("prefs.ocr_lang")).unwrap_or_else(|| "en".to_string());
-                        (OcrEngine::from_str(&engine), lang)
-                    })
-                    .unwrap_or((OcrEngine::Windows, "en".to_string()));
-                (engine, lang, CloudOcrKeys::load())
+            let ocr = get_checked(hwnd, CC_ID_OCR_CHECK).then(|| OcrJob {
+                engine: selected_engine(hwnd).unwrap_or(Engine::Windows),
+                lang: selected_language(hwnd),
+                keys: CloudOcrKeys::load(),
+                proofread: get_checked(hwnd, CC_ID_PROOFREAD_CHECK),
+                describe: get_checked(hwnd, CC_ID_DESCRIBE_CHECK),
             });
-            let job = Job { hwnd_raw: hwnd.0 as usize, bytes, processing: crate::image_processing::ScanProcessing::load(), ocr };
+            let job = Job {
+                hwnd_raw: hwnd.0 as usize,
+                bytes,
+                edges: get_checked(hwnd, CC_ID_EDGES_CHECK),
+                processing: crate::image_processing::ScanProcessing::load(),
+                ocr,
+            };
             let sender = JOBS.get_or_init(|| {
                 let (tx, rx) = mpsc::channel::<Job>();
                 std::thread::spawn(move || {
+                    unsafe {
+                        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+                    }
                     // One at a time, so pages arrive in the order they were taken.
                     for job in rx {
                         run_job(job);
@@ -330,31 +520,71 @@ fn take_picture(hwnd: HWND, automatic: bool) {
     }
 }
 
-/// On the worker thread: cleans the picture up (a book spread can become two pages), reads it if asked, and
-/// hands the pages back to the UI thread.
+/// Whether reading found text worth keeping (a few letters or figures at least).
+fn has_text(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphanumeric()).count() >= 3
+}
+
+/// The text of one picture, read the way `o` says; what went wrong is added to `notes`.
+fn read_picture(o: &OcrJob, bytes: &[u8], notes: &mut Vec<String>) -> String {
+    let read = match o.engine {
+        Engine::Ai => crate::ai_tasks::configured(crate::ai_tasks::AiTask::Ocr).and_then(|c| crate::ai_describe::read_text(&c, bytes, &o.lang)),
+        e => crate::scanner::recognize_image(e.scanner_engine(), bytes, &o.lang, &o.keys),
+    };
+    let mut text = match read {
+        Ok(t) => t,
+        Err(e) => {
+            notes.push(format!("Reading the text failed: {e}."));
+            String::new()
+        }
+    };
+    if o.proofread && has_text(&text) {
+        if let Some(db) = crate::preferences_db_for_dialogs() {
+            let opt = crate::ocr_proofreader::ProofreadOptions { fix_errors: true, preserve_layout: false, describe_images: false, language: &o.lang };
+            text = crate::ocr_proofreader::proofread_page(&db, &text, bytes, &opt).text;
+        }
+    }
+    if o.describe && !has_text(&text) {
+        let described = crate::ai_describe::configured().and_then(|c| {
+            crate::ai_describe::describe(&c, &crate::ai_describe::descriptions(), bytes, None, scanmaster_core::image_classes::Length::Long, "")
+        });
+        match described {
+            Ok((_, description)) => text = super::image_import::plain_text(&description),
+            Err(e) => notes.push(format!("The picture has no text, and it could not be described: {e}")),
+        }
+    }
+    text
+}
+
+/// On the worker thread: cuts the picture to the page, cleans it up (a book spread can become two pages), reads
+/// it if asked, and hands the pages back to the UI thread.
 fn run_job(job: Job) {
+    let mut notes: Vec<String> = Vec::new();
+    let mut bytes = job.bytes.clone();
+    if job.edges {
+        match crate::image_processing::crop_to_page(&bytes) {
+            Ok(Some(cut)) => bytes = cut,
+            Ok(None) => notes.push("No page edges were found, so the whole picture was used.".to_string()),
+            Err(e) => notes.push(format!("Page edges could not be found: {e}.")),
+        }
+    }
     let images = if job.processing.any() {
-        match job.processing.process(&job.bytes, None) {
+        match job.processing.process(&bytes, None) {
             Ok(images) if !images.is_empty() => images,
-            _ => vec![job.bytes.clone()],
+            _ => vec![bytes.clone()],
         }
     } else {
-        vec![job.bytes.clone()]
+        vec![bytes.clone()]
     };
     let mut pages = Vec::new();
-    for bytes in images {
-        let mut text = String::new();
-        if let Some((engine, lang, keys)) = &job.ocr {
-            match crate::scanner::recognize_image(*engine, &bytes, lang, keys) {
-                Ok(t) => text = t,
-                Err(e) => {
-                    if let Ok(mut s) = STATUS_FROM_WORKER.lock() {
-                        *s = Some(format!("OCR failed: {e}. The picture was added without its text."));
-                    }
-                }
-            }
+    for image in images {
+        let text = job.ocr.as_ref().map(|o| read_picture(o, &image, &mut notes)).unwrap_or_default();
+        pages.push(ScannedPage::new(image, &text));
+    }
+    if !notes.is_empty() {
+        if let Ok(mut s) = STATUS_FROM_WORKER.lock() {
+            *s = Some(notes.join(" "));
         }
-        pages.push(ScannedPage::new(bytes, &text));
     }
     if let Ok(mut ready) = READY.lock() {
         ready.extend(pages);
@@ -450,6 +680,11 @@ fn close_dialog(hwnd: HWND) {
         let _ = db.set_setting_bool("prefs.camera_auto", get_checked(hwnd, CC_ID_AUTO_CHECK));
         let _ = db.set_setting_bool("prefs.camera_ocr", get_checked(hwnd, CC_ID_OCR_CHECK));
         let _ = db.set_setting_int("prefs.camera_place", get_combo(hwnd, CC_ID_PLACE_COMBO) as i32);
+        let _ = db.set_setting_bool("prefs.camera_edges", get_checked(hwnd, CC_ID_EDGES_CHECK));
+        let _ = db.set_setting_int("prefs.camera_engine", get_combo(hwnd, CC_ID_ENGINE_COMBO) as i32);
+        let _ = db.set_setting_bool("prefs.camera_proofread", get_checked(hwnd, CC_ID_PROOFREAD_CHECK));
+        let _ = db.set_setting_bool("prefs.camera_describe", get_checked(hwnd, CC_ID_DESCRIBE_CHECK));
+        let _ = db.set_setting("prefs.camera_lang", &selected_language(hwnd));
     }
     framework::hide_dialog(hwnd);
 }
@@ -499,6 +734,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if get_checked(hwnd, CC_ID_AUTO_CHECK) {
                         start_watching(hwnd);
                     }
+                }
+                CC_ID_OCR_CHECK => {
+                    check_engine_ready(hwnd);
+                    update_ocr_controls(hwnd);
+                }
+                CC_ID_DESCRIBE_CHECK => check_engine_ready(hwnd),
+                CC_ID_ENGINE_COMBO if code == 1 /* CBN_SELCHANGE */ => {
+                    fill_languages(hwnd, None);
+                    update_ocr_controls(hwnd);
+                    check_engine_ready(hwnd);
                 }
                 CC_ID_AUTO_CHECK => {
                     if get_checked(hwnd, CC_ID_AUTO_CHECK) {
@@ -573,4 +818,40 @@ fn get_combo(hwnd: HWND, id: i32) -> usize {
         }
     }
     3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_ids_are_all_different() {
+        let ids = [
+            CC_ID_CAMERA_COMBO, CC_ID_REFRESH_BTN, CC_ID_CAPTURE_BTN, CC_ID_OCR_CHECK, CC_ID_STATUS, CC_ID_AUTO_CHECK, CC_ID_PLACE_LABEL,
+            CC_ID_PLACE_COMBO, CC_ID_EDGES_CHECK, CC_ID_ENGINE_LABEL, CC_ID_ENGINE_COMBO, CC_ID_LANG_LABEL, CC_ID_LANG_COMBO, CC_ID_AI_GROUP,
+            CC_ID_PROOFREAD_CHECK, CC_ID_DESCRIBE_CHECK, CC_ID_CLOSE_BTN,
+        ];
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len());
+    }
+
+    #[test]
+    fn every_engine_is_listed_once_and_only_local_ones_take_a_language() {
+        let mut seen: Vec<Engine> = Vec::new();
+        for (e, label) in ENGINES {
+            assert!(!seen.contains(e) && !label.is_empty());
+            seen.push(*e);
+        }
+        assert!(Engine::Tesseract.uses_language() && !Engine::Mistral.uses_language() && !Engine::Ai.uses_language());
+        assert_eq!(Engine::Paddle.language_list(), "PaddleOCR");
+        assert_eq!(Engine::Datalab.scanner_engine(), OcrEngine::Datalab);
+    }
+
+    #[test]
+    fn a_few_letters_count_as_text_and_noise_does_not() {
+        assert!(has_text("Hello") && has_text(" 421 "));
+        assert!(!has_text(" .. - ") && !has_text("ab"));
+    }
 }

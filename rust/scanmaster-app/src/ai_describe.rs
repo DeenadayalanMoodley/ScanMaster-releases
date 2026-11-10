@@ -60,6 +60,23 @@ fn ask_image(c: &Configured, system: &str, user: String, image: &[u8], max_token
     p.complete_with_images(&req, &[image.to_vec()], &c.cfg).map(|r| r.trim().to_string()).map_err(|e| e.to_string())
 }
 
+const READ_SYSTEM: &str = "You are an OCR engine. You read the text in images exactly as it is written, without adding, correcting or commenting on anything.";
+
+/// Has the model read the text of a page picture (AI vision OCR): the text in reading order, paragraphs
+/// separated by a blank line, headings on their own lines, table rows one to a line. Empty when the
+/// picture has no text.
+pub(crate) fn read_text(c: &Configured, image: &[u8], language: &str) -> Result<String, String> {
+    if !c.vision {
+        return Err(format!("{} can't read images. Choose a vision-capable model for OCR in Tools > Preferences > AI Tasks.", c.provider_name));
+    }
+    let hint = if language.trim().is_empty() { String::new() } else { format!(" The text is probably in the language with code \"{}\".", language.trim()) };
+    let prompt = format!(
+        "Transcribe all the text in this picture of a page, in reading order. Separate paragraphs with a blank line, put each heading on its own line, and write a table with one row to a line and the cells separated by a tab. Do not describe the picture, add comments or use Markdown symbols.{hint} If there is no text at all, reply with exactly NO TEXT. Reply with the transcription only."
+    );
+    let reply = ask_image(c, READ_SYSTEM, prompt, image, 8192)?;
+    Ok(if reply.trim().eq_ignore_ascii_case("NO TEXT") { String::new() } else { reply })
+}
+
 /// Asks which type an image is; the type's path ("Chart > Bar chart") or
 /// None when the model can't place it.
 pub(crate) fn classify(c: &Configured, d: &ImageDescriptions, image: &[u8]) -> Result<Option<String>, String> {

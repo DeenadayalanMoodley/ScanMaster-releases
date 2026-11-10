@@ -530,6 +530,149 @@ fn convert_to_black_and_white(img: &RgbImage) -> RgbImage {
     RgbImage::from_fn(img.width(), img.height(), |x, y| if g.get_pixel(x, y)[0] > level { WHITE } else { Rgb([0, 0, 0]) })
 }
 
+// ---------------------------------------------------------------------------
+// Page edges for a camera picture
+// ---------------------------------------------------------------------------
+
+/// The page in a photo, as its corners (top-left, top-right, bottom-right,
+/// bottom-left, in image pixels): the page is found as the big bright area
+/// against a darker desk or mat; failing that, as the biggest outline drawn
+/// by the edges in the picture. None when no page-shaped outline is found.
+pub(crate) fn find_page_corners(img: &RgbImage) -> Option<[(f32, f32); 4]> {
+    let (small, f) = shrink(img, 640);
+    let g = gray(&small);
+    let (w, h) = (g.width() as f64, g.height() as f64);
+    // 1. The bright region: paper against something darker.
+    let level = imageproc::contrast::otsu_level(&g);
+    let bright = GrayImage::from_fn(g.width(), g.height(), |x, y| if g.get_pixel(x, y)[0] > level { Luma([255]) } else { Luma([0]) });
+    let bright = imageproc::morphology::close(&bright, imageproc::distance_transform::Norm::LInf, 4);
+    let bright = imageproc::morphology::open(&bright, imageproc::distance_transform::Norm::LInf, 3);
+    if let Some(q) = page_quad_of(&bright, w, h, None) {
+        return Some(q.map(|(x, y)| (x / f, y / f)));
+    }
+    // 2. The edges: the biggest outline that has paper inside it.
+    let edges = imageproc::morphology::close(&edge_map(&small), imageproc::distance_transform::Norm::LInf, 3);
+    page_quad_of(&edges, w, h, Some(&g)).map(|q| q.map(|(x, y)| (x / f, y / f)))
+}
+
+/// The biggest outline of `mask` that is a convex four-cornered shape of a sensible size, as ordered corners.
+fn page_quad_of(mask: &GrayImage, w: f64, h: f64, check_inside: Option<&GrayImage>) -> Option<[(f32, f32); 4]> {
+    let mut outlines: Vec<(f64, Vec<imageproc::point::Point<i32>>)> =
+        outer_contours(mask).into_iter().map(|c| (polygon_area(&c), c)).filter(|(a, _)| *a >= w * h * 0.2).collect();
+    outlines.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, outline) in outlines.into_iter().take(3) {
+        let hull = imageproc::geometry::convex_hull(outline);
+        let perimeter = imageproc::geometry::arc_length(&hull, true);
+        for epsilon in [0.015, 0.025, 0.04, 0.06] {
+            let corners = imageproc::geometry::approximate_polygon_dp(&hull, epsilon * perimeter, true);
+            if corners.len() != 4 {
+                continue;
+            }
+            let quad = order_corners(&corners.iter().map(|p| (p.x as f32, p.y as f32)).collect::<Vec<_>>());
+            if is_page_shaped(&quad, w, h) && check_inside.is_none_or(|g| paper_inside(g, &quad)) {
+                return Some(quad);
+            }
+        }
+    }
+    None
+}
+
+/// The four corners in clockwise order (on the screen, y down), starting at the top-left-most one.
+fn order_corners(points: &[(f32, f32)]) -> [(f32, f32); 4] {
+    let n = points.len() as f32;
+    let (cx, cy) = (points.iter().map(|p| p.0).sum::<f32>() / n, points.iter().map(|p| p.1).sum::<f32>() / n);
+    let mut sorted = points.to_vec();
+    // With y down, increasing angle goes clockwise.
+    sorted.sort_by(|a, b| (a.1 - cy).atan2(a.0 - cx).total_cmp(&(b.1 - cy).atan2(b.0 - cx)));
+    let start = (0..4).min_by(|&i, &j| (sorted[i].0 + sorted[i].1).total_cmp(&(sorted[j].0 + sorted[j].1))).unwrap_or(0);
+    [sorted[start], sorted[(start + 1) % 4], sorted[(start + 2) % 4], sorted[(start + 3) % 4]]
+}
+
+fn is_page_shaped(q: &[(f32, f32); 4], w: f64, h: f64) -> bool {
+    let dist = |a: (f32, f32), b: (f32, f32)| (((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)) as f64).sqrt();
+    let sides = [dist(q[0], q[1]), dist(q[1], q[2]), dist(q[2], q[3]), dist(q[3], q[0])];
+    if sides.iter().any(|s| *s < 0.15 * w.min(h)) {
+        return false;
+    }
+    // Convex: every turn goes the same way.
+    let mut sign = 0.0f32;
+    for i in 0..4 {
+        let (a, b, c) = (q[i], q[(i + 1) % 4], q[(i + 2) % 4]);
+        let cross = (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0);
+        if sign == 0.0 {
+            sign = cross;
+        } else if cross * sign < 0.0 {
+            return false;
+        }
+    }
+    let area = {
+        let pts: Vec<imageproc::point::Point<i32>> = q.iter().map(|p| imageproc::point::Point::new(p.0 as i32, p.1 as i32)).collect();
+        polygon_area(&pts)
+    };
+    if area < 0.2 * w * h {
+        return false;
+    }
+    // Page-like proportions, not a sliver.
+    let (width, height) = (sides[0].max(sides[2]), sides[1].max(sides[3]));
+    (0.35..=2.8).contains(&(width / height))
+}
+
+/// Whether the inside of the outline is brighter than what is outside it (paper on a desk), or covers nearly all the picture.
+fn paper_inside(g: &GrayImage, q: &[(f32, f32); 4]) -> bool {
+    let inside = |x: f32, y: f32| {
+        let mut sign = 0.0f32;
+        for i in 0..4 {
+            let (a, b) = (q[i], q[(i + 1) % 4]);
+            let cross = (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0);
+            if sign == 0.0 {
+                sign = cross;
+            } else if cross * sign < 0.0 {
+                return false;
+            }
+        }
+        true
+    };
+    let (mut sum_in, mut n_in, mut sum_out, mut n_out) = (0u64, 0u64, 0u64, 0u64);
+    for y in (0..g.height()).step_by(4) {
+        for x in (0..g.width()).step_by(4) {
+            let v = g.get_pixel(x, y)[0] as u64;
+            if inside(x as f32, y as f32) {
+                sum_in += v;
+                n_in += 1;
+            } else {
+                sum_out += v;
+                n_out += 1;
+            }
+        }
+    }
+    if n_in == 0 {
+        return false;
+    }
+    if n_out < n_in / 20 {
+        return true;
+    }
+    sum_in / n_in > sum_out / n_out.max(1) + 15
+}
+
+/// A camera picture cut to the page and straightened to a rectangle (a page
+/// photographed at an angle, or turned on the desk, comes out upright and
+/// square). Returns JPEG bytes, or None when no page was found: the picture is
+/// then best used as it is.
+pub(crate) fn crop_to_page(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("the picture could not be read: {e}"))?.to_rgb8();
+    let Some(corners) = find_page_corners(&img) else { return Ok(None) };
+    let dist = |a: (f32, f32), b: (f32, f32)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+    let w = dist(corners[0], corners[1]).max(dist(corners[3], corners[2])).clamp(1.0, 6000.0);
+    let h = dist(corners[0], corners[3]).max(dist(corners[1], corners[2])).clamp(1.0, 6000.0);
+    let target = [(0.0, 0.0), (w - 1.0, 0.0), (w - 1.0, h - 1.0), (0.0, h - 1.0)];
+    let Some(projection) = Projection::from_control_points(corners, target) else { return Ok(None) };
+    let mut out = RgbImage::from_pixel(w as u32, h as u32, WHITE);
+    imageproc::geometric_transformations::warp_into(&img, &projection, Interpolation::Bilinear, WHITE, &mut out);
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92).encode_image(&out).map_err(|e| e.to_string())?;
+    Ok(Some(jpeg))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,4 +786,62 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(image::load_from_memory(&out[0]).unwrap().as_luma8().is_some());
     }
+    /// A grey desk with a white page on it, tilted, with lines of text.
+    fn page_on_desk(corners: [(f32, f32); 4]) -> RgbImage {
+        let (w, h) = (900u32, 700u32);
+        let mut img = RgbImage::from_pixel(w, h, Rgb([70, 70, 75]));
+        let flat = lined_page(0.0); // 900x1200 white page with text
+        // Map the page's corners onto the quad.
+        let src = [(0.0, 0.0), (899.0, 0.0), (899.0, 1199.0), (0.0, 1199.0)];
+        let projection = Projection::from_control_points(src, corners).unwrap();
+        let mut warped = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
+        let mut mask = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
+        imageproc::geometric_transformations::warp_into(&flat, &projection, Interpolation::Bilinear, Rgb([0, 0, 0]), &mut warped);
+        let white = RgbImage::from_pixel(900, 1200, Rgb([255, 255, 255]));
+        imageproc::geometric_transformations::warp_into(&white, &projection, Interpolation::Nearest, Rgb([0, 0, 0]), &mut mask);
+        for y in 0..h {
+            for x in 0..w {
+                if mask.get_pixel(x, y)[0] > 128 {
+                    img.put_pixel(x, y, *warped.get_pixel(x, y));
+                }
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn a_page_on_a_desk_is_found_and_straightened() {
+        let corners = [(150.0, 60.0), (700.0, 100.0), (730.0, 640.0), (110.0, 600.0)];
+        let img = page_on_desk(corners);
+        let found = find_page_corners(&img).expect("the page");
+        for (f, c) in found.iter().zip(corners) {
+            assert!((f.0 - c.0).abs() < 25.0 && (f.1 - c.1).abs() < 25.0, "corner {f:?} vs {c:?}");
+        }
+        let mut png = Vec::new();
+        DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let cut = crop_to_page(&png).unwrap().expect("a cut page");
+        let out = image::load_from_memory(&cut).unwrap().to_rgb8();
+        // About 550 wide and 540 high, and nearly all paper: the desk is gone.
+        assert!(out.width() > 450 && out.width() < 700 && out.height() > 450 && out.height() < 700, "{}x{}", out.width(), out.height());
+        let bright = out.pixels().filter(|p| p[0] > 150).count() as f64 / (out.width() * out.height()) as f64;
+        assert!(bright > 0.8, "mostly paper: {bright}");
+    }
+
+    #[test]
+    fn a_turned_page_and_a_picture_with_no_page_are_handled() {
+        // Turned about 30 degrees.
+        let corners = [(450.0, 40.0), (800.0, 350.0), (450.0, 660.0), (100.0, 350.0)];
+        let found = find_page_corners(&page_on_desk(corners)).expect("a turned page");
+        let mut sorted: Vec<_> = found.to_vec();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(sorted[0].0 < 140.0 && sorted[3].0 > 760.0, "{sorted:?}");
+        // Only desk: no page.
+        let desk = RgbImage::from_pixel(900, 700, Rgb([70, 70, 75]));
+        assert!(find_page_corners(&desk).is_none());
+        let mut png = Vec::new();
+        DynamicImage::ImageRgb8(desk).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        assert!(crop_to_page(&png).unwrap().is_none());
+        assert!(crop_to_page(b"not a picture").is_err());
+    }
+
 }

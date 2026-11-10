@@ -68,7 +68,9 @@ Put a page on the glass, press a key, and get editable text.
   devices. A **Scanner Diagnostics** tool finds scanners on your network for you, even when they hide.
 - **Cameras too:** capture pages from a webcam or document camera, each with a camera-shutter sound and added straight to
   the document as a page. In **automatic mode**, turn the pages of a book and each one is photographed as soon as it has been
-  still for a second; in manual mode, press a key when the page is ready.
+  still for a second; in manual mode, press a key when the page is ready. Each picture is cut to the page and straightened
+  by page edge detection, and read with the OCR engine you choose (including cloud services and an AI model that reads the
+  picture), as in the Scan dialog.
 - **Multi-page and automatic feeders:** scan a stack, or scan page by page with a timer to give you time to turn the
   page.
 - **Clean-up built in:** straighten crooked pages, remove speckles, boost contrast, rotate, crop, split a book spread

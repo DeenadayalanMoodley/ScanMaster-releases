@@ -457,7 +457,7 @@ fn describe(png: &[u8]) -> Result<String, String> {
 
 /// A description's Markdown (`## Heading`, `**bold**`, `- item`) as plain lines: the symbols are
 /// not read out or shown, and the line breaks stay.
-fn plain_text(markdown: &str) -> String {
+pub(crate) fn plain_text(markdown: &str) -> String {
     let lines: Vec<String> = markdown
         .lines()
         .map(|line| {
