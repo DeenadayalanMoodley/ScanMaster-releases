@@ -206,23 +206,78 @@ fn fix_inverted_colors(img: &RgbImage) -> RgbImage {
 /// orientation detection decides (90/180/270); without it, a page whose
 /// ink lines run vertically is turned 90 degrees clockwise, as in C#.
 fn correct_orientation(img: &RgbImage) -> RgbImage {
+    match find_turn(img) {
+        Some(90) => imageops::rotate90(img),
+        Some(180) => imageops::rotate180(img),
+        Some(270) => imageops::rotate270(img),
+        _ => img.clone(),
+    }
+}
+
+/// How far (90, 180 or 270 degrees clockwise) a page must be turned to read upright; None if it already does.
+///
+/// Tesseract's orientation detection decides when it is sure. A page with little text (a list, a short page)
+/// gets a right answer it is not sure of, so then the page is read both ways up and the way that reads better
+/// wins (a page on its side: both ways round are tried). With no orientation answer at all, the page is read
+/// the right way up and upside down.
+pub(crate) fn find_turn(img: &RgbImage) -> Option<u32> {
     let (small, _) = shrink(img, 1600);
-    let mut png = Vec::new();
-    let detected = DynamicImage::ImageRgb8(small.clone())
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .ok()
-        .and_then(|_| crate::ocr_tesseract::detect_rotation(&png));
-    match detected {
-        Some(90) => return imageops::rotate90(img),
-        Some(180) => return imageops::rotate180(img),
-        Some(270) => return imageops::rotate270(img),
+    let png = |i: &RgbImage| {
+        let mut png = Vec::new();
+        DynamicImage::ImageRgb8(i.clone()).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok().map(|_| png)
+    };
+    let original = png(&small)?;
+    let quality_turned = |turn: u32| {
+        let turned = match turn {
+            90 => imageops::rotate90(&small),
+            180 => imageops::rotate180(&small),
+            _ => imageops::rotate270(&small),
+        };
+        png(&turned).map_or(0.0, |p| crate::ocr_tesseract::reading_quality(&p, "eng"))
+    };
+    match crate::ocr_tesseract::detect_orientation(&original) {
+        Some((turn @ (90 | 180 | 270), confidence)) if confidence >= 2.0 => return Some(turn),
+        Some((180, confidence)) if confidence >= 0.1 => {
+            // Upside down, but not sure: does it read better turned round?
+            let before = crate::ocr_tesseract::reading_quality(&original, "eng");
+            if quality_turned(180) > before * 1.3 + 3.0 {
+                return Some(180);
+            }
+        }
+        Some((90 | 270, confidence)) if confidence >= 0.1 => {
+            // On its side, but not sure which way round it should go: the way that reads, wins.
+            let (cw, ccw) = (quality_turned(90), quality_turned(270));
+            let (best, turn) = if cw >= ccw { (cw, 90) } else { (ccw, 270) };
+            if best >= 5.0 && best > 2.0 * cw.min(ccw) {
+                return Some(turn);
+            }
+        }
+        Some((0, _)) => {}
+        // No answer: is it upside down?
+        _ if crate::ocr_tesseract::is_available() => {
+            let before = crate::ocr_tesseract::reading_quality(&original, "eng");
+            if quality_turned(180) > before * 1.3 + 3.0 {
+                return Some(180);
+            }
+        }
         _ => {}
     }
-    if text_runs_vertically(&gray(&small)) {
-        imageops::rotate90(img)
-    } else {
-        img.clone()
-    }
+    text_runs_vertically(&gray(&small)).then_some(90)
+}
+
+/// A picture turned so its text reads upright, as JPEG, and how far it was turned (90, 180 or 270 degrees
+/// clockwise); None when it already reads upright (or the way it runs cannot be told).
+pub(crate) fn turn_upright(bytes: &[u8]) -> Result<Option<(Vec<u8>, u32)>, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("the picture could not be read: {e}"))?.to_rgb8();
+    let Some(turn) = find_turn(&img) else { return Ok(None) };
+    let turned = match turn {
+        90 => imageops::rotate90(&img),
+        180 => imageops::rotate180(&img),
+        _ => imageops::rotate270(&img),
+    };
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92).encode_image(&turned).map_err(|e| e.to_string())?;
+    Ok(Some((jpeg, turn)))
 }
 
 /// Text lines make the row profile of the ink spiky; sideways text makes
@@ -458,6 +513,11 @@ fn correct_trapezoid(img: &RgbImage) -> RgbImage {
 /// Turns the paper white: a pixel not darker than its 51x51 neighbourhood
 /// (by more than 10) is background (C#'s adaptive threshold, mean-based).
 fn whiten_background(img: &RgbImage) -> RgbImage {
+    whiten_background_with(img, 25)
+}
+
+/// `whiten_background` with a neighbourhood of `r` pixels each way.
+fn whiten_background_with(img: &RgbImage, r: usize) -> RgbImage {
     let g = gray(img);
     let (w, h) = (g.width() as usize, g.height() as usize);
     // Integral image with a zero first row and column.
@@ -469,7 +529,6 @@ fn whiten_background(img: &RgbImage) -> RgbImage {
             sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row;
         }
     }
-    let r = 25usize;
     let mut out = img.clone();
     for y in 0..h {
         let (y0, y1) = (y.saturating_sub(r), (y + r + 1).min(h));
@@ -542,23 +601,98 @@ pub(crate) fn find_page_corners(img: &RgbImage) -> Option<[(f32, f32); 4]> {
     let (small, f) = shrink(img, 640);
     let g = gray(&small);
     let (w, h) = (g.width() as f64, g.height() as f64);
+    let edges = edge_map(&small);
     // 1. The bright region: paper against something darker.
     let level = imageproc::contrast::otsu_level(&g);
     let bright = GrayImage::from_fn(g.width(), g.height(), |x, y| if g.get_pixel(x, y)[0] > level { Luma([255]) } else { Luma([0]) });
+    let bright = pad_mask(&bright);
     let bright = imageproc::morphology::close(&bright, imageproc::distance_transform::Norm::LInf, 4);
     let bright = imageproc::morphology::open(&bright, imageproc::distance_transform::Norm::LInf, 3);
-    if let Some(q) = page_quad_of(&bright, w, h, None) {
-        return Some(q.map(|(x, y)| (x / f, y / f)));
+    if let Some(q) = page_quad_of(&bright, w, h, None, &edges) {
+        return Some(grow_quad(q, 0.015, w, h).map(|(x, y)| (x / f, y / f)));
     }
     // 2. The edges: the biggest outline that has paper inside it.
-    let edges = imageproc::morphology::close(&edge_map(&small), imageproc::distance_transform::Norm::LInf, 3);
-    page_quad_of(&edges, w, h, Some(&g)).map(|q| q.map(|(x, y)| (x / f, y / f)))
+    let closed = imageproc::morphology::close(&pad_mask(&edges), imageproc::distance_transform::Norm::LInf, 3);
+    page_quad_of(&closed, w, h, Some(&g), &edges).map(|q| grow_quad(q, 0.015, w, h).map(|(x, y)| (x / f, y / f)))
+}
+
+/// How much room `pad_mask` adds all round.
+const PAD: u32 = 10;
+
+/// A mask with room all round: the picture's own edge pixels carried outward (so a page that runs off the
+/// picture goes on running), then a ring of nothing, which outline-following needs to see a region that
+/// touches the edge of the picture as a closed shape.
+fn pad_mask(mask: &GrayImage) -> GrayImage {
+    let (w, h) = (mask.width(), mask.height());
+    GrayImage::from_fn(w + 2 * PAD, h + 2 * PAD, |x, y| {
+        if x == 0 || y == 0 || x == w + 2 * PAD - 1 || y == h + 2 * PAD - 1 {
+            Luma([0])
+        } else {
+            let (sx, sy) = ((i64::from(x) - i64::from(PAD)).clamp(0, i64::from(w) - 1) as u32, (i64::from(y) - i64::from(PAD)).clamp(0, i64::from(h) - 1) as u32);
+            *mask.get_pixel(sx, sy)
+        }
+    })
+}
+
+/// The corners pushed outward from the middle by `fraction` of the way to each, kept inside the picture.
+fn grow_quad(q: [(f32, f32); 4], fraction: f32, w: f64, h: f64) -> [(f32, f32); 4] {
+    let (cx, cy) = (q.iter().map(|p| p.0).sum::<f32>() / 4.0, q.iter().map(|p| p.1).sum::<f32>() / 4.0);
+    q.map(|(x, y)| (
+        (x + (x - cx) * fraction).clamp(0.0, w as f32 - 1.0),
+        (y + (y - cy) * fraction).clamp(0.0, h as f32 - 1.0),
+    ))
+}
+
+/// Whether there is writing (lots of edges) outside the outline: the outline then cut part of the page off.
+fn content_outside(edges: &GrayImage, q: &[(f32, f32); 4]) -> bool {
+    let (w, h) = (edges.width() as f64, edges.height() as f64);
+    let wide = grow_quad(*q, 0.05, w, h);
+    let inside = |quad: &[(f32, f32); 4], x: f32, y: f32| {
+        let mut sign = 0.0f32;
+        for i in 0..4 {
+            let (a, b) = (quad[i], quad[(i + 1) % 4]);
+            let cross = (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0);
+            if sign == 0.0 {
+                sign = cross;
+            } else if cross * sign < 0.0 {
+                return false;
+            }
+        }
+        true
+    };
+    let (mut in_edges, mut in_n, mut out_edges, mut out_n) = (0u64, 0u64, 0u64, 0u64);
+    for y in (0..edges.height()).step_by(2) {
+        for x in (0..edges.width()).step_by(2) {
+            let edge = edges.get_pixel(x, y)[0] > 0;
+            if inside(&wide, x as f32, y as f32) {
+                in_n += 1;
+                in_edges += u64::from(edge);
+            } else {
+                out_n += 1;
+                out_edges += u64::from(edge);
+            }
+        }
+    }
+    if in_n == 0 || out_n < in_n / 10 || in_edges == 0 {
+        return false;
+    }
+    // A desk with a pattern has edges too, but not nearly as many as the printed page.
+    let (inside_density, outside_density) = (in_edges as f64 / in_n as f64, out_edges as f64 / out_n as f64);
+    outside_density > 0.5 * inside_density && outside_density > 0.02
 }
 
 /// The biggest outline of `mask` that is a convex four-cornered shape of a sensible size, as ordered corners.
-fn page_quad_of(mask: &GrayImage, w: f64, h: f64, check_inside: Option<&GrayImage>) -> Option<[(f32, f32); 4]> {
-    let mut outlines: Vec<(f64, Vec<imageproc::point::Point<i32>>)> =
-        outer_contours(mask).into_iter().map(|c| (polygon_area(&c), c)).filter(|(a, _)| *a >= w * h * 0.2).collect();
+fn page_quad_of(mask: &GrayImage, w: f64, h: f64, check_inside: Option<&GrayImage>, edges: &GrayImage) -> Option<[(f32, f32); 4]> {
+    // The mask is padded (see `pad_mask`): its outlines are back in the picture's own coordinates.
+    let back = |p: imageproc::point::Point<i32>| {
+        imageproc::point::Point::new((p.x - PAD as i32).clamp(0, w as i32 - 1), (p.y - PAD as i32).clamp(0, h as i32 - 1))
+    };
+    let mut outlines: Vec<(f64, Vec<imageproc::point::Point<i32>>)> = outer_contours(mask)
+        .into_iter()
+        .map(|c| c.into_iter().map(back).collect::<Vec<_>>())
+        .map(|c| (polygon_area(&c), c))
+        .filter(|(a, _)| *a >= w * h * 0.2)
+        .collect();
     outlines.sort_by(|a, b| b.0.total_cmp(&a.0));
     for (_, outline) in outlines.into_iter().take(3) {
         let hull = imageproc::geometry::convex_hull(outline);
@@ -569,8 +703,20 @@ fn page_quad_of(mask: &GrayImage, w: f64, h: f64, check_inside: Option<&GrayImag
                 continue;
             }
             let quad = order_corners(&corners.iter().map(|p| (p.x as f32, p.y as f32)).collect::<Vec<_>>());
-            if is_page_shaped(&quad, w, h) && check_inside.is_none_or(|g| paper_inside(g, &quad)) {
+            if is_page_shaped(&quad, w, h) && check_inside.is_none_or(|g| paper_inside(g, &quad)) && !content_outside(edges, &quad) {
                 return Some(quad);
+            }
+        }
+        // Not simplified to four corners (an outline running along the edge of the picture can lose one):
+        // the smallest rectangle round it, if the page fills it.
+        if hull.len() >= 3 {
+            let rect = imageproc::geometry::min_area_rect(&hull);
+            let rect_area = polygon_area(&rect);
+            if rect_area > 0.0 && polygon_area(&hull) / rect_area >= 0.85 {
+                let quad = order_corners(&rect.iter().map(|p| (p.x as f32, p.y as f32)).collect::<Vec<_>>());
+                if is_page_shaped(&quad, w, h) && check_inside.is_none_or(|g| paper_inside(g, &quad)) && !content_outside(edges, &quad) {
+                    return Some(quad);
+                }
             }
         }
     }
@@ -842,6 +988,110 @@ mod tests {
         DynamicImage::ImageRgb8(desk).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
         assert!(crop_to_page(&png).unwrap().is_none());
         assert!(crop_to_page(b"not a picture").is_err());
+    }
+
+    /// A real page of text photographed the way a document camera sees it (on a dark desk, tilted, upside down,
+    /// blurred and noisy), put through the camera pipeline and read: how much of the text comes out?
+    /// `cargo test --release camera_pipeline_reads_a_photographed_page -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn camera_pipeline_reads_a_photographed_page() {
+        let pdf = std::env::var("SM_TEST_PDF").unwrap_or_else(|_| r"D:\Projects\ScanMaster\scratch_regression\dtwain_repo\TwainSpecification\TWAIN-2.5-Features.pdf".to_string());
+        let bytes = std::fs::read(&pdf).expect("a PDF");
+        let pages = crate::pdf_render::render_all_blocking(&bytes, 200).expect("render");
+        let page_png = &pages[pages.len().min(6) - 1];
+        let flat = image::load_from_memory(page_png).unwrap().to_rgb8();
+        let reference = crate::ocr_windows::recognize_blocking(page_png, "en").map(|r| r.text).unwrap_or_default();
+        println!("flat page {}x{}; reference OCR {} chars", flat.width(), flat.height(), reference.len());
+        // The desk and the page, seen from a tilted camera.
+        let (w, h) = (3264u32, 2448u32);
+        let (pw, ph) = (flat.width() as f32 - 1.0, flat.height() as f32 - 1.0);
+        let corners = [(700.0, 120.0), (2400.0, 170.0), (2350.0, 2300.0), (610.0, 2250.0)];
+        // How the page is lying: 0 the right way up, 180 upside down, 90 and 270 on their sides.
+        let src = match std::env::var("SM_TEST_TURN").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(180) {
+            0 => [(0.0, 0.0), (pw, 0.0), (pw, ph), (0.0, ph)],
+            90 => [(0.0, ph), (0.0, 0.0), (pw, 0.0), (pw, ph)],
+            270 => [(pw, 0.0), (pw, ph), (0.0, ph), (0.0, 0.0)],
+            _ => [(pw, ph), (0.0, ph), (0.0, 0.0), (pw, 0.0)],
+        };
+        let projection = Projection::from_control_points(src, corners).unwrap();
+        let mut desk = RgbImage::from_fn(w, h, |x, y| Rgb([(70 + (x / 60 + y / 60) % 7) as u8, 72, 76]));
+        let mut warped = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
+        let mut mask = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
+        imageproc::geometric_transformations::warp_into(&flat, &projection, Interpolation::Bilinear, Rgb([0, 0, 0]), &mut warped);
+        let white = RgbImage::from_pixel(flat.width(), flat.height(), Rgb([255, 255, 255]));
+        imageproc::geometric_transformations::warp_into(&white, &projection, Interpolation::Nearest, Rgb([0, 0, 0]), &mut mask);
+        for y in 0..h {
+            for x in 0..w {
+                if mask.get_pixel(x, y)[0] > 128 {
+                    // Light falls off to one side.
+                    let shade = 1.0 - 0.25 * (x as f32 / w as f32);
+                    let p = warped.get_pixel(x, y);
+                    desk.put_pixel(x, y, Rgb([(p[0] as f32 * shade) as u8, (p[1] as f32 * shade) as u8, (p[2] as f32 * shade) as u8]));
+                }
+            }
+        }
+        let photo = imageproc::filter::gaussian_blur_f32(&desk, 0.8);
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&photo).unwrap();
+        std::fs::write(std::env::temp_dir().join("camera_sim_photo.jpg"), &jpeg).unwrap();
+
+        let read = |label: &str, bytes: &[u8]| {
+            let text = crate::ocr_windows::recognize_blocking(bytes, "en").map(|r| r.text).unwrap_or_default();
+            println!("{label}: {} chars: {}", text.len(), text.chars().take(120).collect::<String>().replace('\n', " | "));
+            text
+        };
+        read("1. photo read as it is", &jpeg);
+        let cut = crop_to_page(&jpeg).unwrap();
+        println!("page found: {}", cut.is_some());
+        let cut = cut.unwrap_or_else(|| jpeg.clone());
+        if let Ok(img) = image::load_from_memory(&cut) {
+            println!("cut page {}x{}", img.width(), img.height());
+        }
+        read("2. cut to the page", &cut);
+        let turned = turn_upright(&cut).unwrap();
+        println!("turned: {:?}", turned.as_ref().map(|t| t.1));
+        let upright = turned.map(|t| t.0).unwrap_or(cut);
+        std::fs::write(std::env::temp_dir().join("camera_sim_upright.jpg"), &upright).unwrap();
+        let upright_text = read("3. turned upright", &upright);
+        let final_text = upright_text.clone();
+        // How much of the reference text was recovered (words in common).
+        let words = |t: &str| t.split_whitespace().map(|w| w.to_lowercase()).collect::<std::collections::HashSet<_>>();
+        let r = words(&reference);
+        for (label, text) in [("turned upright", &upright_text)] {
+            let common = r.intersection(&words(text)).count();
+            println!("words in common with a clean scan, {label}: {common} of {} ({:.0}%)", r.len(), 100.0 * common as f64 / r.len().max(1) as f64);
+        }
+    }
+
+    /// The photo `live_camera_session` saved (%TEMP%\camera_photo.jpg) through the camera pipeline.
+    #[test]
+    #[ignore]
+    fn real_camera_photo_pipeline() {
+        let bytes = std::fs::read(std::env::temp_dir().join("camera_photo.jpg")).expect("a photo");
+        let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        let live = {
+            let (small, _) = shrink(&img, 480);
+            small
+        };
+        let view = crate::page_guide::analyse(&live);
+        println!("guide sees {:?} -> {:?}", view, crate::page_guide::State::of(view));
+        println!("page corners {:?}", find_page_corners(&img));
+        let t = std::time::Instant::now();
+        let cut = crop_to_page(&bytes).unwrap();
+        println!("crop {:?} in {} ms", cut.as_ref().map(|c| c.len()), t.elapsed().as_millis());
+        let cut = cut.unwrap_or_else(|| bytes.clone());
+        let t = std::time::Instant::now();
+        let turned = turn_upright(&cut).unwrap();
+        println!("turn {:?} in {} ms", turned.as_ref().map(|t| t.1), t.elapsed().as_millis());
+        let upright = turned.map(|t| t.0).unwrap_or(cut);
+        std::fs::write(std::env::temp_dir().join("camera_real_upright.jpg"), &upright).unwrap();
+        let t = std::time::Instant::now();
+        let text = crate::ocr_windows::recognize_blocking(&upright, "en").map(|r| r.text).unwrap_or_default();
+        println!("windows ocr {} chars in {} ms", text.len(), t.elapsed().as_millis());
+        println!("{}", text.chars().take(700).collect::<String>());
+        let raw = crate::ocr_windows::recognize_blocking(&bytes, "en").map(|r| r.text).unwrap_or_default();
+        println!("--- raw photo read as it is: {} chars", raw.len());
     }
 
 }

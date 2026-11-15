@@ -819,8 +819,6 @@ fn on_page_done(hwnd: HWND) {
 /// no text (Scan Only, or OCR found nothing) gets the image inline so it
 /// isn't empty.
 pub(crate) fn insert_scanned_page(editor: &dyn crate::editor_backend::EditorBackend, page: &ScannedPage, position: InsertPosition) -> usize {
-    use crate::editor_backend::SelectionRange;
-    use crate::page_manager;
     let text = page.ocr_text.lines().map(str::trim_end).collect::<Vec<_>>().join("\r\n");
     let text = text.trim_matches(['\r', '\n']).to_string();
     let put_content = || {
@@ -830,6 +828,14 @@ pub(crate) fn insert_scanned_page(editor: &dyn crate::editor_backend::EditorBack
             editor.insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
         }
     };
+    insert_page_with(editor, position, &put_content)
+}
+
+/// Makes a new page at `position` (the first page of an empty document) and has `put_content` put its
+/// content at the caret; returns the page's 0-based index.
+pub(crate) fn insert_page_with(editor: &dyn crate::editor_backend::EditorBackend, position: InsertPosition, put_content: &dyn Fn()) -> usize {
+    use crate::editor_backend::SelectionRange;
+    use crate::page_manager;
     let len = editor.document_length();
     let empty = editor.text_range(SelectionRange { start: 0, end: len }).trim().is_empty();
     if empty {

@@ -69,8 +69,10 @@ Put a page on the glass, press a key, and get editable text.
 - **Cameras too:** capture pages from a webcam or document camera, each with a camera-shutter sound and added straight to
   the document as a page. In **automatic mode**, turn the pages of a book and each one is photographed as soon as it has been
   still for a second; in manual mode, press a key when the page is ready. Each picture is cut to the page and straightened
-  by page edge detection, and read with the OCR engine you choose (including cloud services and an AI model that reads the
-  picture), as in the Scan dialog.
+  by page edge detection, turned the right way up if it is upside down or on its side, and read with the OCR engine you choose (including cloud services and an AI model that reads the
+  picture), as in the Scan dialog. The text is read in the background while you turn the next page, and ScanMaster tells you when
+  every page is ready to read. The camera is kept viewing and says whether the page is in view and which way to move it ("Move the
+  page to the left", "Turn it around").
 - **Multi-page and automatic feeders:** scan a stack, or scan page by page with a timer to give you time to turn the
   page.
 - **Clean-up built in:** straighten crooked pages, remove speckles, boost contrast, rotate, crop, split a book spread

@@ -112,6 +112,13 @@ pub fn recognize(image_bytes: &[u8], language: &str) -> Result<OcrResult, String
 /// bundled `osd` data); None when upright, unsure, or Tesseract/osd is
 /// missing.
 pub fn detect_rotation(image_bytes: &[u8]) -> Option<u32> {
+    detect_orientation(image_bytes).and_then(|(rotate, confidence)| (matches!(rotate, 90 | 180 | 270) && confidence >= 2.0).then_some(rotate))
+}
+
+/// Tesseract's orientation answer for a page: how far to turn it clockwise (0, 90, 180 or 270 degrees) and
+/// how sure it is (its own scale: over 2 is sure; a page of little text can be right with under 1). None when
+/// Tesseract or its orientation data is missing, or it could not tell at all.
+pub fn detect_orientation(image_bytes: &[u8]) -> Option<(u32, f32)> {
     let exe = find_tesseract();
     let exe = if exe.exists() { exe } else { which_on_path("tesseract")? };
     let tessdata_dir = find_tessdata(&exe);
@@ -140,13 +147,30 @@ pub fn detect_rotation(image_bytes: &[u8]) -> Option<u32> {
     parse_osd(&osd)
 }
 
-/// "Rotate: 90" with enough confidence (Tesseract's own scale; under ~2 is
+/// A page's reading quality under Tesseract: the sum over its confidently read words (60% or better, at least
+/// three letters) of how sure it was. Text the right way up scores in the hundreds; upside down, a handful.
+pub fn reading_quality(image_bytes: &[u8], language: &str) -> f32 {
+    recognize(image_bytes, language)
+        .map(|r| {
+            r.words
+                .iter()
+                .filter(|w| w.confidence >= 0.6 && w.text.chars().filter(|c| c.is_alphabetic()).count() >= 3)
+                .map(|w| w.confidence)
+                .sum()
+        })
+        .unwrap_or(0.0)
+}
+
+/// "Rotate: 90" and "Orientation confidence: 4.2" (Tesseract's own scale; under ~2 is
 /// a guess, e.g. on a picture or a nearly empty page).
-fn parse_osd(osd: &str) -> Option<u32> {
+fn parse_osd(osd: &str) -> Option<(u32, f32)> {
     let value = |key: &str| osd.lines().find_map(|l| l.strip_prefix(key)).map(str::trim);
     let rotate: u32 = value("Rotate:")?.parse().ok()?;
     let confidence: f32 = value("Orientation confidence:").and_then(|c| c.parse().ok()).unwrap_or(0.0);
-    (matches!(rotate, 90 | 180 | 270) && confidence >= 2.0).then_some(rotate)
+    // Tesseract counts its angles anticlockwise ("Rotate: 90" is a page lying on its side with its text
+    // running top to bottom, which is put right by turning it 90 degrees anticlockwise); they are given here
+    // clockwise, as the pictures are turned.
+    matches!(rotate, 0 | 90 | 180 | 270).then_some(((360 - rotate) % 360, confidence))
 }
 
 // ---------------------------------------------------------------------------
@@ -464,5 +488,29 @@ mod tests {
         assert_eq!(map_language("zh-TW"), "chi_tra");
         assert_eq!(map_language("fr-CA"), "fra"); // prefix fallback
         assert_eq!(map_language("xx-unknown"), "eng"); // unknown -> default
+    }
+}
+
+#[cfg(test)]
+mod orientation_tests {
+    use super::parse_osd;
+
+    #[test]
+    fn tesseracts_anticlockwise_angles_become_clockwise_turns() {
+        let osd = |rotate: u32| format!("Page number: 0
+Orientation in degrees: 90
+Rotate: {rotate}
+Orientation confidence: 4.60
+Script: Latin
+");
+        // A page on its side that Tesseract says to turn 90 (anticlockwise) is turned 270 clockwise, as a picture is.
+        assert_eq!(parse_osd(&osd(90)), Some((270, 4.6)));
+        assert_eq!(parse_osd(&osd(270)), Some((90, 4.6)));
+        assert_eq!(parse_osd(&osd(180)), Some((180, 4.6)));
+        assert_eq!(parse_osd(&osd(0)), Some((0, 4.6)));
+        assert_eq!(parse_osd("nothing useful"), None);
+        assert_eq!(parse_osd("Rotate: 45
+Orientation confidence: 9
+"), None);
     }
 }

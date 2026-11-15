@@ -67,6 +67,8 @@ pub(crate) struct CameraSession {
     /// Why frames for motion detection are not available.
     pub(crate) no_frames: Option<String>,
     reader: Option<windows::Media::Capture::Frames::MediaFrameReader>,
+    /// The size photos are taken at, when the camera was set to its largest.
+    pub(crate) photo_size: Option<(u32, u32)>,
 }
 
 impl CameraSession {
@@ -101,6 +103,10 @@ impl CameraSession {
         }
         rt.block_on(async { capture.InitializeWithSettingsAsync(&settings).map_err(wrap)?.await.map_err(|e| format!("camera init failed: {}", e.message())) })?;
 
+        // The camera's best photo size (its default can be a fraction of what it can do, and small print
+        // needs the pixels), and continuous autofocus.
+        let photo_size = Self::use_best_photo(&rt, &capture);
+
         let mut no_frames = None;
         let mut reader = None;
         if group.is_none() {
@@ -111,7 +117,38 @@ impl CameraSession {
                 Err(e) => no_frames = Some(e),
             }
         }
-        Ok(Self { rt, capture, no_frames, reader })
+        Ok(Self { rt, capture, no_frames, reader, photo_size })
+    }
+
+    /// Sets the photo size to the camera's largest and turns continuous autofocus on, as far as the
+    /// camera allows; returns the size chosen, if there was one.
+    fn use_best_photo(rt: &tokio::runtime::Runtime, capture: &MediaCapture) -> Option<(u32, u32)> {
+        use windows::core::Interface;
+        use windows::Media::Capture::MediaStreamType;
+        use windows::Media::Devices::{AutoFocusRange, FocusMode, FocusSettings};
+        let controller = capture.VideoDeviceController().ok()?;
+        if let Ok(focus) = controller.FocusControl() {
+            if focus.Supported().unwrap_or(false) {
+                if let Ok(settings) = FocusSettings::new() {
+                    let _ = settings.SetMode(FocusMode::Continuous);
+                    let _ = settings.SetAutoFocusRange(AutoFocusRange::FullRange);
+                    let _ = settings.SetDisableDriverFallback(false);
+                    let _ = focus.Configure(&settings);
+                }
+            }
+        }
+        let available = controller.GetAvailableMediaStreamProperties(MediaStreamType::Photo).ok()?;
+        let best = available
+            .into_iter()
+            .filter_map(|p| {
+                let image = p.cast::<ImageEncodingProperties>().ok()?;
+                let (w, h) = (image.Width().ok()?, image.Height().ok()?);
+                // The biggest, but not so big a photo takes seconds to handle (12 megapixels).
+                (u64::from(w) * u64::from(h) <= 12_000_000).then_some((u64::from(w) * u64::from(h), w, h, p))
+            })
+            .max_by_key(|(area, ..)| *area)?;
+        rt.block_on(async { controller.SetMediaStreamPropertiesAsync(MediaStreamType::Photo, &best.3).ok()?.await.ok() })?;
+        Some((best.1, best.2))
     }
 
     fn start_reader(rt: &tokio::runtime::Runtime, capture: &MediaCapture) -> Result<windows::Media::Capture::Frames::MediaFrameReader, String> {
@@ -156,8 +193,8 @@ impl CameraSession {
         })
     }
 
-    /// What the camera sees now, as `GRID_W * GRID_H` grey values (0-255), or None when it has no new frame yet.
-    pub(crate) fn motion_frame(&self) -> Result<Option<Vec<u8>>, String> {
+    /// What the camera sees now, or None when it has no new frame yet.
+    pub(crate) fn live_frame(&self) -> Result<Option<LiveFrame>, String> {
         use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
         use windows::Storage::Streams::Buffer;
         let wrap = |e: windows::core::Error| e.message();
@@ -174,7 +211,32 @@ impl CameraSession {
         let data = windows::Storage::Streams::DataReader::FromBuffer(&buffer).map_err(wrap)?;
         let mut bgra = vec![0u8; w * h * 4];
         data.ReadBytes(&mut bgra).map_err(wrap)?;
-        Ok(Some(grey_grid(&bgra, w, h)))
+        Ok(Some(LiveFrame { bgra, w, h }))
+    }
+}
+
+/// One frame of what the camera sees, as BGRA pixels.
+pub(crate) struct LiveFrame {
+    bgra: Vec<u8>,
+    w: usize,
+    h: usize,
+}
+
+impl LiveFrame {
+    /// `GRID_W * GRID_H` grey values (0-255), to see whether anything moves.
+    pub(crate) fn grid(&self) -> Vec<u8> {
+        grey_grid(&self.bgra, self.w, self.h)
+    }
+
+    /// The picture as RGB, shrunk so its longest side is at most `longest`.
+    pub(crate) fn rgb(&self, longest: u32) -> image::RgbImage {
+        let scale = (self.w.max(self.h) as f32 / longest as f32).max(1.0);
+        let (ow, oh) = (((self.w as f32 / scale) as u32).max(1), ((self.h as f32 / scale) as u32).max(1));
+        image::RgbImage::from_fn(ow, oh, |x, y| {
+            let (sx, sy) = (((x as f32 * scale) as usize).min(self.w - 1), ((y as f32 * scale) as usize).min(self.h - 1));
+            let i = (sy * self.w + sx) * 4;
+            image::Rgb([self.bgra[i + 2], self.bgra[i + 1], self.bgra[i]])
+        })
     }
 }
 
@@ -229,11 +291,11 @@ pub(crate) struct StillnessWatcher {
 /// A cell counts as changed when its grey value moved by more than this.
 const CELL_CHANGE: i32 = 20;
 /// The picture is moving when this fraction of its cells changed since the last frame.
-const MOVING_FRACTION: f64 = 0.01;
+pub(crate) const MOVING_FRACTION: f64 = 0.01;
 /// It is a different page when this fraction changed since the last photo.
-const NEW_PAGE_FRACTION: f64 = 0.02;
+pub(crate) const NEW_PAGE_FRACTION: f64 = 0.02;
 
-fn changed_fraction(a: &[u8], b: &[u8]) -> f64 {
+pub(crate) fn changed_fraction(a: &[u8], b: &[u8]) -> f64 {
     if a.len() != b.len() || a.is_empty() {
         return 1.0;
     }
@@ -422,7 +484,7 @@ mod live_tests {
         let mut prev: Option<Vec<u8>> = None;
         for i in 0..15 {
             let t = std::time::Instant::now();
-            match s.motion_frame() {
+            match s.live_frame().map(|f| f.map(|f| f.grid())) {
                 Ok(None) => println!("frame {i}: none yet"),
                 Ok(Some(f)) => {
                     let mean = f.iter().map(|v| *v as u32).sum::<u32>() / f.len() as u32;
@@ -439,7 +501,7 @@ mod live_tests {
         let start = std::time::Instant::now();
         let mut shots = vec![];
         while start.elapsed().as_secs_f64() < 6.0 {
-            if let Ok(Some(f)) = s.motion_frame() {
+            if let Ok(Some(f)) = s.live_frame().map(|f| f.map(|f| f.grid())) {
                 let now = start.elapsed().as_secs_f64();
                 if w.feed(&f, now) {
                     shots.push(now);
@@ -451,7 +513,9 @@ mod live_tests {
         println!("watcher shots at {shots:?}");
         let t = std::time::Instant::now();
         let photo = s.photo().expect("photo");
-        println!("photo {} bytes in {} ms, starts {:02X?}", photo.len(), t.elapsed().as_millis(), &photo[..4]);
+        let dims = image::load_from_memory(&photo).map(|i| (i.width(), i.height()));
+        println!("photo {} bytes in {} ms, {:?} pixels", photo.len(), t.elapsed().as_millis(), dims);
+        std::fs::write(std::env::temp_dir().join("camera_photo.jpg"), &photo).ok();
     }
 
     #[test]

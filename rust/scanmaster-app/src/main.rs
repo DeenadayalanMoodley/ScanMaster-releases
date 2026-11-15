@@ -80,6 +80,7 @@ mod kokoro_inference;
 mod language_packs;
 mod language_tool_server;
 mod camera_capture;
+mod page_guide;
 mod pandoc;
 mod pdf_render;
 mod piper_espeak;

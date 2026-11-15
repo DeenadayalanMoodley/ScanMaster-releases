@@ -9,6 +9,12 @@
 //!   take your hand away, and the new page is photographed when it settles; a
 //!   page left lying there is taken once. Take Picture still works as well.
 //!
+//! The camera is also kept viewing. With "Tell me" on, the live picture is
+//! looked at every moment and, in a few words (`page_guide`), you are told when
+//! the page is in view, which way to move it when it runs off an edge ("Move the
+//! page to the left"), when there is no page, and (if pages are not being turned
+//! upright for you) when it is upside down or on its side.
+//!
 //! Every picture makes the camera shutter earcon (`camera_shutter`, one of
 //! Preferences > Earcons' events), is cut to the page and straightened if
 //! "Detect page edges" is on, is cleaned up as Preferences > Scanning says (a
@@ -19,10 +25,14 @@
 //! Reading the text is chosen as in the Scan dialog: the OCR engine (Windows
 //! OCR, Tesseract, PaddleOCR, the Mistral, Mathpix and Datalab cloud services,
 //! or an AI model that reads the picture), its language, and the AI help: proofread
-//! the text, and describe a picture that has no text. Cutting, cleaning up and
-//! reading run on a worker thread, so the camera is watched for the next page
-//! meanwhile.
+//! the text, and describe a picture that has no text. A picture is cut to the
+//! page, turned upright if its text runs sideways or upside down, evened out
+//! (shadows and uneven light) for the reading, read, and made into paragraphs,
+//! headings and tables. All of that runs on a worker thread, one page after
+//! another, so the next page can be turned meanwhile; when the last one is read
+//! you are told, and can start reading.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 
 use windows::core::PCWSTR;
@@ -37,7 +47,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::framework;
 use crate::camera_capture::{CameraSession, StillnessWatcher};
-use crate::scanner::{CloudOcrKeys, InsertPosition, OcrEngine, ScannedPage};
+use crate::page_guide::{Guide, State};
+use crate::scanner::{CloudOcrKeys, InsertPosition, OcrEngine};
 
 pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterCameraCaptureDialogClass";
 pub(crate) const WINDOW_TITLE: &str = "Capture from Camera";
@@ -58,6 +69,8 @@ pub(crate) const CC_ID_LANG_COMBO: i32 = 5714;
 pub(crate) const CC_ID_AI_GROUP: i32 = 5715;
 pub(crate) const CC_ID_PROOFREAD_CHECK: i32 = 5716;
 pub(crate) const CC_ID_DESCRIBE_CHECK: i32 = 5717;
+pub(crate) const CC_ID_ORIENT_CHECK: i32 = 5718;
+pub(crate) const CC_ID_GUIDE_CHECK: i32 = 5719;
 pub(crate) const CC_ID_CLOSE_BTN: i32 = 2;
 
 /// A page has been processed: the UI thread adds it to the document.
@@ -152,12 +165,19 @@ struct Job {
     hwnd_raw: usize,
     bytes: Vec<u8>,
     edges: bool,
+    orient: bool,
     processing: crate::image_processing::ScanProcessing,
     ocr: Option<OcrJob>,
 }
 
 static JOBS: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
-static READY: Mutex<Vec<ScannedPage>> = Mutex::new(Vec::new());
+/// Pages read and waiting to be added to the document: the picture, and its text.
+static READY: Mutex<Vec<(Vec<u8>, String)>> = Mutex::new(Vec::new());
+/// Pictures taken and not yet read and added.
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+/// A check of which way up the page under the camera is, running now / its answer (the turn needed: Some(0) upright).
+static ORIENT_BUSY: AtomicBool = AtomicBool::new(false);
+static ORIENT_RESULT: Mutex<Option<u32>> = Mutex::new(None);
 static STATUS_FROM_WORKER: Mutex<Option<String>> = Mutex::new(None);
 
 thread_local! {
@@ -169,6 +189,15 @@ thread_local! {
     static WATCHER: std::cell::RefCell<StillnessWatcher> = std::cell::RefCell::new(StillnessWatcher::new(STILL_SECONDS));
     static STARTED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
     static PAGES_ADDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// What is said about the page in view.
+    static GUIDE: std::cell::RefCell<Guide> = std::cell::RefCell::new(Guide::new());
+    static TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The last grey picture seen and how many looks in a row it has not changed (to know the page is still).
+    static LAST_GRID: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+    static STILL_TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The picture the page's turn was last checked on, and what that said.
+    static CHECKED_GRID: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+    static TURN_HINT: std::cell::RefCell<Option<u32>> = const { std::cell::RefCell::new(None) };
 }
 
 pub(crate) fn show_camera_capture_dialog(hwnd_owner: HWND) {
@@ -176,12 +205,11 @@ pub(crate) fn show_camera_capture_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     PAGES_ADDED.with(|c| c.set(0));
     let db = crate::preferences_db_for_dialogs();
-    let default_ocr = db
-        .as_ref()
-        .map(|db| db.get_setting_bool("prefs.ai_proofread_ocr_default", false) || db.get_setting_bool("prefs.ai_describe_images_default", false))
-        .unwrap_or(false);
-    set_checked(hwnd, CC_ID_OCR_CHECK, db.as_ref().map_or(default_ocr, |db| db.get_setting_bool("prefs.camera_ocr", default_ocr)));
+    // The text is read as the pages are taken unless that is turned off: it is why the pages are taken.
+    set_checked(hwnd, CC_ID_OCR_CHECK, db.as_ref().is_none_or(|db| db.get_setting_bool("prefs.camera_ocr", true)));
     set_checked(hwnd, CC_ID_AUTO_CHECK, false);
+    set_checked(hwnd, CC_ID_ORIENT_CHECK, db.as_ref().is_none_or(|db| db.get_setting_bool("prefs.camera_orient", true)));
+    set_checked(hwnd, CC_ID_GUIDE_CHECK, db.as_ref().is_none_or(|db| db.get_setting_bool("prefs.camera_guide", true)));
     set_checked(hwnd, CC_ID_EDGES_CHECK, db.as_ref().is_none_or(|db| db.get_setting_bool("prefs.camera_edges", true)));
     set_combo(hwnd, CC_ID_ENGINE_COMBO, db.as_ref().map_or(0, |db| db.get_setting_int("prefs.camera_engine", 0)).clamp(0, ENGINES.len() as i32 - 1) as usize);
     set_checked(hwnd, CC_ID_PROOFREAD_CHECK, db.as_ref().is_some_and(|db| db.get_setting_bool("prefs.camera_proofread", db.get_setting_bool("prefs.ai_proofread_ocr_default", false))));
@@ -199,10 +227,12 @@ pub(crate) fn show_camera_capture_dialog(hwnd_owner: HWND) {
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     framework::focus_first_control(hwnd);
-    // Automatic mode is remembered, and starts once the camera is ready.
-    if db.is_some_and(|db| db.get_setting_bool("prefs.camera_auto", false)) && CAMERAS.with(|c| !c.borrow().is_empty()) {
-        set_checked(hwnd, CC_ID_AUTO_CHECK, true);
-        start_watching(hwnd);
+    // Automatic mode and the guidance are remembered, and start once the camera is ready.
+    if CAMERAS.with(|c| !c.borrow().is_empty()) {
+        if db.is_some_and(|db| db.get_setting_bool("prefs.camera_auto", false)) {
+            set_checked(hwnd, CC_ID_AUTO_CHECK, true);
+        }
+        start_viewing(hwnd);
     }
 }
 
@@ -284,30 +314,32 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
         20,
         CC_ID_AUTO_CHECK,
     );
-    framework::control(hwnd, instance, &button_class, "Detect page &edges: cut each picture to the page and straighten it", framework::CHECKBOX_STYLE, 12, 68, 470, 20, CC_ID_EDGES_CHECK);
+    framework::control(hwnd, instance, &button_class, "&Guide me: say whether the page is in view and which way to move it", framework::CHECKBOX_STYLE, 12, 68, 470, 20, CC_ID_GUIDE_CHECK);
+    framework::control(hwnd, instance, &button_class, "Detect page &edges: cut each picture to the page and straighten it", framework::CHECKBOX_STYLE, 12, 92, 470, 20, CC_ID_EDGES_CHECK);
+    framework::control(hwnd, instance, &button_class, "T&urn pages upright: detect which way up the page is", framework::CHECKBOX_STYLE, 12, 116, 470, 20, CC_ID_ORIENT_CHECK);
 
-    framework::control(hwnd, instance, &static_class, "&Place pages:", 0, 12, 100, 90, 18, CC_ID_PLACE_LABEL);
-    let place = framework::control(hwnd, instance, &combobox_class, "", combo_style, 106, 96, 220, 200, CC_ID_PLACE_COMBO);
+    framework::control(hwnd, instance, &static_class, "&Place pages:", 0, 12, 148, 90, 18, CC_ID_PLACE_LABEL);
+    let place = framework::control(hwnd, instance, &combobox_class, "", combo_style, 106, 144, 220, 200, CC_ID_PLACE_COMBO);
     for item in ["After the current page", "Before the current page", "At the beginning", "At the end"] {
         add_combo_item(place, item);
     }
 
-    framework::control(hwnd, instance, &button_class, "Run &OCR on each picture", framework::CHECKBOX_STYLE, 12, 130, 300, 20, CC_ID_OCR_CHECK);
-    framework::control(hwnd, instance, &static_class, "OCR en&gine:", 0, 30, 158, 76, 18, CC_ID_ENGINE_LABEL);
-    let engine = framework::control(hwnd, instance, &combobox_class, "", combo_style, 110, 154, 374, 220, CC_ID_ENGINE_COMBO);
+    framework::control(hwnd, instance, &button_class, "Run &OCR on each picture", framework::CHECKBOX_STYLE, 12, 178, 300, 20, CC_ID_OCR_CHECK);
+    framework::control(hwnd, instance, &static_class, "OCR e&ngine:", 0, 30, 206, 76, 18, CC_ID_ENGINE_LABEL);
+    let engine = framework::control(hwnd, instance, &combobox_class, "", combo_style, 110, 202, 374, 220, CC_ID_ENGINE_COMBO);
     for (_, label) in ENGINES {
         add_combo_item(engine, label);
     }
-    framework::control(hwnd, instance, &static_class, "OCR &language:", 0, 30, 188, 80, 18, CC_ID_LANG_LABEL);
-    framework::control(hwnd, instance, &combobox_class, "", combo_style, 110, 184, 220, 220, CC_ID_LANG_COMBO);
-    framework::control(hwnd, instance, &button_class, "AI assistance", framework::GROUPBOX_STYLE, 12, 216, 472, 74, CC_ID_AI_GROUP);
-    framework::control(hwnd, instance, &button_class, "Proo&fread the text with AI", framework::CHECKBOX_STYLE, 24, 234, 300, 20, CC_ID_PROOFREAD_CHECK);
-    framework::control(hwnd, instance, &button_class, "If a picture has no text, de&scribe it with AI", framework::CHECKBOX_STYLE, 24, 258, 400, 20, CC_ID_DESCRIBE_CHECK);
+    framework::control(hwnd, instance, &static_class, "OCR &language:", 0, 30, 236, 80, 18, CC_ID_LANG_LABEL);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 110, 232, 220, 220, CC_ID_LANG_COMBO);
+    framework::control(hwnd, instance, &button_class, "AI assistance", framework::GROUPBOX_STYLE, 12, 264, 472, 74, CC_ID_AI_GROUP);
+    framework::control(hwnd, instance, &button_class, "Proo&fread the text with AI", framework::CHECKBOX_STYLE, 24, 282, 300, 20, CC_ID_PROOFREAD_CHECK);
+    framework::control(hwnd, instance, &button_class, "If a picture has no text, de&scribe it with AI", framework::CHECKBOX_STYLE, 24, 306, 400, 20, CC_ID_DESCRIBE_CHECK);
 
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 300, 472, 84, CC_ID_STATUS);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 348, 472, 84, CC_ID_STATUS);
 
-    framework::control(hwnd, instance, &button_class, "&Take Picture", framework::DEFAULT_PUSHBUTTON_STYLE, 12, 396, 110, 26, CC_ID_CAPTURE_BTN);
-    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 394, 396, 90, 26, CC_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &button_class, "&Take Picture", framework::DEFAULT_PUSHBUTTON_STYLE, 12, 444, 110, 26, CC_ID_CAPTURE_BTN);
+    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 394, 444, 90, 26, CC_ID_CLOSE_BTN);
 }
 
 fn add_combo_item(combo: HWND, text: &str) {
@@ -471,7 +503,12 @@ fn position_of(hwnd: HWND) -> InsertPosition {
     }
 }
 
-/// Takes the photo now, with the shutter sound, and sends it off to be cleaned up and added as a page.
+/// The size of a picture, from its header.
+fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
+}
+
+/// Takes the photo now, with the shutter sound, and sends it off to be cut to the page, turned upright, read and added as a page.
 fn take_picture(hwnd: HWND, automatic: bool) {
     if !ensure_session(hwnd) {
         return;
@@ -483,6 +520,7 @@ fn take_picture(hwnd: HWND, automatic: bool) {
     match photo {
         Ok(bytes) => {
             WATCHER.with(|w| w.borrow_mut().photo_taken());
+            let size = picture_size(&bytes).map(|(w, h)| format!(" ({w} by {h})")).unwrap_or_default();
             let ocr = get_checked(hwnd, CC_ID_OCR_CHECK).then(|| OcrJob {
                 engine: selected_engine(hwnd).unwrap_or(Engine::Windows),
                 lang: selected_language(hwnd),
@@ -494,9 +532,11 @@ fn take_picture(hwnd: HWND, automatic: bool) {
                 hwnd_raw: hwnd.0 as usize,
                 bytes,
                 edges: get_checked(hwnd, CC_ID_EDGES_CHECK),
+                orient: get_checked(hwnd, CC_ID_ORIENT_CHECK),
                 processing: crate::image_processing::ScanProcessing::load(),
                 ocr,
             };
+            let reading = job.ocr.is_some();
             let sender = JOBS.get_or_init(|| {
                 let (tx, rx) = mpsc::channel::<Job>();
                 std::thread::spawn(move || {
@@ -510,8 +550,15 @@ fn take_picture(hwnd: HWND, automatic: bool) {
                 });
                 Mutex::new(tx)
             });
+            let waiting = PENDING.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = sender.lock().map(|tx| tx.send(job));
-            set_text(hwnd, CC_ID_STATUS, if automatic { "Picture taken. Processing it; keep turning pages." } else { "Picture taken. Processing it…" });
+            let what = if reading { "being read" } else { "being added" };
+            let text = if automatic {
+                format!("Picture taken{size}. {waiting} {what} in the background; keep turning pages.")
+            } else {
+                format!("Picture taken{size}. {waiting} {what} in the background.")
+            };
+            set_text(hwnd, CC_ID_STATUS, &text);
         }
         Err(e) => {
             set_text(hwnd, CC_ID_STATUS, &format!("Capture failed: {e}"));
@@ -556,8 +603,8 @@ fn read_picture(o: &OcrJob, bytes: &[u8], notes: &mut Vec<String>) -> String {
     text
 }
 
-/// On the worker thread: cuts the picture to the page, cleans it up (a book spread can become two pages), reads
-/// it if asked, and hands the pages back to the UI thread.
+/// On the worker thread: cuts the picture to the page, turns it upright, cleans it up (a book spread can become two
+/// pages), reads it if asked, and hands the pages back to the UI thread.
 fn run_job(job: Job) {
     let mut notes: Vec<String> = Vec::new();
     let mut bytes = job.bytes.clone();
@@ -566,6 +613,14 @@ fn run_job(job: Job) {
             Ok(Some(cut)) => bytes = cut,
             Ok(None) => notes.push("No page edges were found, so the whole picture was used.".to_string()),
             Err(e) => notes.push(format!("Page edges could not be found: {e}.")),
+        }
+    }
+    if job.orient {
+        // Text that runs upside down or sideways is read as nonsense, so a page is turned the right way up first.
+        match crate::image_processing::turn_upright(&bytes) {
+            Ok(Some((turned, _))) => bytes = turned,
+            Ok(None) => {}
+            Err(e) => notes.push(format!("Which way up the page is could not be found: {e}.")),
         }
     }
     let images = if job.processing.any() {
@@ -578,8 +633,14 @@ fn run_job(job: Job) {
     };
     let mut pages = Vec::new();
     for image in images {
-        let text = job.ocr.as_ref().map(|o| read_picture(o, &image, &mut notes)).unwrap_or_default();
-        pages.push(ScannedPage::new(image, &text));
+        let text = job
+            .ocr
+            .as_ref()
+            .map(|o| {
+                read_picture(o, &image, &mut notes)
+            })
+            .unwrap_or_default();
+        pages.push((image, text));
     }
     if !notes.is_empty() {
         if let Ok(mut s) = STATUS_FROM_WORKER.lock() {
@@ -589,55 +650,96 @@ fn run_job(job: Job) {
     if let Ok(mut ready) = READY.lock() {
         ready.extend(pages);
     }
+    PENDING.fetch_sub(1, Ordering::SeqCst);
     unsafe {
         let _ = PostMessageW(Some(HWND(job.hwnd_raw as *mut _)), CC_WM_PAGES_READY, WPARAM(0), LPARAM(0));
     }
 }
 
+/// Puts a page's text at the caret as paragraphs, headings and tables (lines that were only broken by the
+/// width of the page are joined back into sentences); the picture alone if there is no text.
+fn put_page_content(editor: &dyn crate::editor_backend::EditorBackend, image: &[u8], text: &str) {
+    if has_text(text) {
+        let blocks = scanmaster_core::pdf::page_text_to_blocks(text);
+        let page = scanmaster_core::dom::Page { blocks, ..Default::default() };
+        if editor.insert_document_at_caret(&[page], None) {
+            return;
+        }
+        let plain = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\r\n");
+        editor.insert_at_caret(plain.trim_matches(['\r', '\n']));
+    } else if !image.is_empty() {
+        editor.insert_image_at_caret(image, Some("Photographed page"), None, None);
+    }
+}
+
 /// On the UI thread: adds the finished pages to the document.
 fn pages_ready(hwnd: HWND) {
-    let pages: Vec<ScannedPage> = READY.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
+    let pages: Vec<(Vec<u8>, String)> = READY.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
     let position = position_of(hwnd);
     let mut last = None;
-    for page in pages {
-        let Some(index) = crate::with_active_editor(|editor| super::scan::insert_scanned_page(editor, &page, position)) else { continue };
-        crate::insert_scanned_page_image(index, &page.image_bytes);
+    for (image, text) in pages {
+        let put = |editor: &dyn crate::editor_backend::EditorBackend| put_page_content(editor, &image, &text);
+        let Some(index) = crate::with_active_editor(|editor| super::scan::insert_page_with(editor, position, &|| put(editor))) else { continue };
+        crate::insert_scanned_page_image(index, &image);
         PAGES_ADDED.with(|c| c.set(c.get() + 1));
         last = Some(index + 1);
     }
     let Some(number) = last else { return };
     let note = STATUS_FROM_WORKER.lock().ok().and_then(|mut s| s.take());
     let added = PAGES_ADDED.with(|c| c.get());
-    let mut status = format!("Added page {number} ({added} added in all).");
+    let waiting = PENDING.load(Ordering::SeqCst);
+    let mut status = if waiting > 0 {
+        format!("Added page {number} ({added} added in all). {waiting} more being read in the background.")
+    } else {
+        format!("Added page {number} ({added} added in all). All the pages are read: you can start reading.")
+    };
     if let Some(n) = note {
         status = format!("{status} {n}");
     }
     set_text(hwnd, CC_ID_STATUS, &status);
-    crate::announce_for_screen_reader(format!("Page {number} added."));
+    crate::announce_for_screen_reader(if waiting > 0 { format!("Page {number} added.") } else { format!("Page {number} added. All pages are ready to read.") });
 }
 
-/// Automatic mode on: the camera is looked at every fifth of a second.
-fn start_watching(hwnd: HWND) {
+/// The camera is looked at every fifth of a second while automatic mode or the guidance is on.
+fn start_viewing(hwnd: HWND) {
+    let auto = get_checked(hwnd, CC_ID_AUTO_CHECK);
+    let guide = get_checked(hwnd, CC_ID_GUIDE_CHECK);
+    if !auto && !guide {
+        stop_watching(hwnd);
+        return;
+    }
     if !ensure_session(hwnd) {
         set_checked(hwnd, CC_ID_AUTO_CHECK, false);
+        set_checked(hwnd, CC_ID_GUIDE_CHECK, false);
         return;
     }
     let reason = SESSION.with(|s| s.borrow().as_ref().and_then(|s| s.no_frames.clone()));
     if let Some(reason) = reason {
         set_checked(hwnd, CC_ID_AUTO_CHECK, false);
-        let text = format!("Automatic mode is not available with this camera: {reason}. Use Take Picture instead.");
+        set_checked(hwnd, CC_ID_GUIDE_CHECK, false);
+        let text = format!("Automatic mode and the guidance are not available with this camera: {reason}. Use Take Picture instead.");
         set_text(hwnd, CC_ID_STATUS, &text);
         let _ = crate::show_message_box(hwnd, &text, "Capture from Camera");
+        stop_watching(hwnd);
         return;
     }
     WATCHER.with(|w| w.borrow_mut().reset());
+    GUIDE.with(|g| g.borrow_mut().reset());
+    TURN_HINT.with(|c| *c.borrow_mut() = None);
+    CHECKED_GRID.with(|c| *c.borrow_mut() = None);
+    LAST_GRID.with(|c| *c.borrow_mut() = None);
+    STILL_TICKS.with(|c| c.set(0));
+    TICKS.with(|c| c.set(0));
     STARTED.with(|c| c.set(Some(std::time::Instant::now())));
     unsafe {
         SetTimer(Some(hwnd), TIMER_WATCH, WATCH_MS, None);
     }
-    let text = "Automatic mode is on. Put a page under the camera and hold it still for a second; the picture is taken, with a shutter sound, and added as a page. Turn the page and do it again.";
+    let text = match (auto, guide) {
+        (true, true) => "The camera is being watched. Put a page under it; you will be told if it is in view, and when it has been still for a second the picture is taken and added as a page. Turn the page and do it again.",
+        (true, false) => "Automatic mode is on. Put a page under the camera and hold it still for a second; the picture is taken, with a shutter sound, and added as a page. Turn the page and do it again.",
+        _ => "The camera is being watched. You will be told whether the page is in view and which way to move it.",
+    };
     set_text(hwnd, CC_ID_STATUS, text);
-    crate::announce_for_screen_reader("Automatic mode on. Hold each page still for a second.".to_string());
 }
 
 fn stop_watching(hwnd: HWND) {
@@ -646,29 +748,96 @@ fn stop_watching(hwnd: HWND) {
     }
 }
 
+/// Looks at the camera: takes the picture in automatic mode when the page is still, and says what is worth
+/// saying about the page in view.
 fn watch_tick(hwnd: HWND) {
-    if !get_checked(hwnd, CC_ID_AUTO_CHECK) {
+    let auto = get_checked(hwnd, CC_ID_AUTO_CHECK);
+    let guide = get_checked(hwnd, CC_ID_GUIDE_CHECK);
+    if !auto && !guide {
         stop_watching(hwnd);
         return;
     }
-    let frame = SESSION.with(|s| s.borrow().as_ref().map(|s| s.motion_frame()));
-    match frame {
-        Some(Ok(Some(f))) => {
-            let now = STARTED.with(|c| c.get()).map_or(0.0, |t| t.elapsed().as_secs_f64());
-            if WATCHER.with(|w| w.borrow_mut().feed(&f, now)) {
-                take_picture(hwnd, true);
-                // Taking the photo took a moment: judge stillness afresh.
-                WATCHER.with(|w| w.borrow_mut().reset());
-            }
-        }
-        Some(Ok(None)) | None => {}
+    let frame = SESSION.with(|s| s.borrow().as_ref().map(|s| s.live_frame()));
+    let frame = match frame {
+        Some(Ok(Some(f))) => f,
+        Some(Ok(None)) | None => return,
         Some(Err(e)) => {
             stop_watching(hwnd);
             set_checked(hwnd, CC_ID_AUTO_CHECK, false);
-            let text = format!("Lost sight of the camera ({e}). Automatic mode is off; use Take Picture, or turn it on again.");
+            set_checked(hwnd, CC_ID_GUIDE_CHECK, false);
+            let text = format!("Lost sight of the camera ({e}). Automatic mode and the guidance are off; use Take Picture, or turn them on again.");
             set_text(hwnd, CC_ID_STATUS, &text);
-            crate::announce_for_screen_reader("Automatic mode off: the camera stopped answering.".to_string());
+            crate::announce_for_screen_reader("The camera stopped answering. Automatic mode and the guidance are off.".to_string());
+            return;
         }
+    };
+    let now = STARTED.with(|c| c.get()).map_or(0.0, |t| t.elapsed().as_secs_f64());
+    let grid = frame.grid();
+    // Has the picture moved since the last look?
+    let moved = LAST_GRID.with(|l| {
+        let mut l = l.borrow_mut();
+        let moved = l.as_deref().is_none_or(|p| crate::camera_capture::changed_fraction(p, &grid) > crate::camera_capture::MOVING_FRACTION);
+        *l = Some(grid.clone());
+        moved
+    });
+    STILL_TICKS.with(|c| c.set(if moved { 0 } else { c.get() + 1 }));
+    if auto && WATCHER.with(|w| w.borrow_mut().feed(&grid, now)) {
+        take_picture(hwnd, true);
+        // Taking the photo took a moment: judge stillness afresh, and the page afresh.
+        WATCHER.with(|w| w.borrow_mut().reset());
+        TURN_HINT.with(|c| *c.borrow_mut() = None);
+        CHECKED_GRID.with(|c| *c.borrow_mut() = None);
+        return;
+    }
+    if guide {
+        guide_tick(hwnd, &frame, &grid, now);
+    }
+}
+
+/// What is said about the page in view: whether it is there, which way to move it, which way up it is.
+fn guide_tick(hwnd: HWND, frame: &crate::camera_capture::LiveFrame, grid: &[u8], now: f64) {
+    // Looking at the picture takes a moment; every other look is enough.
+    let n = TICKS.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    if n % 2 != 0 {
+        return;
+    }
+    let mut state = State::of(crate::page_guide::analyse(&frame.rgb(480)));
+
+    // Which way up: only worth asking of a whole page that is lying still, once for each page, and not when
+    // pages are turned upright for you anyway.
+    let turns_for_you = get_checked(hwnd, CC_ID_ORIENT_CHECK);
+    if let Some(turn) = ORIENT_RESULT.lock().ok().and_then(|mut r| r.take()) {
+        TURN_HINT.with(|c| *c.borrow_mut() = (turn != 0).then_some(turn));
+    }
+    if state == State::Good && !turns_for_you && crate::ocr_tesseract::is_available() {
+        let changed = CHECKED_GRID.with(|c| c.borrow().as_deref().is_none_or(|p| crate::camera_capture::changed_fraction(p, grid) > crate::camera_capture::NEW_PAGE_FRACTION));
+        if changed {
+            TURN_HINT.with(|c| *c.borrow_mut() = None);
+            if STILL_TICKS.with(|c| c.get()) >= 3 && !ORIENT_BUSY.swap(true, Ordering::SeqCst) {
+                CHECKED_GRID.with(|c| *c.borrow_mut() = Some(grid.to_vec()));
+                let picture = frame.rgb(1600);
+                std::thread::spawn(move || {
+                    // The same decision a picture's turning makes: sure from the orientation, or by reading it both ways.
+                    let turn = crate::image_processing::find_turn(&picture).unwrap_or(0);
+                    if let Ok(mut r) = ORIENT_RESULT.lock() {
+                        *r = Some(turn);
+                    }
+                    ORIENT_BUSY.store(false, Ordering::SeqCst);
+                });
+            }
+        }
+        if let Some(turned) = TURN_HINT.with(|c| *c.borrow()).and_then(State::turn) {
+            state = turned;
+        }
+    } else if state != State::Good {
+        TURN_HINT.with(|c| *c.borrow_mut() = None);
+    }
+    if let Some(words) = GUIDE.with(|g| g.borrow_mut().feed(state, now)) {
+        set_text(hwnd, CC_ID_STATUS, &words);
+        crate::announce_for_screen_reader(words);
     }
 }
 
@@ -676,11 +845,22 @@ fn watch_tick(hwnd: HWND) {
 fn close_dialog(hwnd: HWND) {
     stop_watching(hwnd);
     drop_session();
+    // Pages still being read carry on, and are added (and announced) when they are done.
+    let waiting = PENDING.load(Ordering::SeqCst);
+    if waiting > 0 {
+        crate::announce_for_screen_reader(format!(
+            "{waiting} page{} still being read. ScanMaster will tell you when {} ready.",
+            if waiting == 1 { " is" } else { "s are" },
+            if waiting == 1 { "it is" } else { "they are" }
+        ));
+    }
     if let Some(db) = crate::preferences_db_for_dialogs() {
         let _ = db.set_setting_bool("prefs.camera_auto", get_checked(hwnd, CC_ID_AUTO_CHECK));
         let _ = db.set_setting_bool("prefs.camera_ocr", get_checked(hwnd, CC_ID_OCR_CHECK));
         let _ = db.set_setting_int("prefs.camera_place", get_combo(hwnd, CC_ID_PLACE_COMBO) as i32);
         let _ = db.set_setting_bool("prefs.camera_edges", get_checked(hwnd, CC_ID_EDGES_CHECK));
+        let _ = db.set_setting_bool("prefs.camera_orient", get_checked(hwnd, CC_ID_ORIENT_CHECK));
+        let _ = db.set_setting_bool("prefs.camera_guide", get_checked(hwnd, CC_ID_GUIDE_CHECK));
         let _ = db.set_setting_int("prefs.camera_engine", get_combo(hwnd, CC_ID_ENGINE_COMBO) as i32);
         let _ = db.set_setting_bool("prefs.camera_proofread", get_checked(hwnd, CC_ID_PROOFREAD_CHECK));
         let _ = db.set_setting_bool("prefs.camera_describe", get_checked(hwnd, CC_ID_DESCRIBE_CHECK));
@@ -713,7 +893,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match id {
                 CC_ID_CLOSE_BTN => close_dialog(hwnd),
                 CC_ID_REFRESH_BTN => {
-                    let was_auto = get_checked(hwnd, CC_ID_AUTO_CHECK);
                     stop_watching(hwnd);
                     refresh_cameras(hwnd);
                     // Focus the refreshed list; if it's empty, say so.
@@ -722,17 +901,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let _ = crate::show_message_box(hwnd, "No cameras found. Connect a camera and press Refresh.", "Camera Capture");
                     } else {
                         framework::focus_control(hwnd, CC_ID_CAMERA_COMBO);
-                        if was_auto {
-                            start_watching(hwnd);
-                        }
+                        start_viewing(hwnd);
                     }
                 }
                 CC_ID_CAMERA_COMBO if code == 1 /* CBN_SELCHANGE */ => {
-                    // A different camera: let the old one go; automatic mode carries on with the new one.
+                    // A different camera: let the old one go; the watching carries on with the new one.
                     stop_watching(hwnd);
                     drop_session();
-                    if get_checked(hwnd, CC_ID_AUTO_CHECK) {
-                        start_watching(hwnd);
+                    start_viewing(hwnd);
+                }
+                CC_ID_GUIDE_CHECK => {
+                    if get_checked(hwnd, CC_ID_GUIDE_CHECK) {
+                        start_viewing(hwnd);
+                    } else if get_checked(hwnd, CC_ID_AUTO_CHECK) {
+                        set_text(hwnd, CC_ID_STATUS, "The guidance is off. Automatic mode is still on.");
+                    } else {
+                        stop_watching(hwnd);
+                        set_text(hwnd, CC_ID_STATUS, "The guidance is off.");
+                        crate::announce_for_screen_reader("Guidance off.".to_string());
+                    }
+                }
+                CC_ID_ORIENT_CHECK => {
+                    TURN_HINT.with(|c| *c.borrow_mut() = None);
+                    CHECKED_GRID.with(|c| *c.borrow_mut() = None);
+                    if get_checked(hwnd, CC_ID_ORIENT_CHECK) && !crate::ocr_tesseract::is_available() {
+                        let text = "Turning pages upright needs Tesseract, which is not installed; only pages whose lines run sideways are caught without it.";
+                        set_text(hwnd, CC_ID_STATUS, text);
                     }
                 }
                 CC_ID_OCR_CHECK => {
@@ -747,7 +941,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 CC_ID_AUTO_CHECK => {
                     if get_checked(hwnd, CC_ID_AUTO_CHECK) {
-                        start_watching(hwnd);
+                        start_viewing(hwnd);
+                    } else if get_checked(hwnd, CC_ID_GUIDE_CHECK) {
+                        set_text(hwnd, CC_ID_STATUS, "Automatic mode is off. The guidance is still on; press Take Picture when a page is ready.");
+                        crate::announce_for_screen_reader("Automatic mode off.".to_string());
                     } else {
                         stop_watching(hwnd);
                         set_text(hwnd, CC_ID_STATUS, "Automatic mode is off. Press Take Picture when a page is ready.");
@@ -829,7 +1026,7 @@ mod tests {
         let ids = [
             CC_ID_CAMERA_COMBO, CC_ID_REFRESH_BTN, CC_ID_CAPTURE_BTN, CC_ID_OCR_CHECK, CC_ID_STATUS, CC_ID_AUTO_CHECK, CC_ID_PLACE_LABEL,
             CC_ID_PLACE_COMBO, CC_ID_EDGES_CHECK, CC_ID_ENGINE_LABEL, CC_ID_ENGINE_COMBO, CC_ID_LANG_LABEL, CC_ID_LANG_COMBO, CC_ID_AI_GROUP,
-            CC_ID_PROOFREAD_CHECK, CC_ID_DESCRIBE_CHECK, CC_ID_CLOSE_BTN,
+            CC_ID_PROOFREAD_CHECK, CC_ID_DESCRIBE_CHECK, CC_ID_ORIENT_CHECK, CC_ID_GUIDE_CHECK, CC_ID_CLOSE_BTN,
         ];
         let mut sorted = ids.to_vec();
         sorted.sort_unstable();
