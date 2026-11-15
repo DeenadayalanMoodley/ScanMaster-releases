@@ -1094,4 +1094,34 @@ mod tests {
         println!("--- raw photo read as it is: {} chars", raw.len());
     }
 
+    /// Each Preferences > Scanning clean-up on its own, on the camera page `real_camera_photo_pipeline` made:
+    /// how much of the text is still read?
+    #[test]
+    #[ignore]
+    fn real_page_with_each_cleanup() {
+        let upright = std::fs::read(std::env::temp_dir().join("camera_real_upright.jpg")).expect("run real_camera_photo_pipeline first");
+        let words = |t: &str| t.split_whitespace().map(|w| w.to_lowercase()).collect::<std::collections::HashSet<_>>();
+        let read = |bytes: &[u8]| crate::ocr_windows::recognize_blocking(bytes, "en").map(|r| r.text).unwrap_or_default();
+        let base = words(&read(&upright));
+        println!("baseline {} words", base.len());
+        let score = |bytes: &[u8]| {
+            let w = words(&read(bytes));
+            format!("{} words, {:.0}% of baseline", w.len(), 100.0 * base.intersection(&w).count() as f64 / base.len().max(1) as f64)
+        };
+        for (i, (_, label)) in OPTIONS.iter().enumerate() {
+            let mut p = ScanProcessing::default();
+            p.on[i] = true;
+            let t = std::time::Instant::now();
+            match p.process(&upright, None) {
+                Ok(out) => println!("{:<34} {} page(s), {} ({} ms)", label, out.len(), out.iter().map(|o| score(o)).collect::<Vec<_>>().join(" / "), t.elapsed().as_millis()),
+                Err(e) => println!("{label}: {e}"),
+            }
+        }
+        let all = ScanProcessing { on: [true; 13] };
+        match all.process(&upright, None) {
+            Ok(out) => println!("ALL ON: {} page(s), {}", out.len(), out.iter().map(|o| score(o)).collect::<Vec<_>>().join(" / ")),
+            Err(e) => println!("ALL ON: {e}"),
+        }
+    }
+
 }

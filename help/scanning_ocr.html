@@ -33,6 +33,7 @@
 <li><a href="#scan-a-paper-document">Scan a paper document</a></li>
 <li><a href="#capture-from-a-camera">Capture from a camera</a><ul>
 <li><a href="#camera-guide">Being told where the page is</a></li>
+<li><a href="#camera-room">Room for error</a></li>
 <li><a href="#camera-page-edges">Page edges</a></li>
 <li><a href="#camera-ocr">Choosing how the text is read</a></li>
 <li><a href="#automatic-capture">Automatic capture</a></li>
@@ -119,6 +120,13 @@ Scan Master tells you what it sees, in a few words:</p>
 changes, and again every few seconds while a problem is still there. It works best with a white page on a darker mat.
 Together with <strong>Automatic</strong>, you can hold a page in view, hear that it is in view, and have the picture taken when it is
 still.</p>
+<h3 id="camera-room">Room for error</h3>
+<p>The camera has a fixed lens with no zoom, so the picture it takes is as wide as it gets. If a page nearly fills the picture,
+Scan Master says so once, &ldquo;Page in view, with very little room. Raise the camera a little if you can&rdquo;: raising the camera
+head gives a wider view and so more room to place a page. The guidance is forgiving: a page that has lost only a sliver at an edge
+(under 4%, worked out from the shape of the page) is in view, a page that has lost a little is told &ldquo;Move the page a little to the
+left&rdquo;, and it waits a moment before saying a page that was in view is not. In automatic mode no picture is taken of an empty mat or of
+a page that is mostly out of view: it waits.</p>
 <h3 id="camera-page-edges">Page edges</h3>
 <p>With <strong>Detect page edges</strong> ticked, Scan Master finds the page in each picture (the white paper against the
 darker desk or mat) and cuts the picture to it. A page that is turned, or photographed at an angle, comes out as an upright
@@ -143,6 +151,9 @@ can start reading at once. If you close the dialog first, the pages still being 
 Lines of text that were only broken by the width of the page are joined into sentences, and headings and tables are kept.</p>
 <p>With <strong>Turn pages upright</strong> ticked (the starting choice) each page is first turned the right way up if it is upside down or
 on its side, found with Tesseract&rsquo;s orientation detection, or, for a page with little text, by reading it both ways up.</p>
+<p><strong>Apply the page clean-up from Preferences &rsaquo; Scanning</strong> (off to start with): those corrections are made for scans from
+a flatbed scanner. On a camera picture that has already been cut to the page and turned upright they do harm (on a real page, all of them
+together left 15% of the words), so they are only applied if you ask. Splitting a book spread into two pages follows the preference.</p>
 <p>The AI choices need AI turned on in Preferences &rsaquo; AI. Nothing is sent anywhere unless you choose a cloud service or an AI
 option.</p>
 <h3 id="automatic-capture">Automatic capture</h3>

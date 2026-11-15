@@ -518,6 +518,56 @@ mod live_tests {
         std::fs::write(std::env::temp_dir().join("camera_photo.jpg"), &photo).ok();
     }
 
+    /// What the camera's own controls offer (zoom and the rest): `cargo test --release live_camera_controls -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_camera_controls() {
+        use windows::Media::Capture::MediaStreamType;
+        let cams = super::enumerate_cameras_blocking().expect("enumerate");
+        let cam = cams.first().expect("a camera");
+        let s = super::CameraSession::open(&cam.id).expect("open");
+        let c = s.capture.VideoDeviceController().unwrap();
+        if let Ok(z) = c.ZoomControl() {
+            println!("zoom: supported {:?} min {:?} max {:?} step {:?} value {:?}", z.Supported(), z.Min(), z.Max(), z.Step(), z.Value());
+        }
+        println!("legacy zoom: {:?}", c.Zoom().and_then(|z| z.Capabilities()).map(|c| (c.Supported().unwrap_or(false), c.Min().unwrap_or(0.0), c.Max().unwrap_or(0.0), c.Step().unwrap_or(0.0))));
+        if let Ok(v) = c.Zoom() {
+            let mut now = 0.0f64;
+            println!("legacy zoom value: {:?} {now}", v.TryGetValue(&mut now));
+        }
+        println!("regions of interest: {:?}", c.RegionsOfInterestControl().and_then(|r| r.AutoFocusSupported()));
+        let props = c.GetAvailableMediaStreamProperties(MediaStreamType::Photo).unwrap();
+        for p in &props {
+            use windows::core::Interface;
+            if let Ok(i) = p.cast::<windows::Media::MediaProperties::ImageEncodingProperties>() {
+                println!("photo mode {}x{} {:?}", i.Width().unwrap_or(0), i.Height().unwrap_or(0), i.Subtype());
+            }
+        }
+        println!("photo size chosen {:?}", s.photo_size);
+    }
+
+    /// What the guidance makes of the live view: `cargo test --release live_guide_on_camera -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_guide_on_camera() {
+        let cams = super::enumerate_cameras_blocking().expect("enumerate");
+        let s = super::CameraSession::open(&cams.first().expect("a camera").id).expect("open");
+        let mut guide = crate::page_guide::Guide::new();
+        let start = std::time::Instant::now();
+        let mut n = 0;
+        while start.elapsed().as_secs_f64() < 12.0 {
+            if let Ok(Some(f)) = s.live_frame() {
+                let t = std::time::Instant::now();
+                let view = crate::page_guide::analyse(&f.rgb(480));
+                let state = crate::page_guide::State::of(view);
+                let said = guide.feed(state.clone(), start.elapsed().as_secs_f64());
+                n += 1;
+                println!("{n}: {view:?} -> {state:?} ({} ms) said {said:?}", t.elapsed().as_millis());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+    }
+
     #[test]
     #[ignore]
     fn live_camera_modes() {
