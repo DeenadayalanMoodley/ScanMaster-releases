@@ -264,31 +264,25 @@ from a Word document or web page has no LaTeX, so it opens in the linear format 
 <p><strong>Moving onto an equation</strong> with the arrow keys says <em>Equation</em> and then the equation as
 MathCAT speaks it; moving off it says <em>Out of equation</em>. To go through it part by part, put the cursor on it
 (or just after it, as it is after you insert one) and choose <strong>Insert &rsaquo; Explore Equation</strong>
-(<kbd>Alt+Shift+=</kbd>, also on the context menu). The keys are those of NVDA's MathCAT add-on and of
-JAWS's Math Viewer, so what you know from them works here. ScanMaster says <em>Entered equation</em> and the first
-part, which is one level in from the whole equation:</p>
+(<kbd>Alt+Shift+=</kbd>, also on the context menu). A small window opens with the equation as a <em>tree</em>:
+the whole equation at the top, and under it its parts, and under each part the parts inside it, down to the
+symbols. It is an ordinary tree, so your screen reader says each part, how deep it is and how many there are at that level:</p>
 <ul>
-  <li><kbd>Left</kbd> and <kbd>Right</kbd> move to the previous and next part <em>at the level you are on</em>;
-      they do not leave the part you are in, and say &ldquo;start of math&rdquo; or &ldquo;end of math&rdquo; at its edge.</li>
-  <li><kbd>Down</kbd> zooms in, into the part you are on (a fraction's numerator and denominator, what is under a
-      root, a power); <kbd>Up</kbd> zooms out. <kbd>Ctrl+Shift+Down</kbd> zooms all the way in, and
-      <kbd>Ctrl+Shift+Up</kbd> all the way out (and reads the whole equation).</li>
-  <li><kbd>Shift+Down</kbd> and <kbd>Shift+Up</kbd> change what one step is: <em>Enhanced</em> (the parts of the
-      mathematics), <em>Simple</em> (words, a whole root read as one) and <em>Character</em> (words or numbers; zoom
-      in on one with <kbd>Down</kbd> to hear its letters or digits one by one). Shift+Down goes to the finer step,
-      Shift+Up back. To start in another one, choose it in <strong>Preferences &rsaquo; Speech &rsaquo; Mathematics &rsaquo;
-      Explore equations by</strong>.</li>
-  <li><kbd>Space</kbd> reads where you are; <kbd>Enter</kbd> says where you are in the equation;
-      <kbd>Shift+Left</kbd> and <kbd>Shift+Right</kbd> read the previous or next part without moving to it;
-      <kbd>Home</kbd> and <kbd>End</kbd> go to the start and end of the equation; <kbd>Backspace</kbd> goes back to
-      where you were.</li>
-  <li>In a matrix or table, <kbd>Ctrl+Arrow</kbd> (or <kbd>Ctrl+Alt+Arrow</kbd>) moves between cells.</li>
-  <li><kbd>1</kbd> to <kbd>0</kbd> jump to a place marker; with <kbd>Ctrl</kbd> they set it here.</li>
-  <li>The braille of where you are (Nemeth or UEB) is on the status bar while exploring
-      (<kbd>NVDA+End</kbd> reads it).</li>
-  <li><kbd>Escape</kbd> (or <kbd>Tab</kbd>) leaves the equation (&ldquo;Left the equation&rdquo;). Nothing you press while
-      exploring changes the document.</li>
+  <li><kbd>Down</kbd> and <kbd>Up</kbd> move to the next and previous part that is showing.</li>
+  <li><kbd>Right</kbd> opens a part and goes into it (a fraction&rsquo;s numerator and denominator, what is under a
+      root, a power&rsquo;s base and exponent, the terms of a sum); <kbd>Left</kbd> comes back out to the part that holds it.</li>
+  <li><kbd>Home</kbd> and <kbd>End</kbd> go to the first and last part showing; <kbd>*</kbd> on the number pad
+      opens everything under a part.</li>
+  <li>Parts are named by their place where that helps: <em>Numerator: negative b plus or minus the square root of&hellip;</em>,
+      <em>Denominator: 2 a</em>, <em>Exponent: 2</em>, <em>Radicand</em>, <em>Base</em>, <em>Subscript</em>, <em>Index</em>.
+      Each part is said the way MathCAT says it, in the style and detail chosen in
+      <strong>Preferences &rsaquo; Speech &rsaquo; Mathematics</strong>.</li>
+  <li>The box under the tree has the <strong>braille</strong> of the part you are on (Nemeth or UEB, as chosen in
+      Preferences), which a braille display shows.</li>
+  <li><kbd>Escape</kbd> (or <strong>Close</strong>) closes the window and puts you back in the document, where you were.</li>
 </ul>
+<p>(Before 2.52.0 the arrow keys went through the equation in the document itself. NVDA says the character at the cursor
+on every arrow key, and the cursor does not move while an equation is explored, so it said the same symbol each time.)</p>
 <h3 id="where-equations-come-from-and-go">Where equations come from and go</h3>
 <ul>
   <li><strong>Word documents:</strong> equations made with Word's equation editor are brought in whole:

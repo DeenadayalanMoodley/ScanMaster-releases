@@ -3226,6 +3226,7 @@ fn run_app(
                 || dialogs::page_reorder::route_page_reorder_is_dialog_message(&msg)
                 || dialogs::sapi_voice::route_sapi_voice_is_dialog_message(&msg)
                 || dialogs::heading_lint::route_heading_lint_is_dialog_message(&msg)
+                || dialogs::equation_explorer::route_equation_explorer_is_dialog_message(&msg)
                 || dialogs::accessibility_check::route_accessibility_is_dialog_message(&msg)
                 || dialogs::update::route_update_is_dialog_message(&msg)
                 || dialogs::language_packs::route_language_packs_is_dialog_message(&msg)
@@ -3299,19 +3300,6 @@ extern "system" fn qt_browse_key_filter(
     modifiers: i32,
     _user: *mut std::ffi::c_void,
 ) -> i32 {
-    // Exploring an equation: keys move through it (MathCAT's navigation)
-    // until Escape; nothing is typed. Alt and Windows-key chords still work.
-    if MATH_EXPLORE.with(std::cell::Cell::get) && modifiers & (4 | 8) == 0 {
-        if !matches!(vk, 0x10 | 0x11 | 0x12 | 0x14 | 0x5B | 0x5C) {
-            if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
-                unsafe {
-                    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-                    let _ = PostMessageW(Some(main_hwnd), WM_APP_MATH_KEY, WPARAM(vk as usize), LPARAM(modifiers as isize));
-                }
-            }
-        }
-        return 1;
-    }
     // Ctrl+Alt+arrow in a table: to the cell in that direction.
     if modifiers & (1 | 2 | 4 | 8) == (2 | 4) && CARET_IN_TABLE.load(std::sync::atomic::Ordering::Relaxed) {
         let direction = match vk {
@@ -6267,22 +6255,11 @@ const WM_APP_TABLE_MOVE: u32 = 0x80A2;
 /// Whether the cursor was in a table at the last caret check (the key
 /// filter can't ask the editor from inside Qt's key handling).
 static CARET_IN_TABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// A key pressed while exploring an equation: wParam = virtual key, lParam
-/// = the key filter's modifiers (1 Shift, 2 Ctrl).
-const WM_APP_MATH_KEY: u32 = 0x8093;
-thread_local! {
-    /// Exploring an equation (Insert > Explore Equation): keys go to MathCAT.
-    static MATH_EXPLORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Braille of the part of the equation being explored, for the status bar.
-    static MATH_EXPLORE_BRAILLE: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-/// Insert > Explore Equation: with the cursor on an equation, the arrow keys
-/// move through it - Left/Right to the previous/next part, Down into a part
-/// (a fraction's numerator, say), Up back out, Home/End, Space to read the
-/// current part, Enter (or Escape) to stop - with MathCAT saying each part,
-/// as NVDA's MathCAT add-on does; its braille is on the status bar.
-fn start_equation_explore() {
+/// Insert > Explore Equation: with the cursor on an equation, a window shows its parts as a tree to move
+/// through (a fraction's numerator and denominator, down to the symbols), each said by MathCAT, with its
+/// braille. (Keys inside the document did not work with NVDA, which says the character at the cursor on every
+/// arrow key; see `dialogs::equation_explorer`.)
+fn start_equation_explore(hwnd: HWND) {
     // The equation the cursor is in, or the one just before it (after Insert Equation, or after arrowing
     // through one, the cursor is at its end, which is the start of whatever follows).
     let mathml = with_active_editor(|e| {
@@ -6294,42 +6271,9 @@ fn start_equation_explore() {
         announce_for_screen_reader("The cursor is not on an equation.".into());
         return;
     };
-    match math_speech::explore_start(&mathml) {
-        Ok((spoken, braille)) => {
-            MATH_EXPLORE.with(|c| c.set(true));
-            MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = Some(braille));
-            update_status_bar();
-            announce_for_screen_reader(format!("Entered equation. {spoken}. Left and Right move between the parts at this level. Down goes into a part, Up comes back out. Shift with Down or Up changes between parts, words and characters. Space reads where you are, Enter says where you are in the equation, Escape leaves the equation."));
-        }
-        Err(e) => announce_for_screen_reader(format!("The equation can't be explored: {e}")),
-    }
+    dialogs::equation_explorer::show_equation_explorer(hwnd, &mathml);
 }
 
-fn end_equation_explore() {
-    MATH_EXPLORE.with(|c| c.set(false));
-    MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = None);
-    update_status_bar();
-    announce_for_screen_reader("Left the equation.".into());
-}
-
-/// A key while exploring an equation (see `start_equation_explore`).
-fn equation_explore_key(vk: u16, modifiers: i32) {
-    // Escape (and Tab, which moves on) stop exploring; Enter is "where am I", as in NVDA.
-    if matches!(vk, 0x1B | 0x09) {
-        end_equation_explore();
-        return;
-    }
-    match math_speech::explore_key(vk, modifiers & 1 != 0, modifiers & 2 != 0, false) {
-        Ok((spoken, braille)) => {
-            MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = Some(braille));
-            update_status_bar();
-            if !spoken.trim().is_empty() {
-                announce_for_screen_reader(spoken);
-            }
-        }
-        Err(e) => announce_for_screen_reader(e),
-    }
-}
 thread_local! {
     static PENDING_TAB_NOTIFICATION: RefCell<Option<(isize, String)>> = const { RefCell::new(None) };
 }
@@ -7375,11 +7319,6 @@ fn update_status_bar_inner() {
     let text = match page_part {
         Some(page) => format!("{page}   {speech_part}"),
         None => speech_part,
-    };
-    // Exploring an equation: its braille first (NVDA+End reads it).
-    let text = match MATH_EXPLORE_BRAILLE.with(|c| c.borrow().clone()) {
-        Some(braille) => format!("Equation braille: {braille}   {text}"),
-        None => text,
     };
     let wide = to_wide(&text);
     unsafe {
@@ -9593,7 +9532,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         // Insert features
         ID_INSERT_EQUATION => do_insert_equation(hwnd),
-        ID_INSERT_EXPLORE_EQUATION => start_equation_explore(),
+        ID_INSERT_EXPLORE_EQUATION => start_equation_explore(hwnd),
         ID_INSERT_OBJECT => do_insert_object(hwnd),
         ID_INSERT_ENDNOTE => do_insert_note(hwnd, true),
         ID_INSERT_HEADER_FOOTER => do_insert_header_footer(hwnd),
@@ -11127,10 +11066,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_APP_AUTOCORRECT => {
                 with_active_editor(autocorrect_after_trigger);
-                LRESULT(0)
-            }
-            WM_APP_MATH_KEY => {
-                equation_explore_key(wparam.0 as u16, lparam.0 as i32);
                 LRESULT(0)
             }
             WM_APP_TABLE_MOVE => {
