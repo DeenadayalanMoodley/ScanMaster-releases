@@ -1,0 +1,420 @@
+//! The "Neural Voices" speech engine: Microsoft's neural voices (the ones from the NVDA add-ons)
+//! run by the NeuralVoices speech host (`nv-host.exe`), which ScanMaster starts itself and talks to
+//! over a private named pipe. Nothing is installed or registered, so it works from a portable
+//! ScanMaster folder.
+//!
+//! Layout (everything under `<home>/speech/neuralvoices/`):
+//!   nv-host.exe                 the host (one worker process per voice package, crash isolated)
+//!   sdk/                        the Speech SDK files (the add-on's `speechapi` folder)
+//!   voices/<package>/...        the voice packages (unpacked voice add-ons)
+//! The host keeps its own settings beside `voices/` (pronunciation dictionaries and speed
+//! matching are ScanMaster's job, so only `voice-speed.ini` is used, if present).
+//!
+//! If the folder has no `sdk`/`voices`, the data of an installed NeuralVoices SAPI
+//! (`%LOCALAPPDATA%\NeuralVoices`) is used instead, so voices are not copied twice.
+//!
+//! Wire protocol (see the NeuralVoices host): one tab-separated request line, then frames of
+//! `u8 tag, u32 length (little endian), payload`; audio is 24 kHz 16-bit mono.
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const ENGINE: &str = "neuralvoices";
+pub const SAMPLE_RATE: u32 = 24_000;
+
+const TAG_VOICE: u8 = 1;
+const TAG_AUDIO: u8 = 2;
+const TAG_DONE: u8 = 3;
+const TAG_ERROR: u8 = 4;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// One voice the host offers.
+#[derive(Debug, Clone)]
+pub struct NvVoice {
+    /// The id to speak with, e.g. `en-US-AriaNeural`.
+    pub id: String,
+    /// BCP-47 locale, e.g. `en-US`.
+    pub locale: String,
+    pub gender: String,
+}
+
+/// Where the host, the SDK and the voices are.
+#[derive(Debug, Clone)]
+struct Layout {
+    exe: PathBuf,
+    sdk: PathBuf,
+    voices: PathBuf,
+}
+
+fn engine_dir(home_dir: &str) -> PathBuf {
+    Path::new(home_dir).join("speech").join("neuralvoices")
+}
+
+fn installed_data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("NeuralVoices"))
+}
+
+fn locate(home_dir: &str) -> Option<Layout> {
+    let dir = engine_dir(home_dir);
+    let installed = installed_data_dir();
+    let exe = [Some(dir.join("nv-host.exe")), std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("NeuralVoices").join("nv-host.exe"))]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file())?;
+    let pick = |name: &str| -> Option<PathBuf> {
+        let own = dir.join(name);
+        if own.is_dir() {
+            return Some(own);
+        }
+        installed.as_ref().map(|i| i.join(name)).filter(|p| p.is_dir())
+    };
+    Some(Layout { exe, sdk: pick("sdk")?, voices: pick("voices")? })
+}
+
+/// Whether the engine can be used now: the host program, the SDK and at least one voice package.
+pub fn is_ready(home_dir: &str) -> bool {
+    locate(home_dir).is_some_and(|l| std::fs::read_dir(&l.voices).map(|mut d| d.next().is_some()).unwrap_or(false))
+}
+
+/// The running host, shared by everything in this process.
+struct Host {
+    child: Child,
+    pipe: String,
+    home_dir: String,
+    voices: Vec<NvVoice>,
+    /// Keeps the host from outliving ScanMaster (closing the job kills it).
+    _job: Option<JobGuard>,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // Closing the job ends the workers too (they run the same exe, which would stay locked).
+        drop(self._job.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+static HOST: Mutex<Option<Host>> = Mutex::new(None);
+
+struct JobGuard(isize);
+unsafe impl Send for JobGuard {}
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(self.0 as *mut _));
+        }
+    }
+}
+
+/// A job object that kills its processes when ScanMaster ends, so a crashed ScanMaster leaves no host behind.
+fn kill_on_close_job(child: &Child) -> Option<JobGuard> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    unsafe {
+        let job = CreateJobObjectW(None, None).ok()?;
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let set = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        let assigned = set.is_ok() && AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).is_ok();
+        if !assigned {
+            let _ = windows::Win32::Foundation::CloseHandle(job);
+            return None;
+        }
+        Some(JobGuard(job.0 as isize))
+    }
+}
+
+fn pipe_path(name: &str) -> String {
+    format!(r"\\.\pipe\{name}")
+}
+
+fn connect(pipe: &str, within: Duration) -> Result<File, String> {
+    let path = pipe_path(pipe);
+    let deadline = Instant::now() + within;
+    loop {
+        match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(f) => return Ok(f),
+            Err(e) => {
+                // 2 = not created yet, 231 = all instances busy: both mean "try again shortly".
+                let code = e.raw_os_error();
+                if (code != Some(2) && code != Some(231)) || Instant::now() > deadline {
+                    return Err(format!("cannot reach the Neural Voices host: {e}"));
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        }
+    }
+}
+
+fn read_frame(r: &mut impl Read) -> std::io::Result<(u8, Vec<u8>)> {
+    let mut head = [0u8; 5];
+    r.read_exact(&mut head)?;
+    let len = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
+    if len > 64 * 1024 * 1024 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "frame too large"));
+    }
+    let mut payload = vec![0u8; len];
+    r.read_exact(&mut payload)?;
+    Ok((head[0], payload))
+}
+
+fn escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '\t' => o.push_str("\\t"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+fn list_over(pipe: &mut File) -> Result<Vec<NvVoice>, String> {
+    pipe.write_all(b"LIST\n").map_err(|e| e.to_string())?;
+    let mut voices = Vec::new();
+    loop {
+        let (tag, payload) = read_frame(pipe).map_err(|e| format!("reading the voice list: {e}"))?;
+        match tag {
+            TAG_VOICE => {
+                let text = String::from_utf8_lossy(&payload);
+                let f: Vec<&str> = text.split('\t').collect();
+                if f.len() >= 3 {
+                    voices.push(NvVoice { id: f[0].to_string(), locale: f[2].to_string(), gender: f.get(3).copied().unwrap_or("").to_string() });
+                }
+            }
+            TAG_DONE => break,
+            TAG_ERROR => return Err(String::from_utf8_lossy(&payload).into_owned()),
+            _ => {}
+        }
+    }
+    voices.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(voices)
+}
+
+/// Starts the host if it is not running (or was started for another data folder) and runs `f` on it.
+fn with_host<T>(home_dir: &str, f: impl FnOnce(&mut Host) -> Result<T, String>) -> Result<T, String> {
+    let mut guard = HOST.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = match guard.as_mut() {
+        Some(h) => h.home_dir != home_dir || h.child.try_wait().map(|s| s.is_some()).unwrap_or(true),
+        None => true,
+    };
+    if stale {
+        *guard = None;
+        let layout = locate(home_dir).ok_or("Neural Voices is not set up. Put nv-host.exe, the sdk folder and the voices folder in speech\\neuralvoices.")?;
+        let pipe = format!("ScanMasterNV-{}", std::process::id());
+        let log = engine_dir(home_dir).join("host.log");
+        let mut cmd = Command::new(&layout.exe);
+        cmd.arg("--sdk").arg(&layout.sdk).arg("--voices").arg(&layout.voices).arg("--pipe").arg(&pipe);
+        if engine_dir(home_dir).is_dir() {
+            cmd.arg("--log").arg(&log);
+        }
+        let child = cmd
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", layout.exe.display()))?;
+        let job = kill_on_close_job(&child);
+        let mut host = Host { child, pipe: pipe.clone(), home_dir: home_dir.to_string(), voices: Vec::new(), _job: job };
+        let mut p = connect(&pipe, Duration::from_secs(45))?;
+        host.voices = list_over(&mut p)?;
+        *guard = Some(host);
+    }
+    f(guard.as_mut().expect("host was just started"))
+}
+
+/// Stops the host (and its workers), so its files can be changed or removed.
+pub fn stop_host() {
+    *HOST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Imports the NVDA add-ons in `folder` (the driver add-on for the Speech SDK, and the voice add-ons) into
+/// the engine folder, using nv-manage.exe from the plug-in. `progress` gets each line it prints.
+pub fn import_voices(home_dir: &str, folder: &Path, mut progress: impl FnMut(&str)) -> Result<String, String> {
+    use std::io::{BufRead, BufReader};
+    stop_host();
+    let dir = engine_dir(home_dir);
+    let exe = dir.join("nv-manage.exe");
+    if !exe.is_file() {
+        return Err("Install the Neural Voices add-on first.".into());
+    }
+    let mut child = Command::new(&exe)
+        .arg("--root")
+        .arg(&dir)
+        .arg("import-folder")
+        .arg(folder)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start nv-manage: {e}"))?;
+    let stderr = child.stderr.take();
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut s) = stderr {
+            let _ = s.read_to_string(&mut text);
+        }
+        text
+    });
+    let mut last = String::new();
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            progress(&line);
+            last = line;
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let errors = errors.join().unwrap_or_default();
+    if status.success() {
+        Ok(last)
+    } else {
+        Err(errors.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the import failed").trim().to_string())
+    }
+}
+
+/// Every voice the host offers (starts the host the first time).
+pub fn voices(home_dir: &str) -> Vec<NvVoice> {
+    with_host(home_dir, |h| Ok(h.voices.clone())).unwrap_or_default()
+}
+
+/// Maps ScanMaster's -10..10 rate onto the host's percent scale, the same as the NVDA add-on
+/// (slider 0..100 = -100%..+200%, with the middle, 0, at +50%).
+fn rate_percent(sapi_rate: i32) -> i32 {
+    (50 + 15 * sapi_rate.clamp(-10, 10)).clamp(-100, 200)
+}
+
+/// Speaks `text` with `voice` and returns the audio (mono, 24 kHz).
+pub fn synthesize(home_dir: &str, voice: &str, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32), String> {
+    if text.trim().is_empty() {
+        return Ok((Vec::new(), SAMPLE_RATE));
+    }
+    let pipe = with_host(home_dir, |h| {
+        if !h.voices.iter().any(|v| v.id == voice) {
+            return Err(format!("{voice} is not one of the Neural Voices installed."));
+        }
+        Ok(h.pipe.clone())
+    })?;
+    let mut f = connect(&pipe, Duration::from_secs(10))?;
+    let request = format!("SPEAK\t{voice}\t{}\t0\t100\t{}\n", rate_percent(sapi_rate), escape(text));
+    f.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+    let mut pcm: Vec<f32> = Vec::new();
+    loop {
+        let (tag, payload) = read_frame(&mut f).map_err(|e| format!("the Neural Voices host stopped: {e}"))?;
+        match tag {
+            TAG_AUDIO => pcm.extend(payload.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)),
+            TAG_DONE => break,
+            TAG_ERROR => return Err(String::from_utf8_lossy(&payload).into_owned()),
+            _ => {}
+        }
+    }
+    Ok((pcm, SAMPLE_RATE))
+}
+
+/// The voices grouped by language: `(language name, voices)`, languages sorted by name, voices by id.
+/// `name_of` turns a BCP-47 tag into a display name.
+pub fn by_language(voices: &[NvVoice], name_of: impl Fn(&str) -> String) -> Vec<(String, Vec<NvVoice>)> {
+    let mut map: std::collections::BTreeMap<String, Vec<NvVoice>> = Default::default();
+    for v in voices {
+        map.entry(name_of(&v.locale)).or_default().push(v.clone());
+    }
+    map.into_iter().collect()
+}
+
+/// A readable name for a voice: `en-US-AriaNeural` -> `Aria`; the locale is already the group.
+pub fn short_name(id: &str) -> String {
+    let parts: Vec<&str> = id.split('-').collect();
+    let tail = if parts.len() >= 3 { parts[2..].join("-") } else { id.to_string() };
+    tail.strip_suffix("Neural").unwrap_or(&tail).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_scale_matches_the_nvda_add_on() {
+        assert_eq!(rate_percent(0), 50);
+        assert_eq!(rate_percent(-10), -100);
+        assert_eq!(rate_percent(10), 200);
+        assert_eq!(rate_percent(99), 200);
+    }
+
+    #[test]
+    fn names_and_escaping() {
+        assert_eq!(short_name("en-US-AriaNeural"), "Aria");
+        assert_eq!(short_name("zh-CN-liaoning-XiaobeiNeural"), "liaoning-Xiaobei");
+        assert_eq!(escape("a\tb\nc\\"), "a\\tb\\nc\\\\");
+    }
+
+    #[test]
+    fn groups_by_language() {
+        let v = |id: &str, l: &str| NvVoice { id: id.into(), locale: l.into(), gender: String::new() };
+        let g = by_language(&[v("en-US-B", "en-US"), v("en-GB-A", "en-GB"), v("en-US-A", "en-US")], |l| l.to_string());
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[1].1.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    /// Needs a folder with nv-host.exe (and sdk/voices, or an installed NeuralVoices):
+    /// NV_TEST_HOME=<folder holding speech\neuralvoices> cargo test -p scanmaster-app live_ -- --ignored
+    #[test]
+    #[ignore]
+    fn live_lists_and_speaks() {
+        let home = std::env::var("NV_TEST_HOME").expect("NV_TEST_HOME");
+        assert!(super::is_ready(&home));
+        let voices = super::voices(&home);
+        assert!(voices.len() > 100, "{} voices", voices.len());
+        let (pcm, rate) = super::synthesize(&home, "en-US-AriaNeural", "Hello from ScanMaster.", 0).unwrap();
+        assert_eq!(rate, 24000);
+        assert!(pcm.len() > 12000, "{} samples", pcm.len());
+    }
+}
+
+#[cfg(test)]
+mod plugin_tests {
+    /// Installs the plug-in from the real download, imports voices from the add-ons in NV_TEST_ADDONS
+    /// (a folder with the driver add-on and at least one voice add-on) and speaks:
+    /// NV_TEST_ADDONS=<folder> cargo test -p scanmaster-app plugin_ -- --ignored
+    #[test]
+    #[ignore]
+    fn plugin_installs_imports_and_speaks() {
+        let addons = std::path::PathBuf::from(std::env::var("NV_TEST_ADDONS").expect("NV_TEST_ADDONS"));
+        let home = std::env::temp_dir().join("sm-nv-plugin-test");
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let addon = scanmaster_core::addon_catalog::find("neuralvoices").unwrap();
+        crate::addon_manager::install(&home, &addon, "ScanMaster-test", None, |_| {}).expect("install");
+        assert_eq!(crate::addon_manager::get_status(&home, &addon), scanmaster_core::addon_models::AddonStatus::Installed);
+        let home_s = home.to_string_lossy().into_owned();
+        assert!(!super::is_ready(&home_s) || std::env::var_os("LOCALAPPDATA").is_some());
+        let mut lines = Vec::new();
+        let last = super::import_voices(&home_s, &addons, |l| lines.push(l.to_string())).expect("import");
+        assert!(last.contains("imported"), "{last}");
+        let voices = super::voices(&home_s);
+        assert!(!voices.is_empty());
+        let (pcm, _) = super::synthesize(&home_s, &voices[0].id, "Testing the plug-in.", 0).unwrap();
+        assert!(pcm.len() > 8000);
+        crate::addon_manager::remove(&home, &addon).expect("remove");
+        assert!(home.join("speech/neuralvoices/voices").is_dir(), "voices must survive removal");
+        assert!(!home.join("speech/neuralvoices/nv-host.exe").exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

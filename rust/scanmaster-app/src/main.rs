@@ -22,6 +22,7 @@
 // RichEdit bridges are gone or kept only as a fallback.
 
 mod escl_trust;
+mod neural_voices;
 mod bug_report;
 mod job_mailbox;
 mod library;

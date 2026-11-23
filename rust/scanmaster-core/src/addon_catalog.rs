@@ -26,8 +26,13 @@ const PIPER_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-
 // huggingface.co access is needed.
 const DOCLING_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/docling-assets-v1/";
 
+// Neural Voices: our own speech host (nv-host.exe) and its import tool (nv-manage.exe), built from the
+// NeuralVoices SAPI project. Only this program is hosted; the Microsoft voices and Speech SDK are not
+// redistributed - they are imported from the user's own NVDA voice add-ons (Plugin Manager, Import voices).
+const NEURALVOICES_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/neuralvoices-assets-v1/";
+
 pub fn all() -> Vec<AddonDescriptor> {
-    let mut catalog = vec![build_supertonic(), build_kokoro(), build_piper(), build_docling()];
+    let mut catalog = vec![build_supertonic(), build_kokoro(), build_piper(), build_docling(), build_neuralvoices()];
     catalog.extend(PIPER_VOICES.iter().map(|v| build_piper_voice(v.0, v.1, v.2, v.3)));
     catalog.extend(crate::piper_voice_table::PIPER_LANGUAGE_VOICES.iter().map(build_piper_language_voice));
     catalog
@@ -174,6 +179,22 @@ fn build_piper() -> AddonDescriptor {
     }
 }
 
+fn build_neuralvoices() -> AddonDescriptor {
+    AddonDescriptor {
+        id: "neuralvoices".to_string(),
+        display_name: "Neural Voices (Microsoft neural voices)".to_string(),
+        category: AddonCategory::SpeechEngine,
+        description: "Natural voices in over 100 languages, run from your NVDA Neural Voices add-ons. This installs the speech engine only. Then choose Import voices and pick the folder that holds the Neural Voices driver add-on (NeuralVoicesUA-*.nvda-addon) and the voice add-ons (NeuralVoices-voice-*.nvda-addon). The voices are not downloaded from here.".to_string(),
+        root_dir: "speech/neuralvoices".to_string(),
+        files: vec![
+            AddonFile::new("nv-host.exe", format!("{NEURALVOICES_BASE_URL}nv-host.exe"), "a8e460f46ce60a58b8c3450c081e6f22df6d3ea67ba3cce034ec6807d0fb76cd"),
+            AddonFile::new("nv-manage.exe", format!("{NEURALVOICES_BASE_URL}nv-manage.exe"), "b67980a270e7d998b5bcdfb4448470f25190be2e9847afcbe43d9fe373742f50"),
+        ],
+        estimated_bytes: 2_295_296 + 521_728,
+        license_note: Some("The engine program is hosted here; the Microsoft voices and Speech SDK come from the voice add-ons you already have and stay on your computer.".to_string()),
+    }
+}
+
 fn build_docling() -> AddonDescriptor {
     // Extracted into the addon root; `docling-rs.exe` is the file whose
     // presence marks it installed. Must match `ocr_docling::ADDON_ROOT`.
@@ -249,7 +270,7 @@ mod tests {
     #[test]
     fn all_returns_supertonic_kokoro_piper_docling_plus_every_piper_voice() {
         let catalog = all();
-        assert_eq!(catalog.len(), 4 + PIPER_VOICES.len() + crate::piper_voice_table::PIPER_LANGUAGE_VOICES.len());
+        assert_eq!(catalog.len(), 5 + PIPER_VOICES.len() + crate::piper_voice_table::PIPER_LANGUAGE_VOICES.len());
         assert!(catalog.iter().any(|d| d.id == "supertonic"));
         assert!(catalog.iter().any(|d| d.id == "kokoro"));
         assert!(catalog.iter().any(|d| d.id == "piper"));

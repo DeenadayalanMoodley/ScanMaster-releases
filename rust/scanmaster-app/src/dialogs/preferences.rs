@@ -763,7 +763,7 @@ pub(crate) fn refill_engine_combo(hwnd: HWND, select: Option<String>) {
     use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_RESETCONTENT, CB_SETCURSEL};
     let Ok(combo) = (unsafe { GetDlgItem(Some(hwnd), PREF_ID_SPEECH_ENGINE) }) else { return };
     let keep = select.or_else(|| selected_engine_id(hwnd));
-    let mut choices: Vec<(String, String)> = [("sapi5", "SAPI5"), ("winrt", "WinRT"), ("piper", "Piper"), ("kokoro", "Kokoro"), ("supertonic", "Supertonic")]
+    let mut choices: Vec<(String, String)> = [("sapi5", "SAPI5"), ("winrt", "WinRT"), ("piper", "Piper"), ("kokoro", "Kokoro"), ("supertonic", "Supertonic"), ("neuralvoices", "Neural Voices")]
         .into_iter()
         .map(|(id, label)| (id.to_string(), label.to_string()))
         .collect();

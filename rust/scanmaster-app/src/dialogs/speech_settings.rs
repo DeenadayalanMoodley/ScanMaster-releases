@@ -568,6 +568,7 @@ fn populate_scope_combo(combo: HWND) {
             "piper" => "Piper".to_string(),
             "kokoro" => "Kokoro".to_string(),
             "supertonic" => "Supertonic".to_string(),
+            "neuralvoices" => "Neural Voices".to_string(),
             other => crate::cloud_tts::provider_for_engine(other).map(|p| p.name).unwrap_or_else(|| other.to_string()),
         };
         labels.borrow_mut().insert(engine.to_string(), label.clone());
@@ -908,6 +909,25 @@ fn populate_voices_inner(hwnd: HWND) {
                                 VOICE_IDS.with(|c| c.borrow_mut().push(("winrt".to_string(), voice.name.clone())));
                                 ALL_VOICES.with(|c| c.borrow_mut().push((voice.name.clone(), voice.name.clone())));
                             }
+                        }
+                    }
+                }
+            }
+
+            // Neural Voices: its voices grouped by language, then region (the host knows each voice's locale).
+            let home = app_paths.home_directory.to_string_lossy().into_owned();
+            if crate::neural_voices::is_ready(&home) {
+                let _timer = StageLog("Neural Voices".into(), std::time::Instant::now());
+                let voices = crate::neural_voices::voices(&home);
+                if !voices.is_empty() {
+                    let root = tree_insert(tree, 0, "Neural Voices", -1);
+                    for (language, list) in crate::neural_voices::by_language(&voices, bcp47_language_group) {
+                        let parent = tree_insert(tree, root, &language, -1);
+                        for voice in list {
+                            let index = VOICE_IDS.with(|c| c.borrow().len());
+                            tree_insert(tree, parent, &crate::neural_voices::short_name(&voice.id), index as isize);
+                            VOICE_IDS.with(|c| c.borrow_mut().push((crate::neural_voices::ENGINE.to_string(), voice.id.clone())));
+                            ALL_VOICES.with(|c| c.borrow_mut().push((format!("{} (Neural Voices)", voice.id), voice.id.clone())));
                         }
                     }
                 }

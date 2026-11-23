@@ -281,7 +281,7 @@ impl RenderContext {
                     Ok((audio.samples, audio.sample_rate))
                 })?
             }
-            "piper" | "kokoro" | "supertonic" => {
+            "piper" | "kokoro" | "supertonic" | "neuralvoices" => {
                 let mut models = self.neural.lock().unwrap();
                 let key = if self.settings.engine == "piper" { voice_id.unwrap_or_default().to_string() } else { String::new() };
                 if !models.contains_key(&key) {

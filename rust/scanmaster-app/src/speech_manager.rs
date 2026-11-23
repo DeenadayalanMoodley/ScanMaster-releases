@@ -1154,11 +1154,12 @@ fn render_chunks(
                 })
                 .map(|(pcm, r)| (pcm, r, Vec::new()))
             }
-            "piper" | "kokoro" | "supertonic" => {
+            "piper" | "kokoro" | "supertonic" | "neuralvoices" => {
                 if neural.is_none() {
                     let kind = match engine {
                         "piper" => NeuralEngine::Piper,
                         "kokoro" => NeuralEngine::Kokoro,
+                        "neuralvoices" => NeuralEngine::NeuralVoices,
                         _ => NeuralEngine::Supertonic,
                     };
                     match take_or_load_neural(kind, &home_dir, voice_id.as_deref()) {
@@ -1241,6 +1242,7 @@ fn neural_kind(engine: &str) -> Option<NeuralEngine> {
         "piper" => Some(NeuralEngine::Piper),
         "kokoro" => Some(NeuralEngine::Kokoro),
         "supertonic" => Some(NeuralEngine::Supertonic),
+        "neuralvoices" => Some(NeuralEngine::NeuralVoices),
         _ => None,
     }
 }
@@ -1513,6 +1515,7 @@ pub(crate) fn speak_async(text: &str) {
         "piper" => speak_async_neural(text, NeuralEngine::Piper),
         "kokoro" => speak_async_neural(text, NeuralEngine::Kokoro),
         "supertonic" => speak_async_neural(text, NeuralEngine::Supertonic),
+        "neuralvoices" => speak_async_neural(text, NeuralEngine::NeuralVoices),
         e if crate::cloud_tts::is_cloud_engine(e) => speak_async_cloud(text, e),
         _ => speak_async_sapi5(text), // fallback
     }
@@ -1678,6 +1681,7 @@ pub(crate) fn supertonic_voice_ids(speech_dir: &std::path::Path) -> Vec<String> 
 pub(crate) fn engine_is_ready(engine: &str) -> bool {
     match engine {
         "winrt" => crate::winrt_tts::is_available(),
+        "neuralvoices" => crate::app_paths_for_dialogs().is_ok_and(|p| crate::neural_voices::is_ready(&p.home_directory.to_string_lossy())),
         "piper" | "kokoro" | "supertonic" => {
             let Ok(app_paths) = crate::app_paths_for_dialogs() else { return false };
             let speech_dir = app_paths.home_directory.join("speech");
@@ -1711,6 +1715,8 @@ pub(crate) enum NeuralEngine {
     Piper,
     Kokoro,
     Supertonic,
+    /// Microsoft's neural voices through the NeuralVoices host (see `neural_voices`).
+    NeuralVoices,
 }
 
 impl NeuralEngine {
@@ -1723,6 +1729,7 @@ impl NeuralEngine {
             "piper" => Some(NeuralEngine::Piper),
             "kokoro" => Some(NeuralEngine::Kokoro),
             "supertonic" => Some(NeuralEngine::Supertonic),
+            "neuralvoices" => Some(NeuralEngine::NeuralVoices),
             _ => None,
         }
     }
@@ -1761,6 +1768,8 @@ pub(crate) enum LoadedNeural {
         inference: crate::supertonic_inference::SupertonicInference,
         style: scanmaster_core::supertonic::SupertonicStyle,
     },
+    /// The host is shared by the whole process (`neural_voices`); only the chosen voice is kept here.
+    NeuralVoices { voice_id: String, home_dir: String },
 }
 
 impl LoadedNeural {
@@ -1769,6 +1778,18 @@ impl LoadedNeural {
     /// factored out here so it only runs once per read session.
     pub(crate) fn load(engine: NeuralEngine, home_dir: &str, voice_id: Option<&str>) -> Result<Self, String> {
         match engine {
+            NeuralEngine::NeuralVoices => {
+                let voices = crate::neural_voices::voices(home_dir);
+                if voices.is_empty() {
+                    return Err("Neural Voices is not set up (nv-host.exe, sdk and voices in speech\\neuralvoices).".into());
+                }
+                let resolved = voice_id
+                    .filter(|id| voices.iter().any(|v| v.id == *id))
+                    .map(str::to_string)
+                    .or_else(|| voices.iter().find(|v| v.locale.starts_with("en-")).map(|v| v.id.clone()))
+                    .unwrap_or_else(|| voices[0].id.clone());
+                Ok(LoadedNeural::NeuralVoices { voice_id: resolved, home_dir: home_dir.to_string() })
+            }
             NeuralEngine::Piper => {
                 let speech_dir = std::path::Path::new(home_dir).join("speech");
                 let model_dir = speech_dir.join("piper");
@@ -1833,6 +1854,7 @@ impl LoadedNeural {
     pub(crate) fn synthesize(&mut self, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32), String> {
         let speed = 1.0 + (sapi_rate as f32) * 0.1;
         match self {
+            LoadedNeural::NeuralVoices { voice_id, home_dir } => crate::neural_voices::synthesize(home_dir, voice_id, text, sapi_rate),
             LoadedNeural::Piper { inference, dll_path, data_root } => {
                 let sentences = inference.phonemize(text, dll_path, data_root)?;
                 let length_scale_override = if speed > 0.0 { Some(1.0 / speed) } else { None };
@@ -1914,6 +1936,14 @@ impl LoadedNeural {
                         true
                     }
                     None => false,
+                }
+            }
+            LoadedNeural::NeuralVoices { voice_id, .. } => {
+                if crate::neural_voices::voices(home_dir).iter().any(|v| v.id == voice) {
+                    *voice_id = voice.to_string();
+                    true
+                } else {
+                    false
                 }
             }
             LoadedNeural::Piper { .. } => false,
@@ -2498,6 +2528,12 @@ pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
         for id in supertonic_voice_ids(&speech_dir) {
             out.push((format!("{id} (Supertonic)"), id));
         }
+
+        if crate::neural_voices::is_ready(&app_paths.home_directory.to_string_lossy()) {
+            for v in crate::neural_voices::voices(&app_paths.home_directory.to_string_lossy()) {
+                out.push((format!("{} (Neural Voices)", v.id), v.id));
+            }
+        }
     }
 
     // Cloud voices (Preferences > Cloud TTS), named with their provider.
@@ -2531,6 +2567,10 @@ pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
                 .map(|voices| voices.into_iter().map(|v| (v.name.clone(), v.name)).collect())
                 .unwrap_or_default()
         }
+        "neuralvoices" => {
+            let Ok(app_paths) = crate::app_paths_for_dialogs() else { return Vec::new() };
+            crate::neural_voices::voices(&app_paths.home_directory.to_string_lossy()).into_iter().map(|v| (v.id.clone(), v.id)).collect()
+        }
         "piper" | "kokoro" | "supertonic" => {
             let Ok(app_paths) = crate::app_paths_for_dialogs() else { return Vec::new() };
             let speech_dir = app_paths.home_directory.join("speech");
@@ -2561,6 +2601,7 @@ pub(crate) fn available_engines() -> Vec<(String, String)> {
         ("piper", "Piper"),
         ("kokoro", "Kokoro"),
         ("supertonic", "Supertonic"),
+        ("neuralvoices", "Neural Voices"),
     ];
     let mut engines: Vec<(String, String)> = all
         .into_iter()

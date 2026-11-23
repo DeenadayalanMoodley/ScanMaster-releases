@@ -62,7 +62,12 @@ pub fn remove(app_base_dir: &Path, addon: &AddonDescriptor) -> Result<(), String
     if !root.exists() {
         return Ok(());
     }
-    if addon.category == AddonCategory::SpeechVoice {
+    // Neural Voices keeps the user's imported voices and SDK in its folder: only the program files go
+    // (the running host is stopped first, it locks them).
+    if addon.id == "neuralvoices" {
+        crate::neural_voices::stop_host();
+    }
+    if addon.category == AddonCategory::SpeechVoice || addon.id == "neuralvoices" {
         for f in &addon.files {
             let path = root.join(&f.relative_path);
             if path.is_file() {

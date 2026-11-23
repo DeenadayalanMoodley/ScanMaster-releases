@@ -63,6 +63,7 @@ pub(crate) const PM_ID_DETAIL: i32 = 4102;
 pub(crate) const PM_ID_INSTALL_BTN: i32 = 4103;
 pub(crate) const PM_ID_PROGRESS_BAR: i32 = 4105;
 pub(crate) const PM_ID_CANCEL_BTN: i32 = 4106;
+pub(crate) const PM_ID_IMPORT_BTN: i32 = 4107;
 pub(crate) const PM_ID_CLOSE_BTN: i32 = 2;
 
 /// Posted by the background install thread after each file (matching
@@ -70,11 +71,15 @@ pub(crate) const PM_ID_CLOSE_BTN: i32 = 2;
 const PM_WM_REPORT: u32 = 0x8014;
 /// Posted once, when the background thread returns.
 const PM_WM_FINISHED: u32 = 0x8015;
+/// Posted by the Neural Voices import for each line the import tool prints.
+const PM_WM_IMPORT_LINE: u32 = 0x8016;
 
 enum InstallOutcome {
     Success(String),
     Cancelled(String),
     Failed(String, String),
+    /// A finished import (voices from NVDA add-ons): the message to show.
+    Imported(String),
 }
 
 thread_local! {
@@ -86,6 +91,7 @@ thread_local! {
 
 static PENDING_PROGRESS: std::sync::Mutex<Option<(usize, usize, String)>> = std::sync::Mutex::new(None);
 static PENDING_FINISH: std::sync::Mutex<Option<InstallOutcome>> = std::sync::Mutex::new(None);
+static PENDING_LINE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub(crate) fn show_plugin_manager_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
@@ -187,6 +193,8 @@ fn create_plugin_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(cancel_btn, false); }
 
     framework::control(hwnd, instance, &button_class, "&Install", framework::PUSHBUTTON_STYLE, 12, 430, 100, 24, PM_ID_INSTALL_BTN);
+    let import_btn = framework::control(hwnd, instance, &button_class, "Import &voices...", framework::PUSHBUTTON_STYLE, 120, 430, 130, 24, PM_ID_IMPORT_BTN);
+    unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(import_btn, false); }
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 508, 430, 100, 24, PM_ID_CLOSE_BTN);
 }
 
@@ -217,6 +225,12 @@ unsafe extern "system" fn plugin_wndproc(
             }
             LRESULT(0)
         }
+        PM_WM_IMPORT_LINE => {
+            if let Some(line) = PENDING_LINE.lock().unwrap().take() {
+                set_text(hwnd, PM_ID_DETAIL, &format!("Importing voices: {line}"));
+            }
+            LRESULT(0)
+        }
         PM_WM_FINISHED => {
             if let Some(outcome) = PENDING_FINISH.lock().unwrap().take() {
                 on_finished(hwnd, outcome);
@@ -244,6 +258,7 @@ unsafe extern "system" fn plugin_wndproc(
                 // got corrected - confirmed live by cancelling a fast
                 // install and seeing "Cancelling..." stick around even
                 // after the Install button had already re-enabled itself.
+                PM_ID_IMPORT_BTN if !INSTALL_RUNNING.with(Cell::get) => do_import(hwnd),
                 PM_ID_CANCEL_BTN if INSTALL_RUNNING.with(Cell::get) => {
                     if let Some(flag) = CANCEL_FLAG.with(|c| c.borrow().clone()) {
                         flag.store(true, Ordering::Relaxed);
@@ -304,6 +319,7 @@ fn update_action_button(hwnd: HWND) {
     if !INSTALL_RUNNING.with(Cell::get) {
         set_enabled(hwnd, PM_ID_INSTALL_BTN, get_list_sel(hwnd, PM_ID_ADDON_LIST) >= 0);
     }
+    set_enabled(hwnd, PM_ID_IMPORT_BTN, !INSTALL_RUNNING.with(Cell::get) && installed && selected_id(hwnd).as_deref() == Some("neuralvoices"));
 }
 
 /// Update the detail panel with the selected addon's description.
@@ -316,6 +332,42 @@ fn update_detail(hwnd: HWND) {
         let detail = format!("{}\n{}\nSize: {:.1} MB", addon.description, addon.id, addon.estimated_bytes as f64 / 1_048_576.0);
         set_text(hwnd, PM_ID_DETAIL, &detail);
     }
+}
+
+/// The catalog id of the selected add-on.
+fn selected_id(hwnd: HWND) -> Option<String> {
+    let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
+    usize::try_from(sel).ok().and_then(|i| scanmaster_core::addon_catalog::all().get(i).map(|a| a.id.clone()))
+}
+
+/// Neural Voices: asks for the folder of NVDA add-ons and imports the Speech SDK and the voices from it,
+/// on a background thread.
+fn do_import(hwnd: HWND) {
+    if INSTALL_RUNNING.with(Cell::get) { return; }
+    let Some(folder) = super::batch_audio::show_folder_dialog(hwnd, "Folder with the Neural Voices NVDA add-ons (the driver and the voices)") else { return };
+    LAST_SELECTED.with(|c| c.set(get_list_sel(hwnd, PM_ID_ADDON_LIST)));
+    let home = addon_app_base().to_string_lossy().into_owned();
+    INSTALL_RUNNING.with(|c| c.set(true));
+    set_enabled(hwnd, PM_ID_INSTALL_BTN, false);
+    set_enabled(hwnd, PM_ID_IMPORT_BTN, false);
+    set_text(hwnd, PM_ID_DETAIL, "Importing voices...");
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = crate::neural_voices::import_voices(&home, &folder, |line| {
+            *PENDING_LINE.lock().unwrap() = Some(line.to_string());
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), PM_WM_IMPORT_LINE, WPARAM(0), LPARAM(0));
+            }
+        });
+        let message = match result {
+            Ok(last) => format!("Voices imported. {last}"),
+            Err(e) => format!("Import failed: {e}"),
+        };
+        *PENDING_FINISH.lock().unwrap() = Some(InstallOutcome::Imported(message));
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), PM_WM_FINISHED, WPARAM(0), LPARAM(0));
+        }
+    });
 }
 
 /// Install the selected addon on a background thread, reporting real
@@ -380,6 +432,10 @@ fn on_finished(hwnd: HWND, outcome: InstallOutcome) {
         }
         InstallOutcome::Failed(name, e) => {
             set_text(hwnd, PM_ID_DETAIL, &format!("Install of {name} failed: {e}"));
+            set_progress_pos(hwnd, 0);
+        }
+        InstallOutcome::Imported(message) => {
+            set_text(hwnd, PM_ID_DETAIL, &message);
             set_progress_pos(hwnd, 0);
         }
     }
