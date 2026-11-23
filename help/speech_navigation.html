@@ -35,7 +35,9 @@
 <li><a href="#rate-volume-and-pitch">Rate, volume and pitch</a></li>
 </ul></li>
 <li><a href="#choose-a-voice-speed-and-volume">Choose a voice, speed, and volume</a></li>
-<li><a href="#download-extra-voices-and-speech-engines">Download extra voices and speech engines</a></li>
+<li><a href="#download-extra-voices-and-speech-engines">Download extra voices and speech engines</a><ul>
+<li><a href="#neural-voices">Neural Voices (Microsoft neural voices)</a></li>
+</ul></li>
 <li><a href="#cloud-voices">Use cloud voices</a></li>
 <li><a href="#make-a-speech-profile-for-each-style">Make a speech profile for each style</a><ul>
 <li><a href="#pan-voices-across-the-stereo-field">Pan voices across the stereo field</a></li>
@@ -107,9 +109,10 @@ have Increase, Decrease, Reset and Set Absolute… (type an exact value):</p>
 <ol>
   <li>Open <strong>Speech &rsaquo; Speech Settings</strong>.</li>
   <li>In the voice tree, open an engine and language, then choose a voice. Scan Master supports the built-in
-      Windows voices (SAPI 5), newer neural voices (WinRT), and three on-device neural engines —
+      Windows voices (SAPI 5), newer neural voices (WinRT), and on-device neural engines —
       Supertonic, Kokoro, and Piper — for natural-sounding offline speech with no internet connection
-      required once installed.</li>
+      required once installed, and <strong>Neural Voices</strong>, Microsoft&rsquo;s neural voices from your
+      NVDA Neural Voices add-ons (see below).</li>
   <li>Online voices, such as the Microsoft &ldquo;Natural&rdquo; SAPI 5 voices (Andrew, Ava, …), need an
       internet connection. Scan Master prepares the next sentences while one is being read, so they read
       without gaps; if the service is slow to answer a sentence, Scan Master asks again rather than
@@ -134,6 +137,26 @@ Scan Master stays a smaller download until you actually want a neural voice.</p>
   <li>For an installed engine or voice the button says <strong>Uninstall</strong>: select it to free the
       disk space back up (the button then says <strong>Install</strong> again).</li>
 </ol>
+<h3 id="neural-voices">Neural Voices (Microsoft neural voices)</h3>
+<p>The <strong>Neural Voices</strong> engine speaks with Microsoft&rsquo;s neural voices, in over 100 languages: the same
+voices as the NVDA &ldquo;Neural Voices&rdquo; add-ons. Scan Master runs them itself, so nothing is installed or registered with
+Windows and it works from a portable copy. Because the voices and the Speech SDK belong to Microsoft, Scan Master does
+not download them: it installs only the speech engine, and takes the voices from the add-ons you already have.</p>
+<ol>
+  <li>Open <strong>Tools &rsaquo; Plugin Manager&hellip;</strong>, select <strong>Neural Voices (Microsoft neural voices)</strong>
+      and choose <strong>Install</strong> (about 2.8 MB).</li>
+  <li>With it still selected, choose <strong>Import voices&hellip;</strong> and pick the folder that holds your Neural Voices
+      driver add-on (<code>NeuralVoicesUA-*.nvda-addon</code>) and the voice add-ons you want
+      (<code>NeuralVoices-voice-*.nvda-addon</code>). Scan Master takes the Speech SDK and the voices out of them into its own folder and
+      shows what it is doing. Run <em>Import voices</em> again to add more voices later.</li>
+  <li>Open <strong>Speech &rsaquo; Speech Settings</strong>: under <strong>Neural Voices</strong> the voices are grouped by language and then
+      region. Choose one, set the rate and volume, and use <strong>Test</strong>. The engine can also be chosen in
+      <strong>Preferences &rsaquo; Speech</strong>.</li>
+</ol>
+<p>If the NeuralVoices SAPI is already installed on this computer, its voices are used as they are and nothing is copied twice.
+Neural Voices reads aloud, makes audio (<strong>Save as Audio</strong> and batch audio) and follows the speech rate and the
+pronunciation dictionary like the other engines. <strong>Uninstall</strong> in the Plugin Manager removes only the engine&rsquo;s program;
+the voices and the SDK you imported stay.</p>
 <div class="tip">Supertonic and Kokoro each ship as one bundle covering all of their voices. Piper is
 different: installing the Piper engine gives you one starter voice, and every other Piper voice is a
 separate, optional download in the same Plugin Manager list.</div>
@@ -396,7 +419,7 @@ way of what your screen reader says. As you move through the text you hear, for 
 
 <h2 id="fix-how-a-word-is-pronounced">Fix how a word is pronounced</h2>
 <p>A voice that says a word wrongly can be told what to say instead. The dictionary works with every
-speech engine (SAPI 5, Windows voices, Piper, Kokoro, Supertonic and cloud voices), for reading aloud and for
+speech engine (SAPI 5, Windows voices, Piper, Kokoro, Supertonic, Neural Voices and cloud voices), for reading aloud and for
 <strong>Save as Audio</strong>.</p>
 <ol>
   <li>In Speech Settings, open the <strong>Pronunciation</strong> tab.</li>
