@@ -58,6 +58,28 @@ impl SharedLevel {
 pub(crate) static SPEECH_RATE: SharedLevel = SharedLevel::new(0);
 pub(crate) static SPEECH_VOLUME: SharedLevel = SharedLevel::new(100);
 
+/// While a sample is spoken from Speech Settings, the rate and volume on its sliders (not yet saved) stand in for
+/// the reading ones; `NO_PREVIEW` when none is being previewed.
+const NO_PREVIEW: i32 = i32::MIN;
+static PREVIEW_RATE: SharedLevel = SharedLevel::new(NO_PREVIEW);
+static PREVIEW_VOLUME: SharedLevel = SharedLevel::new(NO_PREVIEW);
+
+/// The rate reading uses now: the previewed one, else Speech > Rate.
+fn current_rate() -> i32 {
+    match PREVIEW_RATE.get() {
+        NO_PREVIEW => SPEECH_RATE.get(),
+        r => r,
+    }
+}
+
+/// The volume reading uses now: the previewed one, else Speech > Volume.
+fn current_volume() -> i32 {
+    match PREVIEW_VOLUME.get() {
+        NO_PREVIEW => SPEECH_VOLUME.get(),
+        v => v,
+    }
+}
+
 thread_local! {
     pub(crate) static SPEECH_PITCH: Cell<i32> = const { Cell::new(0) };
 }
@@ -835,7 +857,16 @@ pub(crate) fn test_voice_with(engine: &str, voice_id: &str, text: &str, effects:
         pitch: values.pitch,
     };
     let text = text.to_string();
-    std::thread::spawn(move || speak_multi_engine_with_tracking(engine, text, 0, 0, cancel, output, rate, vec![block]));
+    PREVIEW_RATE.set(values.rate.unwrap_or(NO_PREVIEW));
+    PREVIEW_VOLUME.set(values.volume.unwrap_or(NO_PREVIEW));
+    std::thread::spawn(move || {
+        speak_multi_engine_with_tracking(engine, text, 0, 0, cancel, output, rate, vec![block]);
+        // Back to following Speech > Rate and Volume, unless a newer sample has taken over.
+        if values.rate.unwrap_or(NO_PREVIEW) == PREVIEW_RATE.get() && values.volume.unwrap_or(NO_PREVIEW) == PREVIEW_VOLUME.get() {
+            PREVIEW_RATE.set(NO_PREVIEW);
+            PREVIEW_VOLUME.set(NO_PREVIEW);
+        }
+    });
 }
 
 pub(crate) fn speak_multi_engine_with_tracking(
@@ -947,7 +978,7 @@ pub(crate) fn speak_multi_engine_with_tracking(
         }
         // Speech > Volume while reading: applied from the next chunk.
         let player = session.as_mut().unwrap();
-        player.set_volume(SPEECH_VOLUME.get().clamp(0, 100) as u32);
+        player.set_volume(current_volume().clamp(0, 100) as u32);
         let player = &*player;
         if !any_played {
             mark_read_step("first audio queued");
@@ -1094,7 +1125,7 @@ fn render_chunks(
         // Speech > Rate while reading: picked up from the next chunk
         // rendered (playback runs a couple of chunks behind).
         let style = styles.of_chunk.get(i).copied().flatten().and_then(|b| styles.blocks.get(b));
-        let rate = style.and_then(|b| b.rate).unwrap_or_else(|| SPEECH_RATE.get());
+        let rate = style.and_then(|b| b.rate).unwrap_or_else(current_rate);
         let chunk_voice = style.and_then(|b| b.voice_id.clone()).or_else(|| voice_id.clone());
         let piece = utf16_slice(text, start, end);
         // An equation: what MathCAT says for it. Its words can't be followed
