@@ -103,6 +103,14 @@ pub(crate) const SS_ID_ELEM_TEST_BTN: i32 = 4244;
 /// Move the Element box to the next or previous Speaker style, for setting up one voice per speaker.
 pub(crate) const SS_ID_ELEM_NEXT_SPEAKER_BTN: i32 = 4245;
 pub(crate) const SS_ID_ELEM_PREV_SPEAKER_BTN: i32 = 4246;
+/// "Hear changes as I make them": on each tab, and the same setting (`prefs.speech_live_preview`).
+pub(crate) const SS_ID_LIVE_CHECK: i32 = 4247;
+pub(crate) const SS_ID_ELEM_LIVE_CHECK: i32 = 4248;
+/// How long the sliders must be still before the sample is spoken again, and the timer that waits for it.
+const PREVIEW_TIMER: usize = 0x5E01;
+const PREVIEW_DELAY_MS: u32 = 350;
+/// What the sample says.
+const SAMPLE_TEXT: &str = "This is a test of the selected voice.";
 
 /// The words for a pan slider position: "Centre", "Left 30%", "Right 70%".
 pub(crate) fn pan_text(position: i32) -> String {
@@ -206,6 +214,7 @@ pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
     // matches C#'s own load order (`LoadProfiles` runs, then `ApplyProfile`
     // inside it overwrites the sliders again).
     load_profiles(hwnd);
+    set_live_checks(hwnd, crate::preferences_db_for_dialogs().is_none_or(|db| db.get_setting_bool("prefs.speech_live_preview", true)));
     scanmaster_core::logging::log_info("SpeechSettings", &format!(
         "opened in {:.2}s: window {:.2}s, voices {:.2}s, settings {:.2}s, profiles {:.2}s",
         started.elapsed().as_secs_f32(), created.as_secs_f32(), (voices - created).as_secs_f32(), (settings - voices).as_secs_f32(), (started.elapsed() - settings).as_secs_f32()));
@@ -373,6 +382,7 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
 
     // Test button
     voice_group.push(framework::control(hwnd, instance, &button_class, "&Test Voice", framework::PUSHBUTTON_STYLE, 366, 188, 100, 24, SS_ID_TEST_BTN));
+    voice_group.push(framework::control(hwnd, instance, &button_class, "&Hear changes as I make them", framework::CHECKBOX_STYLE, 476, 190, 200, 20, SS_ID_LIVE_CHECK));
 
     // Chunk granularity
     voice_group.push(framework::control(hwnd, instance, &static_class, "Chunk &granularity:", 0, 366, 224, 100, 18, 0));
@@ -445,6 +455,7 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
         100, 66, 300, 200, SS_ID_ELEM_VOICE_COMBO);
     elem_group.push(elem_voice_combo);
     elem_group.push(framework::control(hwnd, instance, &button_class, "&Test Voice", framework::PUSHBUTTON_STYLE, 410, 65, 110, 24, SS_ID_ELEM_TEST_BTN));
+    elem_group.push(framework::control(hwnd, instance, &button_class, "Hear c&hanges live", framework::CHECKBOX_STYLE, 528, 67, 140, 20, SS_ID_ELEM_LIVE_CHECK));
 
     elem_group.push(framework::control(hwnd, instance, &static_class, "&Rate:", 0, 24, 96, 70, 18, 0));
     let elem_rate_slider = framework::control(hwnd, instance, &trackbar_class, "",
@@ -1254,6 +1265,68 @@ fn selected_elem_voice_label(hwnd: HWND) -> String {
 
 /// Test Voice in the Document Elements tab: says a sample in the voice, rate, pan and effects set here.
 /// "(use profile default)" tests the voice chosen in the profile.
+thread_local! {
+    /// Whether the slider that last moved is on the Document Elements tab (else the Voice tab).
+    static PREVIEW_ELEMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Both "Hear changes as I make them" boxes, shown the same.
+fn set_live_checks(hwnd: HWND, on: bool) {
+    for id in [SS_ID_LIVE_CHECK, SS_ID_ELEM_LIVE_CHECK] {
+        unsafe {
+            if let Ok(c) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), id) {
+                framework::set_checked(c, on);
+            }
+        }
+    }
+}
+
+fn live_preview_on(hwnd: HWND) -> bool {
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_LIVE_CHECK).map(framework::is_checked).unwrap_or(false)
+    }
+}
+
+/// A slider moved (`slider` is its window): the sample is spoken again, with the sliders as they now stand,
+/// once they have been still for a moment, so the voice can be heard as the setting is moved.
+fn schedule_preview(hwnd: HWND, slider: windows::Win32::Foundation::LPARAM) {
+    let id = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(HWND(slider.0 as *mut _)) };
+    let (voice, element) = (
+        matches!(id, SS_ID_RATE_SLIDER | SS_ID_VOLUME_SLIDER | SS_ID_PAN_SLIDER),
+        matches!(id, SS_ID_ELEM_RATE_SLIDER | SS_ID_ELEM_VOL_SLIDER | SS_ID_ELEM_PITCH_SLIDER | SS_ID_ELEM_PAN_SLIDER),
+    );
+    if !(voice || element) || !live_preview_on(hwnd) {
+        return;
+    }
+    PREVIEW_ELEMENT.with(|c| c.set(element));
+    // Each move starts the wait again.
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), PREVIEW_TIMER, PREVIEW_DELAY_MS, None);
+    }
+}
+
+/// The Voice tab's sample, spoken with the rate, volume and pan on the sliders (not only as saved) and the
+/// voice effects being chosen.
+fn preview_voice_tab(hwnd: HWND) {
+    let selected = get_selected_voice_id(hwnd);
+    let engine = get_selected_engine(hwnd);
+    match selected {
+        Some(id) => {
+            let effects = CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow());
+            let values = crate::speech_manager::PreviewValues {
+                rate: Some(slider_get(hwnd, SS_ID_RATE_SLIDER)),
+                volume: Some(slider_get(hwnd, SS_ID_VOLUME_SLIDER)),
+                pan: Some(pan_of_position(slider_get(hwnd, SS_ID_PAN_SLIDER))),
+                ..Default::default()
+            };
+            crate::speech_manager::test_voice_with(engine.as_deref().unwrap_or("sapi5"), &id, SAMPLE_TEXT, effects, values);
+        }
+        None => {
+            let _ = crate::speak_text_via_main(SAMPLE_TEXT);
+        }
+    }
+}
+
 fn do_elem_test(hwnd: HWND) {
     let element = selected_elem_name(hwnd).unwrap_or_default();
     let (engine, voice) = {
@@ -1269,8 +1342,15 @@ fn do_elem_test(hwnd: HWND) {
     let rate = slider_get(hwnd, SS_ID_ELEM_RATE_SLIDER);
     let pan = pan_of_position(slider_get(hwnd, SS_ID_ELEM_PAN_SLIDER));
     let text = if element.is_empty() { "This is a test of the selected voice.".to_string() } else { format!("{element}. This is a test of this voice.") };
+    let values = crate::speech_manager::PreviewValues {
+        style_rate: Some(rate).filter(|&r| r != 0),
+        style_volume: crate::speech_manager::style_volume(slider_get(hwnd, SS_ID_ELEM_VOL_SLIDER)),
+        pitch: slider_get(hwnd, SS_ID_ELEM_PITCH_SLIDER),
+        style_pan: pan,
+        ..Default::default()
+    };
     match voice {
-        Some(id) => crate::speech_manager::test_voice_styled(engine.as_deref().unwrap_or("sapi5"), &id, &text, effects, Some(rate).filter(|&r| r != 0), pan),
+        Some(id) => crate::speech_manager::test_voice_with(engine.as_deref().unwrap_or("sapi5"), &id, &text, effects, values),
         None => {
             let _ = crate::speak_text_via_main(&text);
         }
@@ -1888,6 +1968,16 @@ unsafe extern "system" fn speech_wndproc(
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { framework::hide_dialog(hwnd); windows::Win32::Foundation::LRESULT(0) }
         0x0114 /* WM_HSCROLL: a slider moved */ => {
             refresh_slider_labels(hwnd);
+            schedule_preview(hwnd, lparam);
+            windows::Win32::Foundation::LRESULT(0)
+        }
+        0x0113 /* WM_TIMER */ if wparam.0 == PREVIEW_TIMER => {
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), PREVIEW_TIMER) };
+            if PREVIEW_ELEMENT.with(std::cell::Cell::get) {
+                do_elem_test(hwnd);
+            } else {
+                preview_voice_tab(hwnd);
+            }
             windows::Win32::Foundation::LRESULT(0)
         }
         WM_COMMAND => {
@@ -1930,44 +2020,15 @@ unsafe extern "system" fn speech_wndproc(
                 SS_ID_ELEM_RESET_BTN => reset_elem_controls(hwnd),
                 SS_ID_ELEM_DELETE_BTN => do_elem_delete(hwnd),
                 SS_ID_ELEM_LIST if code == 1 /* LBN_SELCHANGE */ => do_elem_list_selection_changed(hwnd),
-                SS_ID_TEST_BTN => {
-                    // Test with the currently selected voice if one is selected
-                    let selected = get_selected_voice_id(hwnd);
-                    let engine = get_selected_engine(hwnd);
-                    // Real bug fixed here, user-reported: selecting a
-                    // Kokoro voice and pressing Test Voice spoke with
-                    // Microsoft Zira instead - this branch always built a
-                    // raw `Sapi5Voice` and called `set_voice_by_id(&id)`
-                    // regardless of which engine the selected row actually
-                    // belonged to. For a Kokoro voice ID like "af_bella",
-                    // `set_voice_by_id` has no matching SAPI token to find
-                    // (see its own doc comment - it just returns
-                    // `E_INVALIDARG`, silently discarded here), leaving
-                    // the freshly-constructed `Sapi5Voice` at whatever
-                    // this machine's SYSTEM DEFAULT SAPI5 voice happens to
-                    // be - Zira, on the machine this was found on - rather
-                    // than ever touching Kokoro at all. Now routes non-
-                    // SAPI5 selections through `speech_manager::speak_async`
-                    // instead, which reads `prefs.speech_engine`/
-                    // `prefs.speech_voice` - already freshly written by
-                    // this dialog's own `TVN_SELCHANGEDW` handler the
-                    // instant the tree selection changed (see that
-                    // handler's own doc comment for the real constant bug
-                    // that used to keep it from ever firing at all) - and
-                    // dispatches to the real Kokoro/Piper/Supertonic
-                    // synthesis path.
-                    match (selected, engine.as_deref()) {
-                        // Played as reading plays it, with the voice effects
-                        // chosen here (heard before they're saved).
-                        (Some(id), engine) => {
-                            let effects = CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow());
-                            crate::speech_manager::test_voice(engine.unwrap_or("sapi5"), &id, "This is a test of the selected voice.", effects);
-                        }
-                        (None, _) => {
-                            let _ = crate::speak_text_via_main("This is a test of the selected voice.");
-                        }
+                SS_ID_LIVE_CHECK | SS_ID_ELEM_LIVE_CHECK => {
+                    // The two boxes are one setting.
+                    let on = framework::is_checked(unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), id).unwrap_or_default() });
+                    set_live_checks(hwnd, on);
+                    if let Some(db) = crate::preferences_db_for_dialogs() {
+                        let _ = db.set_setting_bool("prefs.speech_live_preview", on);
                     }
                 }
+                SS_ID_TEST_BTN => preview_voice_tab(hwnd),
                 _ => {}
             }
             windows::Win32::Foundation::LRESULT(0)

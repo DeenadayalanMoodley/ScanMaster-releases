@@ -128,6 +128,8 @@ struct BlockStyle {
     pause_after_ms: i32,
     /// Where the voice sits between the speakers, -1.0 (left) to 1.0 (right); 0 = the profile's.
     pan: f32,
+    /// The style's pitch, -10 to 10 (0 = the voice's own).
+    pitch: i32,
 }
 
 /// Shared rendering state for one export run - one `RenderContext` is
@@ -219,6 +221,7 @@ impl RenderContext {
             pause_before_ms: elem.pause_before_ms.max(0),
             pause_after_ms: elem.pause_after_ms.max(0),
             pan: elem.pan,
+            pitch: elem.pitch,
         })
     }
 
@@ -388,6 +391,9 @@ impl RenderContext {
                     if i + 1 < pieces.len() {
                         seg_pcm.extend(silence(sample_rate, self.pause_sentence_ms as f64 / 1000.0));
                     }
+                }
+                if seg_style.pitch != 0 {
+                    seg_pcm = scanmaster_core::pitch::shift(&seg_pcm, sample_rate, scanmaster_core::pitch::semitones_for_setting(seg_style.pitch));
                 }
                 let effects = match char_style.as_deref().and_then(|n| self.styles.get(n)) {
                     Some(e) if !e.effects.is_no_op() => e.effects,

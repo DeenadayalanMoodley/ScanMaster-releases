@@ -460,6 +460,15 @@ pub(crate) struct StyledTextBlock {
     pub say: Option<String>,
     /// Where the voice sits between the speakers, -1.0 (left) to 1.0 (right); 0 = the profile's.
     pub pan: f32,
+    /// How loud this style is, as a percentage of the reading volume (None = the reading volume itself).
+    pub volume: Option<i32>,
+    /// The style's pitch, -10 to 10 (0 = the voice's own).
+    pub pitch: i32,
+}
+
+/// A style's volume as the part of the reading volume it plays at: None for 100 (or unset), which leaves it alone.
+pub(crate) fn style_volume(volume: i32) -> Option<i32> {
+    (volume > 0 && volume < 100).then_some(volume)
 }
 
 /// Real port of C#'s `MainWindow.BuildStyledBlocksNative`: walks the
@@ -485,7 +494,7 @@ pub(crate) fn build_styled_blocks(
         .get_element_speech_styles(profile_id)
         .unwrap_or_default()
         .into_iter()
-        .filter(|e| !e.voice_id.is_empty() || e.rate != 0 || e.pause_before_ms != 0 || e.pause_after_ms != 0 || !e.effects.is_no_op())
+        .filter(|e| !e.voice_id.is_empty() || e.rate != 0 || e.pitch != 0 || style_volume(e.volume).is_some() || e.pause_before_ms != 0 || e.pause_after_ms != 0 || !e.effects.is_no_op())
         .map(|e| (e.element.clone(), e))
         .collect();
     if styles.is_empty() {
@@ -513,7 +522,7 @@ pub(crate) fn build_styled_blocks(
         // voice/rate override) used to be silently skipped entirely -
         // this condition originally only asked "does this style change
         // voice or rate", which a pause-only style answers "no" to.
-        if voice_id.is_none() && rate.is_none() && elem.pause_before_ms == 0 && elem.pause_after_ms == 0 && elem.effects.is_no_op() && elem.pan == 0.0 {
+        if voice_id.is_none() && rate.is_none() && elem.pause_before_ms == 0 && elem.pause_after_ms == 0 && elem.effects.is_no_op() && elem.pan == 0.0 && elem.pitch == 0 && style_volume(elem.volume).is_none() {
             continue;
         }
         blocks.push(StyledTextBlock {
@@ -524,6 +533,8 @@ pub(crate) fn build_styled_blocks(
             math: None,
             say: None,
             pan: elem.pan,
+            volume: style_volume(elem.volume),
+            pitch: elem.pitch,
         });
     }
     // Character (inline) styles - each speaker in a dialogue - inside
@@ -546,6 +557,8 @@ pub(crate) fn build_styled_blocks(
             math: None,
             say: None,
             pan: elem.pan,
+            volume: style_volume(elem.volume),
+            pitch: elem.pitch,
         });
     }
     overlay_styled_blocks(blocks, inline)
@@ -570,6 +583,8 @@ pub(crate) fn with_math_blocks(editor: &dyn EditorBackend, start_from: i32, bloc
             rate: around.and_then(|b| b.rate),
             effects: around.map(|b| b.effects).unwrap_or_default(),
             pan: around.map_or(0.0, |b| b.pan),
+            volume: around.and_then(|b| b.volume),
+            pitch: around.map_or(0, |b| b.pitch),
             math: Some(mathml),
             ..Default::default()
         });
@@ -610,6 +625,8 @@ pub(crate) fn with_image_blocks(
             rate: around.and_then(|b| b.rate),
             effects: around.map(|b| b.effects).unwrap_or_default(),
             pan: around.map_or(0.0, |b| b.pan),
+            volume: around.and_then(|b| b.volume),
+            pitch: around.map_or(0, |b| b.pitch),
             pause_before_ms: look.map_or(0, |l| l.pause_before_ms),
             pause_after_ms: look.map_or(0, |l| l.pause_after_ms),
             say: Some(format!("Image: {alt}")),
@@ -659,6 +676,8 @@ pub(crate) fn overlay_styled_blocks(paragraphs: Vec<StyledTextBlock>, mut inline
                 math: None,
                 say: None,
                 pan: p.pan,
+                volume: p.volume,
+                pitch: p.pitch,
             });
         }
     }
@@ -765,27 +784,55 @@ fn plan_pieces(
 /// they can be heard before they're saved. Test Voice used to speak
 /// straight through the voice, without any effects.
 pub(crate) fn test_voice(engine: &str, voice_id: &str, text: &str, effects: scanmaster_core::audio_effects::VoiceEffectSettings) {
-    test_voice_styled(engine, voice_id, text, effects, None, 0.0);
+    test_voice_with(engine, voice_id, text, effects, PreviewValues::default());
 }
 
 /// `test_voice` with a document element's own rate (None = the profile's) and pan.
 pub(crate) fn test_voice_styled(engine: &str, voice_id: &str, text: &str, effects: scanmaster_core::audio_effects::VoiceEffectSettings, block_rate: Option<i32>, pan: f32) {
+    test_voice_with(engine, voice_id, text, effects, PreviewValues { style_rate: block_rate, style_pan: pan, ..Default::default() });
+}
+
+/// What a sample is spoken with, where it is not what is saved yet: the sliders of Speech Settings as they
+/// stand, so the voice can be heard as they are moved.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PreviewValues {
+    /// The profile's rate, volume and pan (None = as saved).
+    pub rate: Option<i32>,
+    pub volume: Option<i32>,
+    pub pan: Option<f32>,
+    /// A document element's own rate, volume (percent of the reading volume), pitch and pan.
+    pub style_rate: Option<i32>,
+    pub style_volume: Option<i32>,
+    pub pitch: i32,
+    pub style_pan: f32,
+}
+
+/// Speaks `text` in `voice_id` as reading does, with the `values` (stopping any sample still playing).
+pub(crate) fn test_voice_with(engine: &str, voice_id: &str, text: &str, effects: scanmaster_core::audio_effects::VoiceEffectSettings, values: PreviewValues) {
     let mut output = live_speech_output();
+    if let Some(volume) = values.volume {
+        output.set_volume(volume.clamp(0, 100) as u32);
+    }
+    if let Some(pan) = values.pan {
+        output.set_pan(pan);
+    }
     output.set_effects(Some(effects));
-    let rate = SPEECH_RATE.with(|c| c.get());
+    let rate = values.rate.unwrap_or_else(|| SPEECH_RATE.with(|c| c.get()));
     let cancel = crate::install_speech_cancel_flag();
     let engine = engine.to_lowercase();
     let block = StyledTextBlock {
         rel_start: 0,
         rel_end: text.encode_utf16().count() as i32,
         voice_id: Some(voice_id.to_string()),
-        rate: block_rate,
+        rate: values.style_rate,
         pause_before_ms: 0,
         pause_after_ms: 0,
         effects: Default::default(),
         math: None,
         say: None,
-        pan,
+        pan: values.style_pan,
+        volume: values.style_volume,
+        pitch: values.pitch,
     };
     let text = text.to_string();
     std::thread::spawn(move || speak_multi_engine_with_tracking(engine, text, 0, 0, cancel, output, rate, vec![block]));
@@ -1204,6 +1251,16 @@ fn render_chunks(
             words.iter_mut().for_each(|(sample, _)| *sample += lead);
         }
         pcm.extend(std::iter::repeat_n(0.0f32, (sample_rate as usize * trail_ms as usize) / 1000));
+        // The style's own pitch and volume (the voices have none of their own to ask for).
+        if let Some(b) = style {
+            if b.pitch != 0 {
+                pcm = scanmaster_core::pitch::shift(&pcm, sample_rate, scanmaster_core::pitch::semitones_for_setting(b.pitch));
+            }
+            if let Some(volume) = b.volume {
+                let gain = volume.clamp(0, 100) as f32 / 100.0;
+                pcm.iter_mut().for_each(|s| *s *= gain);
+            }
+        }
         let effects = style.map(|b| b.effects).filter(|e| !e.is_no_op()).unwrap_or(styles.profile_effects);
         if !effects.is_no_op() {
             let mut chain = scanmaster_core::audio_effects::build_chain(sample_rate, 1, &effects);
@@ -3125,6 +3182,8 @@ mod plan_pieces_tests {
             math: None,
             say: None,
             pan: 0.0,
+            volume: None,
+            pitch: 0,
         }];
         let (chunks, styles, pauses) = plan_pieces(text, &blocks, "sentence", 100, 300);
         let pieces: Vec<String> = chunks.iter().map(|&(s, e)| String::from_utf16_lossy(&units[s as usize..e as usize]).trim().to_string()).collect();
@@ -3145,7 +3204,7 @@ mod overlay_tests {
     use super::*;
 
     fn block(s: i32, e: i32, voice: &str, before: i32, after: i32) -> StyledTextBlock {
-        StyledTextBlock { rel_start: s, rel_end: e, voice_id: Some(voice.into()), rate: None, pause_before_ms: before, pause_after_ms: after, effects: Default::default(), math: None, say: None, pan: 0.0 }
+        StyledTextBlock { rel_start: s, rel_end: e, voice_id: Some(voice.into()), rate: None, pause_before_ms: before, pause_after_ms: after, effects: Default::default(), math: None, say: None, pan: 0.0, volume: None, pitch: 0 }
     }
 
     /// Two speakers inside a narrated paragraph: the paragraph is cut around
@@ -3165,5 +3224,19 @@ mod overlay_tests {
         ]);
         // Inline styles in an unstyled paragraph stand alone.
         assert_eq!(overlay_styled_blocks(Vec::new(), vec![block(5, 9, "x", 0, 0)]).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod style_volume_tests {
+    use super::style_volume;
+
+    #[test]
+    fn a_style_volume_of_100_or_unset_leaves_the_reading_volume_alone() {
+        assert_eq!(style_volume(100), None);
+        assert_eq!(style_volume(0), None, "unset, not silence");
+        assert_eq!(style_volume(60), Some(60));
+        assert_eq!(style_volume(1), Some(1));
+        assert_eq!(style_volume(150), None);
     }
 }
