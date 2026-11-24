@@ -592,6 +592,21 @@ mod tests {
     }
 
     #[test]
+    fn probe_protected_pdfs() {
+        let Ok(dir) = std::env::var("SM_PDF_DIR") else { return };
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "pdf")).collect();
+        names.sort();
+        for path in names {
+            let bytes = std::fs::read(&path).unwrap();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let text = scanmaster_core::pdf::import_pdf(&bytes, "t").map(|d| format!("{} blocks", d.pages.iter().map(|p| p.blocks.len()).sum::<usize>())).unwrap_or_else(|e| format!("ERROR {e}"));
+            let pages = page_count_blocking(&bytes).map(|n| format!("{n} pages")).unwrap_or_else(|e| format!("ERROR {e}"));
+            let render = render_all_blocking(&bytes, 72).map(|v| format!("{} images", v.len())).unwrap_or_else(|e| format!("ERROR {e}"));
+            println!("PROBE {name}: text [{text}] | page count [{pages}] | render [{render}]");
+        }
+    }
+
+    #[test]
     fn render_all_blocking_on_garbage_bytes_errors_cleanly_not_a_panic() {
         let result = render_all_blocking(b"not a pdf at all", 150);
         assert!(result.is_err());
