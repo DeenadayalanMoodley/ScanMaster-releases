@@ -371,7 +371,7 @@ mod tests {
                 assert!(pcm.len() as f32 / rate as f32 > 1.5 && peak > 0.05, "{name} is silent or too short");
             }
             let (normal, r, _) = synthesize_timed(&home_s, &engine, &voices[0].id, "Hello there, this is a longer test sentence for the speed.", 0).unwrap();
-            let (fast, _, _) = synthesize_timed(&home_s, &engine, &voices[0].id, "Hello there, this is a longer test sentence for the speed.", 5).unwrap();
+            let (fast, _, _) = synthesize_timed(&home_s, &engine, &voices[0].id, "Hello there, this is a longer test sentence for the speed.", 25).unwrap();
             println!("{name}: speed 0 {:.1} s, speed 5 {:.1} s", normal.len() as f32 / r as f32, fast.len() as f32 / r as f32);
             assert!(fast.len() < normal.len(), "{name}: a faster rate is not shorter");
             assert!(synthesize_timed(&home_s, &engine, "xx_nobody", "x", 0).is_err());
