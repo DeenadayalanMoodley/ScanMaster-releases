@@ -31,9 +31,9 @@ Request: one line ending in a line feed. Answer: frames `u8 tag, u32 length (lit
 
 - Text is escaped: `\\`, `\t`, `\n`, `\r`.
 - `rate` is a percentage: 50 + 15 × ScanMaster's rate (−10..10), so 0 is 50, the range −100..200. `pitch` is 0 and `volume` 100 today; ScanMaster applies pitch and volume to the audio itself.
-- `AUDIO` is 16-bit little-endian mono at 24 000 Hz.
+- `AUDIO` is 16-bit little-endian mono. Its sample rate is 24 000 Hz unless a `FORMAT` (tag 7) frame comes first, whose payload is the rate as decimal text (Piper voices and Supertonic are not 24 000 Hz).
 - `WORDS` payload: lines `audio-ms TAB utf16-offset-in-text`. Without it ScanMaster estimates word positions.
 - Any failure: an `ERROR` (4) frame whose payload is the message shown to the user.
 - Flush the pipe before disconnecting, or the end of the answer is lost.
 
-`examples/mock_engine_host.rs` in `rust/scanmaster-app` is a complete minimal host.
+`examples/mock_engine_host.rs` in `rust/scanmaster-app` is a complete minimal host. The Kokoro, Piper and Supertonic programs (`rust/scanmaster-speech-hosts`) take `--models <the add-on folder>` (and Kokoro `--espeak <the Piper folder>`) and share one server (`server.rs`) whose `Engine` trait is the whole of what an engine has to do.

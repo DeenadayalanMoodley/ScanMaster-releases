@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "scanmaster-app",
     "scanmaster-core",
-    "scanmaster-kokoro-host",
+    "scanmaster-speech-hosts",
     "scanmaster-launcher",
     "scanmaster-qt-host",
     "scanmaster-updatehelper",
@@ -18,7 +18,7 @@ members = [
 # giving the update checker special-case logic to treat the two as
 # separate tracks) keeps exactly one, always-correct comparison.
 [workspace.package]
-version = "2.56.1"
+version = "2.57.0"
 edition = "2021"
 # The newest Rust that any dependency in Cargo.lock asks for (kstring and math-core: 1.96), read
 # from `cargo metadata`. Day-to-day builds use the current stable compiler.

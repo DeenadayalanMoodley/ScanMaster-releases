@@ -5,6 +5,17 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.57.0] - 2026-11-24
+
+### Added
+
+- **Supertonic speaks the language of the text.** It has 31 languages (English, Korean, Japanese, Arabic, Bulgarian, Czech, Danish, German, Greek, Spanish, Estonian, Finnish, French, Hindi, Croatian, Hungarian, Indonesian, Italian, Lithuanian, Latvian, Dutch, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Swedish, Turkish, Ukrainian and Vietnamese), but ScanMaster always told it the text was English. It now finds the language from the text, and a short text such as "Ja." keeps the language of the text before it.
+
+### Changed
+
+- **Kokoro, Piper and Supertonic are no longer part of ScanMaster.** Each is its own program that is installed with its add-on in the Plugin Manager and listed in the signed catalog, so an engine can be updated without a new ScanMaster. The audio is the same. An installation that already has the models gets the program by itself in the background when ScanMaster starts (the program only, not the models again); if that cannot be done (no network) the Plugin Manager install does it.
+- The engine programs may use any sample rate (Supertonic is 44.1 kHz): the protocol gained a rate frame (see `catalog/ENGINE-HOSTS.md`).
+
 ## [2.56.1] - 2026-11-24
 
 ### Fixed

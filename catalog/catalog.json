@@ -29,10 +29,25 @@
           "path": "voices/en_US-lessac-high.onnx.json",
           "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/piper-assets-v1/en_US-lessac-high.onnx.json",
           "sha256": "db42b97d9859f257bc1561b8ed980e7fb2398402050a74ddd6cbec931a92412f"
+        },
+        {
+          "path": "piper-host.exe",
+          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/speech-hosts-v1/piper-host.exe",
+          "sha256": "053dc7f774c4069998539313fcde02dfa33cf993f5b855b820cb5e62915cdaae"
         }
       ],
-      "size_bytes": 126806564,
-      "license": "espeak-ng is GPL-3.0-licensed (github.com/espeak-ng/espeak-ng) and is never bundled with ScanMaster's (MIT) installer - this is a separate, user-initiated download, called only via its public C API (not statically linked). Voice models are MIT-licensed (OHF-Voice/piper1-gpl model releases)."
+      "size_bytes": 149705764,
+      "license": "espeak-ng is GPL-3.0-licensed (github.com/espeak-ng/espeak-ng) and is never bundled with ScanMaster's (MIT) installer - this is a separate, user-initiated download, called only via its public C API (not statically linked). Voice models are MIT-licensed (OHF-Voice/piper1-gpl model releases).",
+      "engine": {
+        "protocol": 1,
+        "exe": "piper-host.exe",
+        "args": [
+          "--models",
+          "{dir}"
+        ]
+      },
+      "min_app_version": "2.57.0",
+      "version": "1.0.0-host2"
     },
     {
       "id": "piper-voice-en_gb-alan-low",
@@ -3615,9 +3630,24 @@
           "path": "voice_styles/F5.json",
           "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/supertonic-assets-v1/F5.json",
           "sha256": "45966e73316415626cf41a7d1c6f3b4c70dbc1ba2bee5c1978ef0ce33244fc8d"
+        },
+        {
+          "path": "supertonic-host.exe",
+          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/speech-hosts-v1/supertonic-host.exe",
+          "sha256": "76d3dba8d5c2e43f33acd40776e337724d630fa955053ec2ef21b16db08daecc"
         }
       ],
-      "size_bytes": 435159040
+      "size_bytes": 458492928,
+      "engine": {
+        "protocol": 1,
+        "exe": "supertonic-host.exe",
+        "args": [
+          "--models",
+          "{dir}"
+        ]
+      },
+      "min_app_version": "2.57.0",
+      "version": "1.0.0-host2"
     },
     {
       "id": "kokoro",
@@ -3638,11 +3668,11 @@
         },
         {
           "path": "kokoro-host.exe",
-          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/kokoro-host-v1/kokoro-host.exe",
-          "sha256": "86ff1cac8c7c25f59cd0d87860243b7af1fbef358dbae2c1d295dacb640f86a0"
+          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/speech-hosts-v1/kokoro-host.exe",
+          "sha256": "cfaf67b93363f5d0a91dc77432f2d4144506850fd304ddc471f97f9f39d8a50f"
         }
       ],
-      "size_bytes": 406573409,
+      "size_bytes": 406584673,
       "engine": {
         "protocol": 1,
         "exe": "kokoro-host.exe",
@@ -3653,8 +3683,8 @@
           "{dir}\\..\\piper"
         ]
       },
-      "min_app_version": "2.56.0",
-      "version": "1.0.0-host1"
+      "min_app_version": "2.57.0",
+      "version": "1.0.0-host2"
     }
   ]
 }

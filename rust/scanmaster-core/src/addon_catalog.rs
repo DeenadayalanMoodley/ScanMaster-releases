@@ -31,8 +31,50 @@ const DOCLING_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaste
 // redistributed - they are imported from the user's own NVDA voice add-ons (Plugin Manager, Import voices).
 const NEURALVOICES_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/neuralvoices-assets-v2/";
 
+// The engine programs of Kokoro, Piper and Supertonic (crate `scanmaster-speech-hosts`), hosted with the other
+// mirrors. The speech engines are not part of ScanMaster itself: each add-on is its model files plus this
+// program, which ScanMaster starts and talks to over a pipe (see `catalog/ENGINE-HOSTS.md`).
+const SPEECH_HOSTS_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/speech-hosts-v1/";
+
+/// `(add-on id, program, SHA-256, bytes, arguments)`; `{dir}` is the add-on's folder.
+const ENGINE_HOSTS: &[(&str, &str, &str, u64, &[&str])] = &[
+    ("kokoro", "kokoro-host.exe", "cfaf67b93363f5d0a91dc77432f2d4144506850fd304ddc471f97f9f39d8a50f", 52837888, &["--models", "{dir}", "--espeak", "{dir}\\..\\piper"]),
+    ("piper", "piper-host.exe", "053dc7f774c4069998539313fcde02dfa33cf993f5b855b820cb5e62915cdaae", 22899200, &["--models", "{dir}"]),
+    ("supertonic", "supertonic-host.exe", "76d3dba8d5c2e43f33acd40776e337724d630fa955053ec2ef21b16db08daecc", 23333888, &["--models", "{dir}"]),
+];
+
+/// The engine program of a built-in speech engine add-on (`kokoro`, `piper`, `supertonic`).
+pub fn builtin_engine(id: &str) -> Option<crate::addon_remote::EngineHost> {
+    ENGINE_HOSTS.iter().find(|h| h.0 == id).map(|h| crate::addon_remote::EngineHost {
+        protocol: crate::addon_remote::ENGINE_PROTOCOL,
+        exe: h.1.to_string(),
+        args: h.4.iter().map(|a| a.to_string()).collect(),
+    })
+}
+
+/// The engine program of `id` as a file of its add-on.
+pub fn engine_host_file(id: &str) -> Option<AddonFile> {
+    ENGINE_HOSTS.iter().find(|h| h.0 == id).map(|h| AddonFile::new(h.1, format!("{SPEECH_HOSTS_BASE_URL}{}", h.1), h.2))
+}
+
+fn with_engine_host(mut addon: AddonDescriptor) -> AddonDescriptor {
+    if let (Some(file), Some(host)) = (engine_host_file(&addon.id), ENGINE_HOSTS.iter().find(|h| h.0 == addon.id)) {
+        addon.files.push(file);
+        addon.estimated_bytes += host.3 as i64;
+    }
+    addon
+}
+
 pub fn all() -> Vec<AddonDescriptor> {
-    let mut catalog = vec![build_supertonic(), build_kokoro(), build_piper(), build_docling(), build_neuralvoices(), build_lfm3audio(), build_lfm3_accelerator()];
+    let mut catalog = vec![
+        with_engine_host(build_supertonic()),
+        with_engine_host(build_kokoro()),
+        with_engine_host(build_piper()),
+        build_docling(),
+        build_neuralvoices(),
+        build_lfm3audio(),
+        build_lfm3_accelerator(),
+    ];
     catalog.extend(PIPER_VOICES.iter().map(|v| build_piper_voice(v.0, v.1, v.2, v.3)));
     catalog.extend(crate::piper_voice_table::PIPER_LANGUAGE_VOICES.iter().map(build_piper_language_voice));
     catalog
@@ -358,7 +400,7 @@ mod tests {
     #[test]
     fn supertonic_has_16_files_all_with_pinned_hashes() {
         let d = find("supertonic").unwrap();
-        assert_eq!(d.files.len(), 16);
+        assert_eq!(d.files.len(), 17, "16 model files and the engine program");
         assert!(d.files.iter().all(|f| f.sha256_hex.as_deref().is_some_and(|h| h.len() == 64)));
     }
 

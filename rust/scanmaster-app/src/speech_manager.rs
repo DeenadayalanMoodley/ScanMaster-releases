@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::kokoro_synth::{kokoro_phoneme_pieces, split_into_pause_chunks, trim_silence, utf16_slice};
-pub(crate) use crate::kokoro_synth::sentences;
+use scanmaster_core::speech_text::{split_into_pause_chunks, trim_silence, utf16_slice};
+pub(crate) use scanmaster_core::speech_text::sentences;
 use crate::richedit_bridge::RichEditBridge;
 use crate::editor_backend::{EditorBackend, SelectionRange};
 use crate::sapi5::Sapi5Voice;
@@ -1836,33 +1836,17 @@ impl NeuralEngine {
 /// logic exactly but splitting "load" from "run" so the load only happens
 /// once.
 pub(crate) enum LoadedNeural {
-    Piper {
-        inference: crate::piper_inference::PiperInference,
-        dll_path: std::path::PathBuf,
-        data_root: std::path::PathBuf,
-    },
-    Kokoro {
-        inference: crate::kokoro_inference::KokoroInference,
-        phonemizer: scanmaster_core::kokoro::KokoroPhonemizer,
-        voice_id: String,
-    },
-    Supertonic {
-        inference: crate::supertonic_inference::SupertonicInference,
-        style: scanmaster_core::supertonic::SupertonicStyle,
-        /// Which language the texts are in (Supertonic is told it with every text).
-        language: scanmaster_core::supertonic::LanguageGuess,
-    },
     /// The host is shared by the whole process (`neural_voices`); only the chosen voice is kept here.
     NeuralVoices { voice_id: String, home_dir: String },
     /// The helper is shared by the whole process (`lfm3_audio`); only the chosen voice is kept here.
     Lfm3Audio { voice_id: String, home_dir: String },
-    /// A built-in engine run by its engine program from the add-on catalog (see `engine_host`), e.g. Kokoro.
-    /// The program is shared by the whole process; only the chosen voice is kept here.
+    /// An engine run by its own program from the add-on catalog (see `engine_host`): Kokoro, Piper and
+    /// Supertonic. The program is shared by the whole process; only the chosen voice is kept here.
     Hosted { engine: String, voice_id: String, home_dir: String },
 }
 
 impl LoadedNeural {
-    /// Resolves and loads whichever engine's model(s) - same voice/model
+    /// Resolves whichever engine's voice - same voice
     /// resolution logic as `NeuralEngine::synthesize`'s own match arms,
     /// factored out here so it only runs once per read session.
     pub(crate) fn load(engine: NeuralEngine, home_dir: &str, voice_id: Option<&str>) -> Result<Self, String> {
@@ -1877,7 +1861,7 @@ impl LoadedNeural {
             NeuralEngine::NeuralVoices => {
                 let voices = crate::neural_voices::voices(home_dir);
                 if voices.is_empty() {
-                    return Err("Neural Voices is not set up (nv-host.exe, sdk and voices in speech\\neuralvoices).".into());
+                    return Err("Neural Voices is not set up (nv-host.exe, sdk and voices in speech\neuralvoices).".into());
                 }
                 let resolved = voice_id
                     .filter(|id| voices.iter().any(|v| v.id == *id))
@@ -1886,154 +1870,54 @@ impl LoadedNeural {
                     .unwrap_or_else(|| voices[0].id.clone());
                 Ok(LoadedNeural::NeuralVoices { voice_id: resolved, home_dir: home_dir.to_string() })
             }
-            NeuralEngine::Piper => {
-                let speech_dir = std::path::Path::new(home_dir).join("speech");
-                let model_dir = speech_dir.join("piper");
-                let available = piper_voice_ids(&speech_dir);
-                let resolved_id = voice_id
-                    .filter(|id| available.iter().any(|a| a == id))
-                    .map(str::to_string)
-                    .or_else(|| available.iter().find(|a| a.as_str() == "en_US-lessac-high").cloned())
-                    .or_else(|| available.first().cloned());
-                let Some(resolved_id) = resolved_id else {
-                    return Err("Piper voice model not found. Download via Plugin Manager.".into());
-                };
-                let onnx = model_dir.join("voices").join(format!("{resolved_id}.onnx"));
-                let json = model_dir.join("voices").join(format!("{resolved_id}.onnx.json"));
-                let inference = crate::piper_inference::PiperInference::load(&onnx, &json)?;
-                let dll_path = model_dir.join("libespeak-ng.dll");
-                let data_root = model_dir.join("espeak-ng-data");
-                Ok(LoadedNeural::Piper { inference, dll_path, data_root })
-            }
-            NeuralEngine::Kokoro => {
-                let model_dir = std::path::Path::new(home_dir).join("speech").join("kokoro");
-                let model = model_dir.join("kokoro-v1.0.onnx");
-                let voices = model_dir.join("voices-v1.0.bin");
-                // Kokoro's engine program, when the catalog has one and it is installed, speaks instead of the built-in code.
-                if let Some(engine) = crate::engine_host::hosted_for("kokoro", home_dir) {
-                    let offered = crate::engine_host::voices(home_dir, &engine);
-                    if let Some(first) = offered.first() {
-                        let resolved = voice_id.filter(|id| offered.iter().any(|v| v.id == *id)).map(str::to_string).unwrap_or_else(|| first.id.clone());
-                        return Ok(LoadedNeural::Hosted { engine, voice_id: resolved, home_dir: home_dir.to_string() });
-                    }
-                }
-                if !model.exists() {
-                    return Err("Kokoro model not found. Download via Plugin Manager.".into());
-                }
-                let inference = crate::kokoro_inference::KokoroInference::load(&model, &voices)?;
-                let resolved_voice_id = voice_id
-                    .filter(|id| inference.voice_ids().contains(&scanmaster_core::kokoro::language::Lang::model_voice(id)))
-                    .map(str::to_string)
-                    .unwrap_or_else(|| inference.voice_ids().first().copied().unwrap_or("af_heart").to_string());
-                let lang = scanmaster_core::kokoro::language::Lang::of_voice(&resolved_voice_id)
-                    .ok_or_else(|| format!("{resolved_voice_id} is not a Kokoro voice ScanMaster knows."))?;
-                let phonemizer = kokoro_phonemizer(home_dir, lang)?;
-                Ok(LoadedNeural::Kokoro { inference, phonemizer, voice_id: resolved_voice_id })
-            }
-            NeuralEngine::Supertonic => {
-                let speech_dir = std::path::Path::new(home_dir).join("speech");
-                let onnx_dir = speech_dir.join("supertonic").join("onnx");
-                if !onnx_dir.join("tts.json").exists() {
-                    return Err("Supertonic model not found. Download via Plugin Manager.".into());
-                }
-                let inference = crate::supertonic_inference::SupertonicInference::load(&onnx_dir)?;
-                let styles_dir = speech_dir.join("supertonic").join("voice_styles");
-                let available = supertonic_voice_ids(&speech_dir);
-                let resolved_id = voice_id
-                    .filter(|id| available.iter().any(|a| a == id))
-                    .map(str::to_string)
-                    .or_else(|| available.first().cloned());
-                let style_json = resolved_id
-                    .and_then(|id| std::fs::read_to_string(styles_dir.join(format!("{id}.json"))).ok())
-                    .unwrap_or_else(|| "{}".to_string());
-                let style = crate::supertonic_inference::SupertonicInference::load_style(&style_json)?;
-                Ok(LoadedNeural::Supertonic { inference, style, language: Default::default() })
-            }
+            NeuralEngine::Piper => Self::load_hosted("piper", "Piper", home_dir, voice_id, Some("en_US-lessac-high")),
+            NeuralEngine::Kokoro => Self::load_hosted("kokoro", "Kokoro", home_dir, voice_id, None),
+            NeuralEngine::Supertonic => Self::load_hosted("supertonic", "Supertonic", home_dir, voice_id, None),
         }
+    }
+
+    /// An engine that runs as its own program: found through the add-on catalog, started on first use. The voice
+    /// is `voice_id` when the engine has it, else `preferred`, else its first voice.
+    fn load_hosted(addon: &str, name: &str, home_dir: &str, voice_id: Option<&str>, preferred: Option<&str>) -> Result<Self, String> {
+        let Some(engine) = crate::engine_host::hosted_for(addon, home_dir) else {
+            return Err(format!("{name}'s speech program is not installed. Open the Plugin Manager and install {name}."));
+        };
+        let offered = crate::engine_host::voices(home_dir, &engine);
+        let Some(first) = offered.first() else {
+            return Err(format!("{name} has no voices installed. Download via Plugin Manager."));
+        };
+        let resolved = voice_id
+            .filter(|id| offered.iter().any(|v| v.id == *id))
+            .or_else(|| preferred.filter(|p| offered.iter().any(|v| v.id == *p)))
+            .map(str::to_string)
+            .unwrap_or_else(|| first.id.clone());
+        Ok(LoadedNeural::Hosted { engine, voice_id: resolved, home_dir: home_dir.to_string() })
     }
 
     /// Like `synthesize`, and where each word of `text` is in the audio, `(sample, UTF-16 offset in text)`, for the
-    /// engines that can say (Neural Voices reports it); for the others (LFM3 Audio, Kokoro, Piper, Supertonic) it is
-    /// worked out from the audio.
+    /// engines that can say (Neural Voices reports it); for the others it is worked out from the audio.
     pub(crate) fn synthesize_timed(&mut self, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> {
         match self {
             LoadedNeural::NeuralVoices { voice_id, home_dir } => crate::neural_voices::synthesize_timed(home_dir, voice_id, text, sapi_rate),
-            LoadedNeural::Hosted { engine, voice_id, home_dir } => crate::engine_host::synthesize_timed(home_dir, engine, voice_id, text, sapi_rate).map(|(pcm, rate, _)| {
-                let words = scanmaster_core::word_timing::estimate(text, &pcm, rate);
-                (pcm, rate, words)
-            }),
+            LoadedNeural::Hosted { engine, voice_id, home_dir } => crate::engine_host::synthesize_timed(home_dir, engine, voice_id, text, sapi_rate),
             LoadedNeural::Lfm3Audio { voice_id, home_dir } => crate::lfm3_audio::synthesize_timed(home_dir, voice_id, text, sapi_rate),
-            other => other.synthesize(text, sapi_rate).map(|(pcm, rate)| {
-                let words = scanmaster_core::word_timing::estimate(text, &pcm, rate);
-                (pcm, rate, words)
-            }),
         }
     }
 
-    /// Runs synthesis for one chunk against the already-loaded session -
-    /// same per-call logic `NeuralEngine::synthesize`'s match arms already
-    /// had, minus the load step.
+    /// Runs synthesis for one chunk against the already-loaded session.
     pub(crate) fn synthesize(&mut self, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32), String> {
-        let speed = 1.0 + (sapi_rate as f32) * 0.1;
         match self {
             LoadedNeural::NeuralVoices { voice_id, home_dir } => crate::neural_voices::synthesize(home_dir, voice_id, text, sapi_rate),
             LoadedNeural::Hosted { engine, voice_id, home_dir } => crate::engine_host::synthesize_timed(home_dir, engine, voice_id, text, sapi_rate).map(|(pcm, rate, _)| (pcm, rate)),
             LoadedNeural::Lfm3Audio { voice_id, home_dir } => crate::lfm3_audio::synthesize(home_dir, voice_id, text, sapi_rate),
-            LoadedNeural::Piper { inference, dll_path, data_root } => {
-                let sentences = inference.phonemize(text, dll_path, data_root)?;
-                let length_scale_override = if speed > 0.0 { Some(1.0 / speed) } else { None };
-                let mut pcm = Vec::new();
-                for sentence in &sentences {
-                    pcm.extend(inference.synthesize(sentence, None, length_scale_override)?);
-                }
-                Ok((pcm, inference.sample_rate()))
-            }
-            LoadedNeural::Kokoro { inference, phonemizer, voice_id } => crate::kokoro_synth::speak(inference, phonemizer, voice_id, text, speed),
-            LoadedNeural::Supertonic { inference, style, language } => {
-                let lang = language.of(text);
-                let (pcm, _duration) = inference.synthesize(text, lang, style, 8, speed, 0.3)?;
-                Ok((pcm, inference.sample_rate() as u32))
-            }
         }
     }
 }
 
 impl LoadedNeural {
-    /// Switches to `voice` without loading the model again, where the
-    /// engine allows it (Kokoro voices share one model, Supertonic voices
-    /// are style files). `false` when it can't (Piper: one model per
-    /// voice) or `voice` isn't one of this engine's voices.
+    /// Switches to `voice` without loading anything again. `false` when `voice` isn't one of this engine's voices.
     pub(crate) fn set_voice(&mut self, home_dir: &str, voice: &str) -> bool {
         match self {
-            LoadedNeural::Kokoro { inference, voice_id, phonemizer } => {
-                if voice_id == voice {
-                    return true;
-                }
-                let Some(lang) = scanmaster_core::kokoro::language::Lang::of_voice(voice) else { return false };
-                if !inference.voice_ids().contains(&scanmaster_core::kokoro::language::Lang::model_voice(voice)) {
-                    return false;
-                }
-                // A voice that reads another language (American to British English, say) needs that
-                // language's phonemiser; the model, which takes seconds to load, stays.
-                if lang != phonemizer.lang() {
-                    match kokoro_phonemizer(home_dir, lang) {
-                        Ok(p) => *phonemizer = p,
-                        Err(_) => return false,
-                    }
-                }
-                *voice_id = voice.to_string();
-                true
-            }
-            LoadedNeural::Supertonic { style, .. } => {
-                let path = std::path::Path::new(home_dir).join("speech").join("supertonic").join("voice_styles").join(format!("{voice}.json"));
-                match std::fs::read_to_string(path).ok().and_then(|json| crate::supertonic_inference::SupertonicInference::load_style(&json).ok()) {
-                    Some(loaded) => {
-                        *style = loaded;
-                        true
-                    }
-                    None => false,
-                }
-            }
             LoadedNeural::Lfm3Audio { voice_id, .. } => {
                 if crate::lfm3_audio::voice_by_id(voice).is_some() {
                     *voice_id = voice.to_string();
@@ -2058,19 +1942,8 @@ impl LoadedNeural {
                     false
                 }
             }
-            LoadedNeural::Piper { .. } => false,
         }
     }
-}
-
-/// The phonemiser for a Kokoro voice language.
-fn kokoro_phonemizer(home_dir: &str, lang: scanmaster_core::kokoro::language::Lang) -> Result<scanmaster_core::kokoro::KokoroPhonemizer, String> {
-    // espeak-ng comes with the Piper add-on; Kokoro uses it for non-English voices and for English words its dictionary lacks.
-    let piper_dir = std::path::Path::new(home_dir).join("speech").join("piper");
-    let espeak: Option<std::sync::Arc<dyn scanmaster_core::kokoro::espeak_map::Espeak>> =
-        crate::kokoro_espeak::KokoroEspeak::in_dir(&piper_dir).map(|e| std::sync::Arc::new(e) as _);
-    let reader = if lang == scanmaster_core::kokoro::language::Lang::Ja { Some(crate::kokoro_japanese::shared()?) } else { None };
-    scanmaster_core::kokoro::KokoroPhonemizer::new_with_reader(lang, espeak, reader)
 }
 
 /// The Kokoro voices ScanMaster can speak, sorted: every voice in the pack whose language it can
@@ -3156,37 +3029,6 @@ mod kokoro_tests {
         assert!(switched < loaded, "switching should be quicker than loading");
     }
 
-    /// Real Supertonic model (target/release/speech/supertonic): five languages are spoken, each chosen from the text.
-    #[test]
-    #[ignore]
-    fn supertonic_speaks_the_language_of_the_text() {
-        let home = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("target").join("release");
-        let home_s = home.to_string_lossy().into_owned();
-        let mut model = LoadedNeural::load(NeuralEngine::Supertonic, &home_s, Some("F1")).expect("model in target/release/speech/supertonic");
-        let samples = [
-            ("en", "The quick brown fox jumps over the lazy dog, and then it goes home."),
-            ("de", "Der schnelle braune Fuchs springt über den faulen Hund und geht dann nach Hause."),
-            ("fr", "Le renard brun rapide saute par-dessus le chien paresseux et rentre ensuite à la maison."),
-            ("ko", "안녕하세요, 만나서 반갑습니다. 오늘은 날씨가 정말 좋네요."),
-            ("ru", "Быстрая коричневая лиса прыгает через ленивую собаку и идёт домой."),
-        ];
-        for (lang, text) in samples {
-            let (pcm, rate) = model.synthesize(text, 0).unwrap();
-            let peak = pcm.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-            println!("{lang}: {:.1} s, peak {peak:.2}", pcm.len() as f32 / rate as f32);
-            assert!(pcm.len() as f32 / rate as f32 > 1.5 && peak > 0.05, "{lang} is silent or too short");
-        }
-        // The text read as English is not the same audio as read in its own language.
-        let de = samples[1].1;
-        let (own, _) = model.synthesize(de, 0).unwrap();
-        let LoadedNeural::Supertonic { inference, style, .. } = &mut model else { unreachable!() };
-        let (forced, _) = inference.synthesize(de, "en", style, 8, 1.0, 0.3).unwrap();
-        let n = own.len().min(forced.len());
-        let differs = own[..n].iter().zip(&forced[..n]).filter(|(a, b)| (**a - **b).abs() > 0.01).count();
-        println!("{differs} of {n} samples differ between the German tag and the English tag");
-        assert!(differs > n / 10, "the language tag changes the speech");
-    }
-
     /// Real Kokoro model + espeak-ng: each language voice speaks a sample
     /// with a date; the audio is written to SM_KOKORO_OUT (or the temp dir).
     #[test]
@@ -3218,36 +3060,6 @@ mod kokoro_tests {
         }
     }
 
-    /// Real espeak-ng (needs SM_KOKORO_HOME holding speech\piper with the
-    /// Piper add-on installed): every language's phonemiser says a sample
-    /// text with a date, and every phoneme it produces is one Kokoro knows.
-    #[test]
-    #[ignore]
-    fn kokoro_phonemises_every_supported_language_with_real_espeak() {
-        use scanmaster_core::kokoro::language::Lang;
-        let Ok(home) = std::env::var("SM_KOKORO_HOME") else { return };
-        let piper = std::path::Path::new(&home).join("speech").join("piper");
-        let samples = [
-            (Lang::EnUs, "Dr. Smith met Zorblax on October 27, 2026 at 3:45 pm. It cost $5.50, or 12% more."),
-            (Lang::EnGb, "The schedule changed on 27/10/2026; Zorblax was not told."),
-            (Lang::Es, "Hola, ¿cómo estás? El 27/10/2026 llegamos a Madrid, y cuesta 5 euros."),
-            (Lang::Fr, "Bonjour, comment allez-vous ? Le 27/10/2026, nous sommes arrivés à Paris."),
-            (Lang::Hi, "नमस्ते, आप कैसे हैं? आज २७ अक्टूबर है।"),
-            (Lang::It, "Ciao, come stai? Il 27/10/2026 siamo arrivati a Roma."),
-            (Lang::PtBr, "Olá, tudo bem? Em 27/10/2026 chegamos a São Paulo."),
-        ];
-        for (lang, text) in samples {
-            let espeak: std::sync::Arc<dyn scanmaster_core::kokoro::espeak_map::Espeak> =
-                std::sync::Arc::new(crate::kokoro_espeak::KokoroEspeak::in_dir(&piper).expect("Piper add-on with espeak-ng"));
-            let p = scanmaster_core::kokoro::KokoroPhonemizer::new(lang, Some(espeak)).unwrap();
-            let ps = p.phonemize(text);
-            println!("{lang:?}: {ps}");
-            let ids = scanmaster_core::kokoro::vocab::tokenize(&ps);
-            let dropped: Vec<char> = ps.chars().filter(|c| scanmaster_core::kokoro::vocab::tokenize(&c.to_string()).is_empty()).collect();
-            println!("   {} phonemes, unknown to Kokoro: {dropped:?}", ids.len());
-            assert!(!ps.contains('❓') && ids.len() > 10, "{lang:?}: {ps}");
-        }
-    }
 }
 
 #[cfg(test)]

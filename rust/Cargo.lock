@@ -4096,19 +4096,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scanmaster-kokoro-host"
-version = "2.56.1"
-dependencies = [
- "libloading",
- "ort",
- "scanmaster-core",
- "unicode-normalization",
- "vibrato",
- "windows",
- "zstd",
-]
-
-[[package]]
 name = "scanmaster-launcher"
 version = "2.56.1"
 dependencies = [
@@ -4124,6 +4111,21 @@ dependencies = [
  "thiserror 1.0.69",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "scanmaster-speech-hosts"
+version = "2.56.1"
+dependencies = [
+ "libloading",
+ "ort",
+ "rand 0.9.5",
+ "scanmaster-core",
+ "serde_json",
+ "unicode-normalization",
+ "vibrato",
+ "windows",
+ "zstd",
 ]
 
 [[package]]

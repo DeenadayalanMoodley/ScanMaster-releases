@@ -24,7 +24,6 @@
 mod escl_trust;
 mod neural_voices;
 mod engine_host;
-mod kokoro_synth;
 mod lfm3_audio;
 mod bug_report;
 mod job_mailbox;
@@ -54,8 +53,6 @@ mod effect_presets;
 mod ai_providers;
 mod api_keys;
 mod cloud_tts;
-mod kokoro_espeak;
-mod kokoro_japanese;
 mod debug_console;
 mod provider_account;
 mod provider_rate;
@@ -81,15 +78,12 @@ mod ocr_formulas;
 mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;
-mod kokoro_inference;
 mod language_packs;
 mod language_tool_server;
 mod camera_capture;
 mod page_guide;
 mod pandoc;
 mod pdf_render;
-mod piper_espeak;
-mod piper_inference;
 // `pub(crate)` so the `dialogs` module can render/print via
 // `dialogs::print_preview`.
 pub(crate) mod printing;
@@ -117,7 +111,6 @@ pub(crate) mod spell_checker;
 mod pronunciation;
 mod speech_manager;
 mod page_manager;
-mod supertonic_inference;
 mod update_checker;
 mod update_installer;
 mod wasapi_output;
@@ -3124,6 +3117,12 @@ fn run_app(
             t.editor().focus();
         }
     });
+
+    // The speech engines are programs of their own: one whose models are installed but whose program is not (an
+    // installation from before) gets its program in the background.
+    if let Ok(paths) = app_paths_for_dialogs() {
+        engine_host::ensure_programs(paths.home_directory.to_string_lossy().into_owned());
+    }
 
     // Run the message pump. Unlike the WebView2 path, this is a simple
     // blocking GetMessageW loop - no tokio integration needed since the

@@ -17,6 +17,7 @@ pub mod addon_catalog;
 mod piper_voice_table;
 pub mod addon_models;
 pub mod addon_remote;
+pub mod speech_text;
 pub mod ai;
 pub mod ai_structure;
 pub mod api_keys;

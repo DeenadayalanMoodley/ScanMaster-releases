@@ -1,13 +1,25 @@
 [package]
-name = "scanmaster-kokoro-host"
+name = "scanmaster-speech-hosts"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The Kokoro speech engine as its own program, spoken to over a named pipe (protocol 1, see catalog/ENGINE-HOSTS.md)"
+description = "The Kokoro, Piper and Supertonic speech engines as their own programs, spoken to over a named pipe (protocol 1, see catalog/ENGINE-HOSTS.md)"
+
+[lib]
+name = "scanmaster_speech_hosts"
+path = "src/lib.rs"
 
 [[bin]]
 name = "kokoro-host"
-path = "src/main.rs"
+path = "src/programs/kokoro-host.rs"
+
+[[bin]]
+name = "piper-host"
+path = "src/programs/piper-host.rs"
+
+[[bin]]
+name = "supertonic-host"
+path = "src/programs/supertonic-host.rs"
 
 [dependencies]
 scanmaster-core = { path = "../scanmaster-core" }
@@ -16,4 +28,6 @@ vibrato = "0.5"
 zstd = "0.13"
 libloading = "0.8.9"
 unicode-normalization = "0.1"
+rand = "0.9"
+serde_json = "1"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_IO"] }

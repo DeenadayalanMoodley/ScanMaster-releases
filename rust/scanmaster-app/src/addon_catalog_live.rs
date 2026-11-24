@@ -33,8 +33,20 @@ fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// The engine programs of the built-in speech engines (Kokoro, Piper, Supertonic) are part of the program, so they
+/// are known without a catalog; a catalog entry for them replaces the add-on but not this.
+fn with_builtin_extras(mut m: Merged) -> Merged {
+    for id in ["kokoro", "piper", "supertonic"] {
+        let entry = m.extras.entry(id.to_string()).or_default();
+        if entry.engine.is_none() {
+            entry.engine = scanmaster_core::addon_catalog::builtin_engine(id);
+        }
+    }
+    m
+}
+
 fn builtin() -> Merged {
-    Merged { addons: scanmaster_core::addon_catalog::all(), extras: Default::default() }
+    with_builtin_extras(Merged { addons: scanmaster_core::addon_catalog::all(), extras: Default::default() })
 }
 
 fn log(line: String) {
@@ -77,7 +89,7 @@ pub fn load_cached(home: &Path) -> u64 {
     };
     match addon_remote::parse_verified(&scanmaster_core::update_trust::UPDATE_PUBLIC_KEY, &bytes, &sig) {
         Ok(remote) => {
-            set_current(addon_remote::merge(scanmaster_core::addon_catalog::all(), &remote, app_version(), log));
+            set_current(with_builtin_extras(addon_remote::merge(scanmaster_core::addon_catalog::all(), &remote, app_version(), log)));
             remote.version
         }
         Err(e) => {
@@ -141,7 +153,7 @@ pub fn refresh(home: &Path) -> Refreshed {
             let _ = std::fs::write(dir.join("catalog.json.sig"), sig.trim());
         }
     }
-    set_current(addon_remote::merge(scanmaster_core::addon_catalog::all(), &remote, app_version(), log));
+    set_current(with_builtin_extras(addon_remote::merge(scanmaster_core::addon_catalog::all(), &remote, app_version(), log)));
     log(format!("catalog {} in use ({} add-ons)", remote.version, remote.addons.len()));
     Refreshed::Updated(remote.version)
 }

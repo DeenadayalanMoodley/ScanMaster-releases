@@ -18,6 +18,7 @@
 //! running, and is killed with ScanMaster (job object).
 
 use crate::neural_voices::{connect, escape, kill_on_close_job, rate_percent, read_frame, JobGuard, CREATE_NO_WINDOW, TAG_AUDIO, TAG_DONE, TAG_ERROR, TAG_VOICE, TAG_WORDS};
+use scanmaster_core::addon_models::AddonDescriptor;
 use scanmaster_core::addon_remote::{EngineHost, ENGINE_PROTOCOL};
 use std::collections::HashMap;
 use std::io::Write;
@@ -29,6 +30,8 @@ use std::time::Duration;
 
 pub const PREFIX: &str = "host:";
 pub const SAMPLE_RATE: u32 = 24_000;
+/// The sample rate of the audio that follows, as decimal text (without it: `SAMPLE_RATE`).
+const TAG_FORMAT: u8 = 7;
 
 /// One voice a host offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,16 +202,18 @@ pub fn synthesize_timed(home_dir: &str, engine: &str, voice: &str, text: &str, s
     let request = format!("SPEAK\t{voice}\t{}\t0\t100\t{}\n", rate_percent(sapi_rate), escape(text));
     f.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     let mut pcm: Vec<f32> = Vec::new();
+    let mut rate = SAMPLE_RATE;
     let mut words: Vec<(usize, u32)> = Vec::new();
     loop {
         let (tag, payload) = read_frame(&mut f).map_err(|e| format!("the engine program stopped: {e}"))?;
         match tag {
+            TAG_FORMAT => rate = String::from_utf8_lossy(&payload).trim().parse().ok().filter(|r: &u32| (4_000..=192_000).contains(r)).unwrap_or(SAMPLE_RATE),
             TAG_AUDIO => pcm.extend(payload.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)),
             TAG_WORDS => {
                 for line in String::from_utf8_lossy(&payload).lines() {
                     let mut fields = line.split('\t');
                     if let (Some(ms), Some(at)) = (fields.next().and_then(|v| v.parse::<f64>().ok()), fields.next().and_then(|v| v.parse::<u32>().ok())) {
-                        words.push(((ms * (SAMPLE_RATE as f64 / 1000.0)) as usize, at));
+                        words.push(((ms * (rate as f64 / 1000.0)) as usize, at));
                     }
                 }
             }
@@ -218,9 +223,32 @@ pub fn synthesize_timed(home_dir: &str, engine: &str, voice: &str, text: &str, s
         }
     }
     if words.is_empty() {
-        words = scanmaster_core::word_timing::estimate(text, &pcm, SAMPLE_RATE);
+        words = scanmaster_core::word_timing::estimate(text, &pcm, rate);
     }
-    Ok((pcm, SAMPLE_RATE, words))
+    Ok((pcm, rate, words))
+}
+
+/// Gives a built-in speech engine (Kokoro, Piper, Supertonic) whose files are installed but whose program is not
+/// - an installation from before the engines became programs - its program, on a background thread. Only the
+/// program is fetched, never the rest of the add-on. A failure (no network) leaves it for the Plugin Manager.
+pub fn ensure_programs(home_dir: String) {
+    std::thread::spawn(move || {
+        crate::addon_catalog_live::load_cached(Path::new(&home_dir));
+        for id in ["kokoro", "piper", "supertonic"] {
+            let Some(mut addon) = crate::addon_catalog_live::find(id) else { continue };
+            let Some(host) = crate::addon_catalog_live::extras(id).and_then(|e| e.engine) else { continue };
+            let root = Path::new(&home_dir).join(&addon.root_dir);
+            let others_present = addon.files.iter().filter(|f| f.relative_path != host.exe).any(|f| root.join(&f.relative_path).is_file());
+            let Some(program) = addon.files.iter().find(|f| f.relative_path == host.exe).cloned() else { continue };
+            if !others_present || crate::addon_manager::get_status(Path::new(&home_dir), &AddonDescriptor { files: vec![program.clone()], ..addon.clone() }) == scanmaster_core::addon_models::AddonStatus::Installed {
+                continue;
+            }
+            addon.files = vec![program];
+            addon.estimated_bytes = 0;
+            let result = crate::addon_manager::install(Path::new(&home_dir), &addon, "ScanMaster-Rust", None, |_| {});
+            scanmaster_core::logging::log_info("Speech", &format!("{id}: engine program {}", result.map_or_else(|e| format!("could not be installed: {e}"), |_| "installed".to_string())));
+        }
+    });
 }
 
 /// The hosted engines of the catalog whose program is installed: `(engine id, display name)`.
@@ -280,42 +308,70 @@ mod tests {
         stop_all();
     }
 
-    /// The Kokoro engine program (`cargo build -p scanmaster-kokoro-host` first) against the in-process
-    /// Kokoro, on the model in `target\release\speech\kokoro`: the same voices, and the same audio.
-    ///   cargo test -p scanmaster-app live_kokoro_host -- --ignored --nocapture
+    /// The three engine programs (`cargo build -p scanmaster-speech-hosts` first) on the models in
+    /// `target\release\speech\{kokoro,piper,supertonic}` (whichever are there): each lists voices and speaks
+    /// audible audio, Supertonic in five languages.
+    ///   cargo test -p scanmaster-app live_speech_hosts -- --ignored --nocapture
     #[test]
     #[ignore]
-    fn live_kokoro_host() {
+    fn live_speech_hosts() {
         let target = mock_exe().parent().unwrap().parent().unwrap().to_path_buf();
-        let exe = target.join("kokoro-host.exe");
-        let home = target.parent().unwrap().join("release");
-        let speech = home.join("speech");
-        assert!(exe.is_file() && speech.join("kokoro").join("kokoro-v1.0.onnx").is_file(), "{} / {}", exe.display(), speech.display());
-        let args = vec!["--models".into(), speech.join("kokoro").to_string_lossy().into_owned(), "--espeak".into(), speech.join("piper").to_string_lossy().into_owned()];
-        TEST_SPECS.lock().unwrap().push(("kokoro-live".into(), Spec { exe, args, dir: speech.clone() }));
-        let engine = engine_id("kokoro-live");
-        let home_s = home.to_string_lossy().into_owned();
-        let started = std::time::Instant::now();
-        let voices = voices(&home_s, &engine);
-        println!("{} voices after {:?}", voices.len(), started.elapsed());
-        let expected = crate::speech_manager::kokoro_voice_ids(&speech);
-        assert_eq!(voices.iter().map(|v| v.id.clone()).collect::<Vec<_>>(), expected);
-        let text = "Hello there. This is a test of the Kokoro engine program.";
-        let started = std::time::Instant::now();
-        let (pcm, rate, _) = synthesize_timed(&home_s, &engine, "af_heart", text, 0).unwrap();
-        println!("first speech {:?}, {} samples at {rate}", started.elapsed(), pcm.len());
-        let mut direct = crate::speech_manager::LoadedNeural::load(crate::speech_manager::NeuralEngine::Kokoro, &home_s, Some("af_heart")).unwrap();
-        let (want, want_rate) = direct.synthesize(text, 0).unwrap();
-        assert_eq!(rate, want_rate);
-        assert_eq!(pcm.len(), want.len());
-        let worst = pcm.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-        println!("largest difference {worst}");
-        assert!(worst < 0.001, "the program's audio differs from the in-process audio");
-        // A faster rate is a shorter utterance; an unknown voice is refused.
-        let (fast, _, _) = synthesize_timed(&home_s, &engine, "af_heart", text, 5).unwrap();
-        assert!(fast.len() < pcm.len());
-        assert!(synthesize_timed(&home_s, &engine, "xx_nobody", text, 0).is_err());
+        let speech = target.parent().unwrap().join("release").join("speech");
+        let home_s = target.parent().unwrap().join("release").to_string_lossy().into_owned();
+        let piper_dir = speech.join("piper");
+        let mut tried = 0;
+        for (name, exe, samples) in [
+            ("kokoro", "kokoro-host.exe", vec![("af_heart", "Hello there. This is a test of the Kokoro engine program.")]),
+            ("piper", "piper-host.exe", vec![("en_US-lessac-high", "Hello there. This is a test of the Piper engine program.")]),
+            (
+                "supertonic",
+                "supertonic-host.exe",
+                vec![
+                    ("F1", "The quick brown fox jumps over the lazy dog, and then it goes home."),
+                    ("F1", "Der schnelle braune Fuchs springt über den faulen Hund und geht dann nach Hause."),
+                    ("F1", "Le renard brun rapide saute par-dessus le chien paresseux et rentre ensuite à la maison."),
+                    ("F1", "안녕하세요, 만나서 반갑습니다. 오늘은 날씨가 정말 좋네요."),
+                    ("F1", "Быстрая коричневая лиса прыгает через ленивую собаку и идёт домой."),
+                ],
+            ),
+        ] {
+            let exe_path = target.parent().unwrap().join("release").join(exe);
+            let models = speech.join(name);
+            if !exe_path.is_file() || !models.is_dir() {
+                println!("{name}: skipped (no {} or {})", exe_path.display(), models.display());
+                continue;
+            }
+            tried += 1;
+            let mut args = vec!["--models".to_string(), models.to_string_lossy().into_owned()];
+            if piper_dir.join("libespeak-ng.dll").is_file() {
+                args.extend(["--espeak".to_string(), piper_dir.to_string_lossy().into_owned()]);
+            }
+            let id = format!("live-{name}");
+            TEST_SPECS.lock().unwrap().push((id.clone(), Spec { exe: exe_path, args, dir: speech.clone() }));
+            let engine = engine_id(&id);
+            let started = std::time::Instant::now();
+            let voices = voices(&home_s, &engine);
+            println!("{name}: {} voices after {:?}", voices.len(), started.elapsed());
+            assert!(!voices.is_empty(), "{name} lists no voices");
+            for (voice, text) in samples {
+                if !voices.iter().any(|v| v.id == voice) {
+                    println!("{name}: no voice {voice}, skipped");
+                    continue;
+                }
+                let started = std::time::Instant::now();
+                let (pcm, rate, _) = synthesize_timed(&home_s, &engine, voice, text, 0).unwrap();
+                let peak = pcm.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                println!("{name} {voice}: {:.1} s of audio at {rate} Hz in {:?}, peak {peak:.2}", pcm.len() as f32 / rate as f32, started.elapsed());
+                assert!(pcm.len() as f32 / rate as f32 > 1.5 && peak > 0.05, "{name} is silent or too short");
+            }
+            let (normal, r, _) = synthesize_timed(&home_s, &engine, &voices[0].id, "Hello there, this is a longer test sentence for the speed.", 0).unwrap();
+            let (fast, _, _) = synthesize_timed(&home_s, &engine, &voices[0].id, "Hello there, this is a longer test sentence for the speed.", 5).unwrap();
+            println!("{name}: speed 0 {:.1} s, speed 5 {:.1} s", normal.len() as f32 / r as f32, fast.len() as f32 / r as f32);
+            assert!(fast.len() < normal.len(), "{name}: a faster rate is not shorter");
+            assert!(synthesize_timed(&home_s, &engine, "xx_nobody", "x", 0).is_err());
+        }
         stop_all();
+        assert!(tried > 0, "no engine program and model found to try");
     }
 
     #[test]
