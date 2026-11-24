@@ -103,7 +103,7 @@ impl Drop for Host {
 
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
 
-struct JobGuard(isize);
+pub(crate) struct JobGuard(isize);
 unsafe impl Send for JobGuard {}
 impl Drop for JobGuard {
     fn drop(&mut self) {
@@ -114,7 +114,7 @@ impl Drop for JobGuard {
 }
 
 /// A job object that kills its processes when ScanMaster ends, so a crashed ScanMaster leaves no host behind.
-fn kill_on_close_job(child: &Child) -> Option<JobGuard> {
+pub(crate) fn kill_on_close_job(child: &Child) -> Option<JobGuard> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::JobObjects::{

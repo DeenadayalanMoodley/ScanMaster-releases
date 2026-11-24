@@ -284,7 +284,7 @@ impl RenderContext {
                     Ok((audio.samples, audio.sample_rate))
                 })?
             }
-            "piper" | "kokoro" | "supertonic" | "neuralvoices" => {
+            "piper" | "kokoro" | "supertonic" | "neuralvoices" | "lfm3audio" => {
                 let mut models = self.neural.lock().unwrap();
                 let key = if self.settings.engine == "piper" { voice_id.unwrap_or_default().to_string() } else { String::new() };
                 if !models.contains_key(&key) {
@@ -385,6 +385,9 @@ impl RenderContext {
                         seg_pcm.extend(silence(sample_rate, ms as f64 / 1000.0));
                         continue;
                     }
+                    if self.settings.engine == crate::lfm3_audio::ENGINE {
+                        crate::lfm3_audio::set_pitch(seg_style.pitch);
+                    }
                     let (piece_pcm, sr) = self.render_text(piece, seg_style.voice_id.as_deref(), seg_style.rate, volume, &tags_before)?;
                     sample_rate = sr;
                     seg_pcm.extend(piece_pcm);
@@ -392,7 +395,7 @@ impl RenderContext {
                         seg_pcm.extend(silence(sample_rate, self.pause_sentence_ms as f64 / 1000.0));
                     }
                 }
-                if seg_style.pitch != 0 {
+                if seg_style.pitch != 0 && self.settings.engine != crate::lfm3_audio::ENGINE {
                     seg_pcm = scanmaster_core::pitch::shift(&seg_pcm, sample_rate, scanmaster_core::pitch::semitones_for_setting(seg_style.pitch));
                 }
                 let effects = match char_style.as_deref().and_then(|n| self.styles.get(n)) {

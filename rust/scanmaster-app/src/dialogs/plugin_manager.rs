@@ -319,7 +319,65 @@ fn update_action_button(hwnd: HWND) {
     if !INSTALL_RUNNING.with(Cell::get) {
         set_enabled(hwnd, PM_ID_INSTALL_BTN, get_list_sel(hwnd, PM_ID_ADDON_LIST) >= 0);
     }
-    set_enabled(hwnd, PM_ID_IMPORT_BTN, !INSTALL_RUNNING.with(Cell::get) && installed && selected_id(hwnd).as_deref() == Some("neuralvoices"));
+    // The import button: the voices of Neural Voices, or the helper program of LFM3 Audio.
+    let id = selected_id(hwnd);
+    let label = if id.as_deref() == Some("lfm3audio") { "Import &engine..." } else { "Import &voices..." };
+    set_text(hwnd, PM_ID_IMPORT_BTN, label);
+    let importable = matches!(id.as_deref(), Some("neuralvoices") | Some("lfm3audio"));
+    set_enabled(hwnd, PM_ID_IMPORT_BTN, !INSTALL_RUNNING.with(Cell::get) && installed && importable);
+}
+
+/// Asks for one file with the standard Open dialog (an NVDA add-on).
+fn pick_addon_file(hwnd: HWND, title: &str, filter: &str) -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW};
+    let filter_w = framework::to_wide(filter);
+    let title_w = framework::to_wide(title);
+    let mut buf = [0u16; 1024];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: PCWSTR(filter_w.as_ptr()),
+        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrTitle: PCWSTR(title_w.as_ptr()),
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
+        ..Default::default()
+    };
+    if unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        Some(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+    } else {
+        None
+    }
+}
+
+/// LFM3 Audio: asks for the NVDA add-on and unpacks the helper program and its runtime from it, on a
+/// background thread.
+fn do_import_lfm3(hwnd: HWND) {
+    let Some(addon) = pick_addon_file(hwnd, "The LFM3 Audio NVDA add-on (lfm3Audio-*.nvda-addon)", "NVDA add-ons\0*.nvda-addon\0All files\0*.*\0\0") else { return };
+    LAST_SELECTED.with(|c| c.set(get_list_sel(hwnd, PM_ID_ADDON_LIST)));
+    let home = addon_app_base().to_string_lossy().into_owned();
+    INSTALL_RUNNING.with(|c| c.set(true));
+    set_enabled(hwnd, PM_ID_INSTALL_BTN, false);
+    set_enabled(hwnd, PM_ID_IMPORT_BTN, false);
+    set_text(hwnd, PM_ID_DETAIL, "Importing the engine...");
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = crate::lfm3_audio::import_addon(&home, &addon, |name| {
+            *PENDING_LINE.lock().unwrap() = Some(name.to_string());
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), PM_WM_IMPORT_LINE, WPARAM(0), LPARAM(0));
+            }
+        });
+        let message = match result {
+            Ok(count) => format!("LFM3 Audio engine imported ({count} files). Choose it under Speech Settings."),
+            Err(e) => format!("Import failed: {e}"),
+        };
+        *PENDING_FINISH.lock().unwrap() = Some(InstallOutcome::Imported(message));
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), PM_WM_FINISHED, WPARAM(0), LPARAM(0));
+        }
+    });
 }
 
 /// Update the detail panel with the selected addon's description.
@@ -344,6 +402,9 @@ fn selected_id(hwnd: HWND) -> Option<String> {
 /// on a background thread.
 fn do_import(hwnd: HWND) {
     if INSTALL_RUNNING.with(Cell::get) { return; }
+    if selected_id(hwnd).as_deref() == Some("lfm3audio") {
+        return do_import_lfm3(hwnd);
+    }
     let Some(folder) = super::batch_audio::show_folder_dialog(hwnd, "Folder with the Neural Voices NVDA add-ons (the driver and the voices)") else { return };
     LAST_SELECTED.with(|c| c.set(get_list_sel(hwnd, PM_ID_ADDON_LIST)));
     let home = addon_app_base().to_string_lossy().into_owned();

@@ -36,6 +36,39 @@ pub fn shift(samples: &[f32], sample_rate: u32, semitones: f32) -> Vec<f32> {
     out
 }
 
+/// `samples` (mono) spoken `speed` times as fast (2.0 = twice as fast, half as long), at the same pitch.
+pub fn speed(samples: &[f32], sample_rate: u32, speed: f32) -> Vec<f32> {
+    speed_and_pitch(samples, sample_rate, speed, 0.0)
+}
+
+/// `samples` (mono) spoken `speed` times as fast with the pitch moved by `semitones`, in one pass (the way
+/// NVDA's Sonic does it): stretched in time by `pitch factor / speed`, then played back at the pitch factor,
+/// which moves the pitch and leaves a length of `1 / speed` times the original.
+pub fn speed_and_pitch(samples: &[f32], sample_rate: u32, speed: f32, semitones: f32) -> Vec<f32> {
+    let frame = ((sample_rate as f32 * 0.03) as usize).max(64) & !1;
+    let speed = if speed <= 0.0 || (speed - 1.0).abs() < 0.005 { 1.0 } else { speed };
+    let semitones = if semitones.abs() < 0.05 { 0.0 } else { semitones };
+    if (speed == 1.0 && semitones == 0.0) || samples.len() < frame * 4 {
+        return samples.to_vec();
+    }
+    let factor = 2f32.powf(semitones / 12.0);
+    let stretched = stretch(samples, frame, factor / speed);
+    let target = (samples.len() as f32 / speed) as usize;
+    let mut out = Vec::with_capacity(target);
+    for i in 0..target {
+        let at = i as f32 * factor;
+        let i0 = at as usize;
+        if i0 + 1 >= stretched.len() {
+            break;
+        }
+        let frac = at - i0 as f32;
+        out.push(stretched[i0] * (1.0 - frac) + stretched[i0 + 1] * frac);
+    }
+    // The last bit, where the stretched sound ran out, is quiet.
+    out.resize(target, 0.0);
+    out
+}
+
 /// `samples` lasting `factor` times as long, at the same pitch (WSOLA).
 fn stretch(samples: &[f32], frame: usize, factor: f32) -> Vec<f32> {
     let n = samples.len();
@@ -130,6 +163,36 @@ mod tests {
             assert!((hz - expected).abs() < expected * 0.03, "{semitones} semitones: {hz} Hz, expected about {expected}");
             let peak = middle.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             assert!((0.6..=1.0).contains(&peak), "the loudness is kept: {peak}");
+        }
+    }
+
+    #[test]
+    fn speed_changes_the_length_and_keeps_the_pitch() {
+        let rate = 24_000;
+        let tone = sine(200.0, 2.0, rate);
+        for speed_factor in [0.5f32, 0.7, 1.5, 2.0] {
+            let out = speed(&tone, rate, speed_factor);
+            let expected = tone.len() as f32 / speed_factor;
+            assert!((out.len() as f32 - expected).abs() < expected * 0.06, "x{speed_factor}: {} samples, expected about {expected}", out.len());
+            let middle = &out[rate as usize / 4..out.len() - rate as usize / 4];
+            let hz = frequency(middle, rate);
+            assert!((hz - 200.0).abs() < 6.0, "x{speed_factor}: {hz} Hz");
+        }
+        assert_eq!(speed(&tone, rate, 1.0), tone);
+    }
+
+    #[test]
+    fn speed_and_pitch_together_set_the_length_and_the_pitch() {
+        let rate = 24_000;
+        let tone = sine(200.0, 2.0, rate);
+        for (speed_factor, semitones) in [(2.0f32, 6.0f32), (0.5, -6.0), (1.0, 3.0), (1.5, -3.0)] {
+            let out = speed_and_pitch(&tone, rate, speed_factor, semitones);
+            let expected_len = tone.len() as f32 / speed_factor;
+            assert!((out.len() as f32 - expected_len).abs() < expected_len * 0.06, "x{speed_factor} {semitones}st: {} samples", out.len());
+            let middle = &out[rate as usize / 4..out.len() - rate as usize / 4];
+            let expected_hz = 200.0 * 2f32.powf(semitones / 12.0);
+            let hz = frequency(middle, rate);
+            assert!((hz - expected_hz).abs() < expected_hz * 0.04, "x{speed_factor} {semitones}st: {hz} Hz, expected about {expected_hz}");
         }
     }
 

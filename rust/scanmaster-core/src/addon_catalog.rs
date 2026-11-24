@@ -32,7 +32,7 @@ const DOCLING_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaste
 const NEURALVOICES_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/neuralvoices-assets-v1/";
 
 pub fn all() -> Vec<AddonDescriptor> {
-    let mut catalog = vec![build_supertonic(), build_kokoro(), build_piper(), build_docling(), build_neuralvoices()];
+    let mut catalog = vec![build_supertonic(), build_kokoro(), build_piper(), build_docling(), build_neuralvoices(), build_lfm3audio(), build_lfm3_accelerator()];
     catalog.extend(PIPER_VOICES.iter().map(|v| build_piper_voice(v.0, v.1, v.2, v.3)));
     catalog.extend(crate::piper_voice_table::PIPER_LANGUAGE_VOICES.iter().map(build_piper_language_voice));
     catalog
@@ -195,6 +195,49 @@ fn build_neuralvoices() -> AddonDescriptor {
     }
 }
 
+fn build_lfm3audio() -> AddonDescriptor {
+    // The model and its audio projector, at the revision the NVDA add-on pins, straight from Liquid AI's
+    // Hugging Face repository (LFM Open License v1.0). Both hashes are the add-on's. The helper program and its
+    // runtime come from the user's own lfm3Audio-*.nvda-addon (Plugin Manager, Import engine).
+    const REVISION: &str = "02355c1a141e464a064f2ab2c276638dbcb7f38a";
+    let base = format!("https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/{REVISION}/");
+    AddonDescriptor {
+        id: "lfm3audio".to_string(),
+        display_name: "LFM3 Audio (Liquid AI)".to_string(),
+        category: AddonCategory::SpeechEngine,
+        description: "Local multilingual speech from Liquid AI's LFM3 Audio model: 19 languages, a female and a male voice in each, on your graphics card or processor. Install downloads the model (1.4 GB). Then choose Import engine and pick the lfm3Audio-*.nvda-addon file, which holds the speech helper; it is not downloaded from here.".to_string(),
+        root_dir: "speech/lfm3audio".to_string(),
+        files: vec![
+            AddonFile::new(format!("models/{REVISION}/LFM3-Audio-2B-Q4_K_M.gguf"), format!("{base}LFM3-Audio-2B-Q4_K_M.gguf"), "9a773289bd321ed879cd3a76545f6aca506e403851a45fb315420aee45625be2"),
+            AddonFile::new(format!("models/{REVISION}/mmproj-LFM3-Audio-2B-Q8_0.gguf"), format!("{base}mmproj-LFM3-Audio-2B-Q8_0.gguf"), "2b6648b1fd48af16aa0877b0592b144d15070783673e038a379fdbc51d40e365"),
+        ],
+        estimated_bytes: 1_099_626_016 + 303_811_840,
+        license_note: Some("The LFM3 Audio model is licensed under the LFM Open License v1.0 (see the model card at huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF). It is downloaded from Liquid AI, not mirrored by ScanMaster.".to_string()),
+    }
+}
+
+fn build_lfm3_accelerator() -> AddonDescriptor {
+    // llama.cpp's CUDA 13.4 build and its CUDA runtime, the files the LFM3 Audio NVDA add-on can download for
+    // NVIDIA cards (sizes and hashes are the add-on's). Unpacked beside the model; the engine uses it when it
+    // really runs on CUDA and falls back to the bundled Vulkan runtime when it does not.
+    const BASE: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b12014/";
+    const DIR: &str = "accelerators/llama-b12014-cuda13.4-x64";
+    let mut engine = AddonFile::new(format!("{DIR}/ggml-cuda.dll"), format!("{BASE}llama-b12014-bin-win-cuda-13.4-x64.zip"), "dada83d667c19b34fabf1c068472688bf8a755c69dd848f2bb2428dd44b6c469");
+    engine.extract_zip_to = Some(DIR.to_string());
+    let mut runtime = AddonFile::new(format!("{DIR}/cudart64_13.dll"), format!("{BASE}cudart-llama-bin-win-cuda-13.4-x64.zip"), "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668");
+    runtime.extract_zip_to = Some(DIR.to_string());
+    AddonDescriptor {
+        id: "lfm3audio-cuda".to_string(),
+        display_name: "LFM3 Audio NVIDIA accelerator (optional)".to_string(),
+        category: AddonCategory::SpeechEngine,
+        description: "Optional for LFM3 Audio on an NVIDIA graphics card: runs the model on CUDA, which is faster than the built-in Vulkan support. Needs a recent NVIDIA driver. If it cannot run, LFM3 Audio falls back to Vulkan by itself. Download is about 590 MB.".to_string(),
+        root_dir: "speech/lfm3audio".to_string(),
+        files: vec![engine, runtime],
+        estimated_bytes: 165_153_256 + 423_535_356,
+        license_note: Some("llama.cpp is MIT-licensed; the CUDA runtime files are NVIDIA's and come from the llama.cpp release as the NVDA add-on downloads them.".to_string()),
+    }
+}
+
 fn build_docling() -> AddonDescriptor {
     // Extracted into the addon root; `docling-rs.exe` is the file whose
     // presence marks it installed. Must match `ocr_docling::ADDON_ROOT`.
@@ -270,7 +313,7 @@ mod tests {
     #[test]
     fn all_returns_supertonic_kokoro_piper_docling_plus_every_piper_voice() {
         let catalog = all();
-        assert_eq!(catalog.len(), 5 + PIPER_VOICES.len() + crate::piper_voice_table::PIPER_LANGUAGE_VOICES.len());
+        assert_eq!(catalog.len(), 7 + PIPER_VOICES.len() + crate::piper_voice_table::PIPER_LANGUAGE_VOICES.len());
         assert!(catalog.iter().any(|d| d.id == "supertonic"));
         assert!(catalog.iter().any(|d| d.id == "kokoro"));
         assert!(catalog.iter().any(|d| d.id == "piper"));

@@ -1231,12 +1231,13 @@ fn render_chunks(
                 })
                 .map(|(pcm, r)| (pcm, r, Vec::new()))
             }
-            "piper" | "kokoro" | "supertonic" | "neuralvoices" => {
+            "piper" | "kokoro" | "supertonic" | "neuralvoices" | "lfm3audio" => {
                 if neural.is_none() {
                     let kind = match engine {
                         "piper" => NeuralEngine::Piper,
                         "kokoro" => NeuralEngine::Kokoro,
                         "neuralvoices" => NeuralEngine::NeuralVoices,
+                        "lfm3audio" => NeuralEngine::Lfm3Audio,
                         _ => NeuralEngine::Supertonic,
                     };
                     match take_or_load_neural(kind, &home_dir, voice_id.as_deref()) {
@@ -1254,6 +1255,10 @@ fn render_chunks(
                             neural_voice = chunk_voice.clone();
                         }
                     }
+                }
+                // LFM3 Audio makes the pitch itself, on the add-on's scale (see `lfm3_audio::set_pitch`).
+                if engine == crate::lfm3_audio::ENGINE {
+                    crate::lfm3_audio::set_pitch((style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 10).clamp(-10, 10));
                 }
                 join_parts(&parts, |t| model.synthesize(t, rate)).map(|(pcm, r)| (pcm, r, Vec::new()))
             }
@@ -1283,7 +1288,7 @@ fn render_chunks(
         pcm.extend(std::iter::repeat_n(0.0f32, (sample_rate as usize * trail_ms as usize) / 1000));
         // The style's own pitch and volume (the voices have none of their own to ask for).
         let pitch = (style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 10).clamp(-10, 10);
-        if pitch != 0 {
+        if pitch != 0 && engine != crate::lfm3_audio::ENGINE {
             pcm = scanmaster_core::pitch::shift(&pcm, sample_rate, scanmaster_core::pitch::semitones_for_setting(pitch));
         }
         if let Some(b) = style {
@@ -1331,6 +1336,7 @@ fn neural_kind(engine: &str) -> Option<NeuralEngine> {
         "kokoro" => Some(NeuralEngine::Kokoro),
         "supertonic" => Some(NeuralEngine::Supertonic),
         "neuralvoices" => Some(NeuralEngine::NeuralVoices),
+        "lfm3audio" => Some(NeuralEngine::Lfm3Audio),
         _ => None,
     }
 }
@@ -1604,6 +1610,7 @@ pub(crate) fn speak_async(text: &str) {
         "kokoro" => speak_async_neural(text, NeuralEngine::Kokoro),
         "supertonic" => speak_async_neural(text, NeuralEngine::Supertonic),
         "neuralvoices" => speak_async_neural(text, NeuralEngine::NeuralVoices),
+        "lfm3audio" => speak_async_neural(text, NeuralEngine::Lfm3Audio),
         e if crate::cloud_tts::is_cloud_engine(e) => speak_async_cloud(text, e),
         _ => speak_async_sapi5(text), // fallback
     }
@@ -1770,6 +1777,7 @@ pub(crate) fn engine_is_ready(engine: &str) -> bool {
     match engine {
         "winrt" => crate::winrt_tts::is_available(),
         "neuralvoices" => crate::app_paths_for_dialogs().is_ok_and(|p| crate::neural_voices::is_ready(&p.home_directory.to_string_lossy())),
+        "lfm3audio" => crate::app_paths_for_dialogs().is_ok_and(|p| crate::lfm3_audio::is_ready(&p.home_directory.to_string_lossy())),
         "piper" | "kokoro" | "supertonic" => {
             let Ok(app_paths) = crate::app_paths_for_dialogs() else { return false };
             let speech_dir = app_paths.home_directory.join("speech");
@@ -1805,6 +1813,8 @@ pub(crate) enum NeuralEngine {
     Supertonic,
     /// Microsoft's neural voices through the NeuralVoices host (see `neural_voices`).
     NeuralVoices,
+    /// Liquid AI's LFM3 Audio model through its native helper (see `lfm3_audio`).
+    Lfm3Audio,
 }
 
 impl NeuralEngine {
@@ -1818,6 +1828,7 @@ impl NeuralEngine {
             "kokoro" => Some(NeuralEngine::Kokoro),
             "supertonic" => Some(NeuralEngine::Supertonic),
             "neuralvoices" => Some(NeuralEngine::NeuralVoices),
+            "lfm3audio" => Some(NeuralEngine::Lfm3Audio),
             _ => None,
         }
     }
@@ -1858,6 +1869,8 @@ pub(crate) enum LoadedNeural {
     },
     /// The host is shared by the whole process (`neural_voices`); only the chosen voice is kept here.
     NeuralVoices { voice_id: String, home_dir: String },
+    /// The helper is shared by the whole process (`lfm3_audio`); only the chosen voice is kept here.
+    Lfm3Audio { voice_id: String, home_dir: String },
 }
 
 impl LoadedNeural {
@@ -1866,6 +1879,13 @@ impl LoadedNeural {
     /// factored out here so it only runs once per read session.
     pub(crate) fn load(engine: NeuralEngine, home_dir: &str, voice_id: Option<&str>) -> Result<Self, String> {
         match engine {
+            NeuralEngine::Lfm3Audio => {
+                if let Some(why) = crate::lfm3_audio::missing(home_dir) {
+                    return Err(why.to_string());
+                }
+                let resolved = voice_id.filter(|id| crate::lfm3_audio::voice_by_id(id).is_some()).map(str::to_string).unwrap_or_else(crate::lfm3_audio::default_voice_id);
+                Ok(LoadedNeural::Lfm3Audio { voice_id: resolved, home_dir: home_dir.to_string() })
+            }
             NeuralEngine::NeuralVoices => {
                 let voices = crate::neural_voices::voices(home_dir);
                 if voices.is_empty() {
@@ -1943,6 +1963,7 @@ impl LoadedNeural {
         let speed = 1.0 + (sapi_rate as f32) * 0.1;
         match self {
             LoadedNeural::NeuralVoices { voice_id, home_dir } => crate::neural_voices::synthesize(home_dir, voice_id, text, sapi_rate),
+            LoadedNeural::Lfm3Audio { voice_id, home_dir } => crate::lfm3_audio::synthesize(home_dir, voice_id, text, sapi_rate),
             LoadedNeural::Piper { inference, dll_path, data_root } => {
                 let sentences = inference.phonemize(text, dll_path, data_root)?;
                 let length_scale_override = if speed > 0.0 { Some(1.0 / speed) } else { None };
@@ -2024,6 +2045,14 @@ impl LoadedNeural {
                         true
                     }
                     None => false,
+                }
+            }
+            LoadedNeural::Lfm3Audio { voice_id, .. } => {
+                if crate::lfm3_audio::voice_by_id(voice).is_some() {
+                    *voice_id = voice.to_string();
+                    true
+                } else {
+                    false
                 }
             }
             LoadedNeural::NeuralVoices { voice_id, .. } => {
@@ -2631,6 +2660,12 @@ pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
             out.push((format!("{id} (Supertonic)"), id));
         }
 
+        if crate::lfm3_audio::is_ready(&app_paths.home_directory.to_string_lossy()) {
+            for v in crate::lfm3_audio::all_voices() {
+                out.push((format!("{} - {} (LFM3 Audio)", v.language_label, v.gender), v.id));
+            }
+        }
+
         if crate::neural_voices::is_ready(&app_paths.home_directory.to_string_lossy()) {
             for v in crate::neural_voices::voices(&app_paths.home_directory.to_string_lossy()) {
                 out.push((format!("{} (Neural Voices)", v.id), v.id));
@@ -2669,6 +2704,12 @@ pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
                 .map(|voices| voices.into_iter().map(|v| (v.name.clone(), v.name)).collect())
                 .unwrap_or_default()
         }
+        "lfm3audio" => {
+            if !crate::app_paths_for_dialogs().is_ok_and(|p| crate::lfm3_audio::is_ready(&p.home_directory.to_string_lossy())) {
+                return Vec::new();
+            }
+            crate::lfm3_audio::all_voices().into_iter().map(|v| (format!("{} - {}", v.language_label, v.gender), v.id)).collect()
+        }
         "neuralvoices" => {
             let Ok(app_paths) = crate::app_paths_for_dialogs() else { return Vec::new() };
             crate::neural_voices::voices(&app_paths.home_directory.to_string_lossy()).into_iter().map(|v| (v.id.clone(), v.id)).collect()
@@ -2704,6 +2745,7 @@ pub(crate) fn available_engines() -> Vec<(String, String)> {
         ("kokoro", "Kokoro"),
         ("supertonic", "Supertonic"),
         ("neuralvoices", "Neural Voices"),
+        ("lfm3audio", "LFM3 Audio"),
     ];
     let mut engines: Vec<(String, String)> = all
         .into_iter()

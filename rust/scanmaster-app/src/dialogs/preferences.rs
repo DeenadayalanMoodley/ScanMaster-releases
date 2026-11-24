@@ -131,6 +131,9 @@ pub(crate) const PREF_ID_MATH_VERBOSITY: i32 = 5343;
 pub(crate) const PREF_ID_MATH_BRAILLE: i32 = 5345;
 /// How equations are written to Word files (`prefs.math_word_format`).
 pub(crate) const PREF_ID_MATH_WORD: i32 = 5351;
+/// LFM3 Audio options, on the Speech page: speak on the graphics card, and the add-on's rate boost.
+pub(crate) const PREF_ID_LFM3_GPU: i32 = 5360;
+pub(crate) const PREF_ID_LFM3_BOOST: i32 = 5361;
 const MATH_WORD: [(&str, &str); 2] = [("professional", "Professional (built up)"), ("linear", "Linear (text)")];
 /// What you hear when the cursor reaches a comment (`prefs.comment_feedback`).
 pub(crate) const PREF_ID_COMMENT_FEEDBACK: i32 = 5348;
@@ -246,6 +249,7 @@ const PAGE_IDS: &[&[i32]] = &[
     &[4734, 4735, PREF_ID_SPEECH_ENGINE, 4736, PREF_ID_SPEECH_CHUNK, 4737, PREF_ID_SPEECH_VOICE, 4738, PREF_ID_SPEECH_RATE,
       4739, PREF_ID_SPEECH_VOLUME, 4907, PREF_ID_SPEECH_OUTPUT, PREF_ID_SPEECH_READ_ON_MOVE,
       4901, PREF_ID_SPEECH_PAUSE_SENTENCE, 4902, 4903, PREF_ID_SPEECH_PAUSE_PARAGRAPH, 4904,
+      PREF_ID_LFM3_GPU, PREF_ID_LFM3_BOOST,
       4900,
       PREF_ID_SPEECH_HL_WORD, 4910, PREF_ID_SPEECH_HL_WORD_COLOUR,
       PREF_ID_SPEECH_HL_SENTENCE, 4911, PREF_ID_SPEECH_HL_SENTENCE_COLOUR,
@@ -619,9 +623,11 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "Pause after &sentence:", 0, x, y+206, 130, 18, 4901);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, x+140, y+204, 50, 22, PREF_ID_SPEECH_PAUSE_SENTENCE);
     framework::control(hwnd, instance, &static_class, "ms", 0, x+195, y+206, 30, 18, 4902);
+    framework::control(hwnd, instance, &button_class, "LFM3 Audio: use the &graphics card", framework::CHECKBOX_STYLE, x+250, y+206, 250, 20, PREF_ID_LFM3_GPU);
     framework::control(hwnd, instance, &static_class, "Pause after p&aragraph:", 0, x, y+232, 130, 18, 4903);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, x+140, y+230, 50, 22, PREF_ID_SPEECH_PAUSE_PARAGRAPH);
     framework::control(hwnd, instance, &static_class, "ms", 0, x+195, y+232, 30, 18, 4904);
+    framework::control(hwnd, instance, &button_class, "LFM3 Audio: rate &boost (twice as fast)", framework::CHECKBOX_STYLE, x+250, y+232, 250, 20, PREF_ID_LFM3_BOOST);
 
     // Highlighting group — ported from C#'s "Highlighting" section (real
     // gap: this whole group was previously absent from the Rust page).
@@ -763,7 +769,7 @@ pub(crate) fn refill_engine_combo(hwnd: HWND, select: Option<String>) {
     use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_RESETCONTENT, CB_SETCURSEL};
     let Ok(combo) = (unsafe { GetDlgItem(Some(hwnd), PREF_ID_SPEECH_ENGINE) }) else { return };
     let keep = select.or_else(|| selected_engine_id(hwnd));
-    let mut choices: Vec<(String, String)> = [("sapi5", "SAPI5"), ("winrt", "WinRT"), ("piper", "Piper"), ("kokoro", "Kokoro"), ("supertonic", "Supertonic"), ("neuralvoices", "Neural Voices")]
+    let mut choices: Vec<(String, String)> = [("sapi5", "SAPI5"), ("winrt", "WinRT"), ("piper", "Piper"), ("kokoro", "Kokoro"), ("supertonic", "Supertonic"), ("neuralvoices", "Neural Voices"), ("lfm3audio", "LFM3 Audio")]
         .into_iter()
         .map(|(id, label)| (id.to_string(), label.to_string()))
         .collect();
@@ -971,6 +977,8 @@ fn load_all_settings(hwnd: HWND) {
         }
     }
     set_check(hwnd, PREF_ID_SPEECH_READ_ON_MOVE, db.get_setting_bool("prefs.speech_read_on_move", false));
+    set_check(hwnd, PREF_ID_LFM3_GPU, db.get_setting_bool("prefs.lfm3_use_gpu", true));
+    set_check(hwnd, PREF_ID_LFM3_BOOST, db.get_setting_bool("prefs.lfm3_rate_boost", false));
     set_text(hwnd, PREF_ID_SPEECH_PAUSE_SENTENCE, &db.get_setting_int("prefs.speech_pause_sentence", 0).to_string());
     set_text(hwnd, PREF_ID_SPEECH_PAUSE_PARAGRAPH, &db.get_setting_int("prefs.speech_pause_paragraph", 0).to_string());
     set_check(hwnd, PREF_ID_SPEECH_HL_WORD, db.get_setting_bool("prefs.speech_highlight_word", true));
@@ -1120,6 +1128,8 @@ fn save_all_settings(hwnd: HWND) {
         crate::apply_speech_output_device(output.as_deref());
     }
     let _ = db.set_setting_bool("prefs.speech_read_on_move", get_check(hwnd, PREF_ID_SPEECH_READ_ON_MOVE));
+    let _ = db.set_setting_bool("prefs.lfm3_use_gpu", get_check(hwnd, PREF_ID_LFM3_GPU));
+    let _ = db.set_setting_bool("prefs.lfm3_rate_boost", get_check(hwnd, PREF_ID_LFM3_BOOST));
     if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_PAUSE_SENTENCE).trim().parse::<i32>() { let _ = db.set_setting_int("prefs.speech_pause_sentence", v.max(0)); }
     if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_PAUSE_PARAGRAPH).trim().parse::<i32>() { let _ = db.set_setting_int("prefs.speech_pause_paragraph", v.max(0)); }
     let _ = db.set_setting_bool("prefs.speech_highlight_word", get_check(hwnd, PREF_ID_SPEECH_HL_WORD));

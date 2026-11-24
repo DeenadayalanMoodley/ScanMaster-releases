@@ -67,6 +67,15 @@ pub fn remove(app_base_dir: &Path, addon: &AddonDescriptor) -> Result<(), String
     if addon.id == "neuralvoices" {
         crate::neural_voices::stop_host();
     }
+    // LFM3 Audio: the running helper has the model and its DLLs open.
+    if addon.id == "lfm3audio" || addon.id == "lfm3audio-cuda" {
+        crate::lfm3_audio::stop_host();
+    }
+    // The NVIDIA accelerator shares LFM3 Audio's folder: only its own folder goes, not the model.
+    if addon.id == "lfm3audio-cuda" {
+        let accelerators = root.join("accelerators");
+        return if accelerators.exists() { std::fs::remove_dir_all(&accelerators).map_err(|e| format!("failed to remove {}: {e}", accelerators.display())) } else { Ok(()) };
+    }
     if addon.category == AddonCategory::SpeechVoice || addon.id == "neuralvoices" {
         for f in &addon.files {
             let path = root.join(&f.relative_path);

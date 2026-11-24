@@ -580,6 +580,7 @@ fn populate_scope_combo(combo: HWND) {
             "kokoro" => "Kokoro".to_string(),
             "supertonic" => "Supertonic".to_string(),
             "neuralvoices" => "Neural Voices".to_string(),
+            "lfm3audio" => "LFM3 Audio".to_string(),
             other => crate::cloud_tts::provider_for_engine(other).map(|p| p.name).unwrap_or_else(|| other.to_string()),
         };
         labels.borrow_mut().insert(engine.to_string(), label.clone());
@@ -925,8 +926,28 @@ fn populate_voices_inner(hwnd: HWND) {
                 }
             }
 
-            // Neural Voices: its voices grouped by language, then region (the host knows each voice's locale).
             let home = app_paths.home_directory.to_string_lossy().into_owned();
+            // LFM3 Audio: 19 languages, each with a female and a male voice.
+            if crate::lfm3_audio::is_ready(&home) {
+                let root = tree_insert(tree, 0, "LFM3 Audio", -1);
+                let mut language_node: Option<(&str, isize)> = None;
+                for voice in crate::lfm3_audio::all_voices() {
+                    let parent = match language_node {
+                        Some((code, node)) if code == voice.language_code => node,
+                        _ => {
+                            let node = tree_insert(tree, root, voice.language_label, -1);
+                            language_node = Some((voice.language_code, node));
+                            node
+                        }
+                    };
+                    let index = VOICE_IDS.with(|c| c.borrow().len());
+                    tree_insert(tree, parent, voice.gender, index as isize);
+                    VOICE_IDS.with(|c| c.borrow_mut().push((crate::lfm3_audio::ENGINE.to_string(), voice.id.clone())));
+                    ALL_VOICES.with(|c| c.borrow_mut().push((format!("{} - {} (LFM3 Audio)", voice.language_label, voice.gender), voice.id.clone())));
+                }
+            }
+
+            // Neural Voices: its voices grouped by language, then region (the host knows each voice's locale).
             if crate::neural_voices::is_ready(&home) {
                 let _timer = StageLog("Neural Voices".into(), std::time::Instant::now());
                 let voices = crate::neural_voices::voices(&home);
@@ -2339,3 +2360,4 @@ mod piper_voice_name_tests {
         assert_eq!(piper_voice_parts("not a piper name"), None);
     }
 }
+
