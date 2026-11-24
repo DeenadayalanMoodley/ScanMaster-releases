@@ -86,6 +86,14 @@ fn spec_from(home_dir: &Path, root_dir: &str, host: &EngineHost) -> Result<Spec,
     Ok(Spec { exe, args: host.args.iter().map(|a| a.replace("{dir}", &dir_text)).collect(), dir })
 }
 
+/// The engine id to speak through for a built-in engine (`"kokoro"`) whose catalog entry has an engine
+/// program that is installed; `None` when the built-in code should speak.
+pub fn hosted_for(builtin_engine: &str, home_dir: &str) -> Option<String> {
+    crate::addon_catalog_live::extras(builtin_engine).and_then(|e| e.engine)?;
+    let id = engine_id(builtin_engine);
+    is_ready(home_dir, &id).then_some(id)
+}
+
 /// Whether a hosted engine's program is installed (and speaks a protocol this ScanMaster knows).
 pub fn is_ready(home_dir: &str, engine: &str) -> bool {
     addon_of(engine).is_some_and(|a| spec_for(home_dir, a).is_ok())
@@ -269,6 +277,44 @@ mod tests {
         // An error frame becomes the error message.
         let fail = engine_id("mock-fail");
         assert!(synthesize_timed("", &fail, "mock-a", "x", 0).unwrap_err().contains("told to fail"));
+        stop_all();
+    }
+
+    /// The Kokoro engine program (`cargo build -p scanmaster-kokoro-host` first) against the in-process
+    /// Kokoro, on the model in `target\release\speech\kokoro`: the same voices, and the same audio.
+    ///   cargo test -p scanmaster-app live_kokoro_host -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_kokoro_host() {
+        let target = mock_exe().parent().unwrap().parent().unwrap().to_path_buf();
+        let exe = target.join("kokoro-host.exe");
+        let home = target.parent().unwrap().join("release");
+        let speech = home.join("speech");
+        assert!(exe.is_file() && speech.join("kokoro").join("kokoro-v1.0.onnx").is_file(), "{} / {}", exe.display(), speech.display());
+        let args = vec!["--models".into(), speech.join("kokoro").to_string_lossy().into_owned(), "--espeak".into(), speech.join("piper").to_string_lossy().into_owned()];
+        TEST_SPECS.lock().unwrap().push(("kokoro-live".into(), Spec { exe, args, dir: speech.clone() }));
+        let engine = engine_id("kokoro-live");
+        let home_s = home.to_string_lossy().into_owned();
+        let started = std::time::Instant::now();
+        let voices = voices(&home_s, &engine);
+        println!("{} voices after {:?}", voices.len(), started.elapsed());
+        let expected = crate::speech_manager::kokoro_voice_ids(&speech);
+        assert_eq!(voices.iter().map(|v| v.id.clone()).collect::<Vec<_>>(), expected);
+        let text = "Hello there. This is a test of the Kokoro engine program.";
+        let started = std::time::Instant::now();
+        let (pcm, rate, _) = synthesize_timed(&home_s, &engine, "af_heart", text, 0).unwrap();
+        println!("first speech {:?}, {} samples at {rate}", started.elapsed(), pcm.len());
+        let mut direct = crate::speech_manager::LoadedNeural::load(crate::speech_manager::NeuralEngine::Kokoro, &home_s, Some("af_heart")).unwrap();
+        let (want, want_rate) = direct.synthesize(text, 0).unwrap();
+        assert_eq!(rate, want_rate);
+        assert_eq!(pcm.len(), want.len());
+        let worst = pcm.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        println!("largest difference {worst}");
+        assert!(worst < 0.001, "the program's audio differs from the in-process audio");
+        // A faster rate is a shorter utterance; an unknown voice is refused.
+        let (fast, _, _) = synthesize_timed(&home_s, &engine, "af_heart", text, 5).unwrap();
+        assert!(fast.len() < pcm.len());
+        assert!(synthesize_timed(&home_s, &engine, "xx_nobody", text, 0).is_err());
         stop_all();
     }
 

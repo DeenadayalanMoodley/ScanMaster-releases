@@ -24,6 +24,7 @@
 mod escl_trust;
 mod neural_voices;
 mod engine_host;
+mod kokoro_synth;
 mod lfm3_audio;
 mod bug_report;
 mod job_mailbox;

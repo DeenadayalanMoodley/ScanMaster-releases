@@ -3635,9 +3635,26 @@
           "path": "voices-v1.0.bin",
           "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
           "sha256": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"
+        },
+        {
+          "path": "kokoro-host.exe",
+          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/kokoro-host-v1/kokoro-host.exe",
+          "sha256": "86ff1cac8c7c25f59cd0d87860243b7af1fbef358dbae2c1d295dacb640f86a0"
         }
       ],
-      "size_bytes": 353746785
+      "size_bytes": 406573409,
+      "engine": {
+        "protocol": 1,
+        "exe": "kokoro-host.exe",
+        "args": [
+          "--models",
+          "{dir}",
+          "--espeak",
+          "{dir}\\..\\piper"
+        ]
+      },
+      "min_app_version": "2.56.0",
+      "version": "1.0.0-host1"
     }
   ]
 }

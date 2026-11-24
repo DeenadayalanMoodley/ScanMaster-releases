@@ -4095,6 +4095,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "scanmaster-kokoro-host"
+version = "2.55.0"
+dependencies = [
+ "libloading",
+ "ort",
+ "scanmaster-core",
+ "unicode-normalization",
+ "vibrato",
+ "windows",
+ "zstd",
+]
+
+[[package]]
 name = "scanmaster-launcher"
 version = "2.55.0"
 dependencies = [

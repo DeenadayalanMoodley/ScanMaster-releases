@@ -24,6 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::kokoro_synth::{kokoro_phoneme_pieces, split_into_pause_chunks, trim_silence, utf16_slice};
+pub(crate) use crate::kokoro_synth::sentences;
 use crate::richedit_bridge::RichEditBridge;
 use crate::editor_backend::{EditorBackend, SelectionRange};
 use crate::sapi5::Sapi5Voice;
@@ -409,49 +411,6 @@ fn pump_messages_for(wait: Duration) {
     }
 }
 
-
-/// Splits `text` into `(start_utf16, end_utf16, ends_paragraph)` chunks
-/// at sentence boundaries (`.`/`!`/`?` followed by whitespace or
-/// end-of-text) and paragraph boundaries (`\r`/`\n`, matching this
-/// module's own "paragraph = the RichEdit `\r`-delimited unit"
-/// approximation - see this file's own top-level doc comment). Offsets
-/// are UTF-16 code-unit positions, matching every other position this
-/// module tracks (`utf16_slice`, `speak_one_segment`'s `base_offset`).
-fn split_into_pause_chunks(text: &str) -> Vec<(i32, i32, bool)> {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let mut chunks: Vec<(i32, i32, bool)> = Vec::new();
-    let mut chunk_start = 0usize;
-    let mut i = 0usize;
-    while i < units.len() {
-        let ch = char::from_u32(units[i] as u32).unwrap_or(' ');
-        if ch == '\r' || ch == '\n' {
-            if i > chunk_start {
-                chunks.push((chunk_start as i32, i as i32, true));
-            } else if let Some(last) = chunks.last_mut() {
-                last.2 = true;
-            }
-            let mut j = i + 1;
-            while j < units.len() && matches!(char::from_u32(units[j] as u32).unwrap_or(' '), '\r' | '\n') {
-                j += 1;
-            }
-            chunk_start = j;
-            i = j;
-            continue;
-        }
-        let next_is_space = units.get(i + 1).map(|&u| u == b' ' as u16 || u == b'\t' as u16).unwrap_or(true);
-        // Full-width sentence ends (Chinese, Japanese, Hindi) need no space after them.
-        if matches!(ch, '。' | '！' | '？' | '।') || (matches!(ch, '.' | '!' | '?') && next_is_space) {
-            let end = i + 1;
-            chunks.push((chunk_start as i32, end as i32, false));
-            chunk_start = end;
-        }
-        i += 1;
-    }
-    if chunk_start < units.len() {
-        chunks.push((chunk_start as i32, units.len() as i32, false));
-    }
-    chunks
-}
 
 /// One override for a range of the text about to be read - a real port of
 /// C#'s `StyledTextBlock` (`ScanMaster.Core.Speech`), minus the `pan`/
@@ -1409,20 +1368,6 @@ pub(crate) fn preload_neural_voice(engine: &str, voice_id: &str) {
     });
 }
 
-/// Drops the silence an engine puts before and after an utterance (keeping
-/// a short natural edge), shifting word positions to match.
-fn trim_silence(pcm: Vec<f32>, rate: u32, words: Vec<(usize, u32)>) -> (Vec<f32>, Vec<(usize, u32)>) {
-    const THRESHOLD: f32 = 0.004;
-    let Some(first) = pcm.iter().position(|s| s.abs() > THRESHOLD) else { return (pcm, words) };
-    let last = pcm.iter().rposition(|s| s.abs() > THRESHOLD).unwrap_or(pcm.len() - 1);
-    let keep_lead = rate as usize / 50; // 20 ms
-    let keep_tail = rate as usize / 10; // 100 ms
-    let start = first.saturating_sub(keep_lead);
-    let end = (last + keep_tail).min(pcm.len());
-    let words = words.into_iter().map(|(sample, pos)| (sample.saturating_sub(start), pos)).collect();
-    (pcm[start..end].to_vec(), words)
-}
-
 /// Mono f32 samples and sample rate from 16-bit PCM WAV bytes (channels
 /// averaged).
 fn decode_wav_mono(wav: &[u8]) -> Result<(Vec<f32>, u32), String> {
@@ -1586,21 +1531,6 @@ fn split_into_paragraphs(text: &str) -> Vec<(i32, i32)> {
         }
     }
     result
-}
-
-/// `rel_start`/`rel_end` (from `get_paragraph_style_ranges`, TOM
-/// character offsets) are UTF-16 code-unit positions, not UTF-8 byte
-/// offsets - Rust `String` slicing needs the latter, so this walks
-/// `encode_utf16()` to find the matching UTF-8 byte range rather than
-/// slicing `full_text` directly (which would panic or silently
-/// misalign on any non-ASCII text).
-fn utf16_slice(s: &str, start_u16: i32, end_u16: i32) -> String {
-    let units: Vec<u16> = s
-        .encode_utf16()
-        .skip(start_u16.max(0) as usize)
-        .take((end_u16 - start_u16).max(0) as usize)
-        .collect();
-    String::from_utf16_lossy(&units)
 }
 
 /// Speak text on a background thread (non-blocking). Dispatches to the
@@ -1924,6 +1854,9 @@ pub(crate) enum LoadedNeural {
     NeuralVoices { voice_id: String, home_dir: String },
     /// The helper is shared by the whole process (`lfm3_audio`); only the chosen voice is kept here.
     Lfm3Audio { voice_id: String, home_dir: String },
+    /// A built-in engine run by its engine program from the add-on catalog (see `engine_host`), e.g. Kokoro.
+    /// The program is shared by the whole process; only the chosen voice is kept here.
+    Hosted { engine: String, voice_id: String, home_dir: String },
 }
 
 impl LoadedNeural {
@@ -1974,6 +1907,14 @@ impl LoadedNeural {
                 let model_dir = std::path::Path::new(home_dir).join("speech").join("kokoro");
                 let model = model_dir.join("kokoro-v1.0.onnx");
                 let voices = model_dir.join("voices-v1.0.bin");
+                // Kokoro's engine program, when the catalog has one and it is installed, speaks instead of the built-in code.
+                if let Some(engine) = crate::engine_host::hosted_for("kokoro", home_dir) {
+                    let offered = crate::engine_host::voices(home_dir, &engine);
+                    if let Some(first) = offered.first() {
+                        let resolved = voice_id.filter(|id| offered.iter().any(|v| v.id == *id)).map(str::to_string).unwrap_or_else(|| first.id.clone());
+                        return Ok(LoadedNeural::Hosted { engine, voice_id: resolved, home_dir: home_dir.to_string() });
+                    }
+                }
                 if !model.exists() {
                     return Err("Kokoro model not found. Download via Plugin Manager.".into());
                 }
@@ -2015,6 +1956,10 @@ impl LoadedNeural {
     pub(crate) fn synthesize_timed(&mut self, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> {
         match self {
             LoadedNeural::NeuralVoices { voice_id, home_dir } => crate::neural_voices::synthesize_timed(home_dir, voice_id, text, sapi_rate),
+            LoadedNeural::Hosted { engine, voice_id, home_dir } => crate::engine_host::synthesize_timed(home_dir, engine, voice_id, text, sapi_rate).map(|(pcm, rate, _)| {
+                let words = scanmaster_core::word_timing::estimate(text, &pcm, rate);
+                (pcm, rate, words)
+            }),
             LoadedNeural::Lfm3Audio { voice_id, home_dir } => crate::lfm3_audio::synthesize_timed(home_dir, voice_id, text, sapi_rate),
             other => other.synthesize(text, sapi_rate).map(|(pcm, rate)| {
                 let words = scanmaster_core::word_timing::estimate(text, &pcm, rate);
@@ -2030,6 +1975,7 @@ impl LoadedNeural {
         let speed = 1.0 + (sapi_rate as f32) * 0.1;
         match self {
             LoadedNeural::NeuralVoices { voice_id, home_dir } => crate::neural_voices::synthesize(home_dir, voice_id, text, sapi_rate),
+            LoadedNeural::Hosted { engine, voice_id, home_dir } => crate::engine_host::synthesize_timed(home_dir, engine, voice_id, text, sapi_rate).map(|(pcm, rate, _)| (pcm, rate)),
             LoadedNeural::Lfm3Audio { voice_id, home_dir } => crate::lfm3_audio::synthesize(home_dir, voice_id, text, sapi_rate),
             LoadedNeural::Piper { inference, dll_path, data_root } => {
                 let sentences = inference.phonemize(text, dll_path, data_root)?;
@@ -2040,36 +1986,7 @@ impl LoadedNeural {
                 }
                 Ok((pcm, inference.sample_rate()))
             }
-            LoadedNeural::Kokoro { inference, phonemizer, voice_id } => {
-                // A sentence at a time, as Piper does: Kokoro takes at most
-                // 510 phonemes per call and used to cut a longer paragraph
-                // off there. A sentence that is still too long is split at
-                // a comma (or between words) near its middle. Every call
-                // comes back with about 0.3 s of silence before the speech
-                // and 0.5 s after it, so that is trimmed and the pieces
-                // joined with a short gap inside a sentence and a normal
-                // one between sentences - 0.8 s of silence at each join
-                // was heard as a pause in the middle of the sentence.
-                const RATE: u32 = crate::kokoro_inference::SAMPLE_RATE;
-                let mut pcm = Vec::new();
-                let sentences = sentences(text);
-                for (i, sentence) in sentences.iter().enumerate() {
-                    let pieces = kokoro_phoneme_pieces(phonemizer, sentence);
-                    for (j, phonemes) in pieces.iter().enumerate() {
-                        let piece = inference.synthesize(phonemes, scanmaster_core::kokoro::language::Lang::model_voice(voice_id), speed)?;
-                        pcm.extend(trim_silence(piece, RATE, Vec::new()).0);
-                        let gap = if j + 1 < pieces.len() {
-                            0.12
-                        } else if i + 1 < sentences.len() {
-                            0.25
-                        } else {
-                            0.1
-                        };
-                        pcm.extend(std::iter::repeat_n(0.0f32, (gap * RATE as f64) as usize));
-                    }
-                }
-                Ok((pcm, RATE))
-            }
+            LoadedNeural::Kokoro { inference, phonemizer, voice_id } => crate::kokoro_synth::speak(inference, phonemizer, voice_id, text, speed),
             LoadedNeural::Supertonic { inference, style } => {
                 let (pcm, _duration) = inference.synthesize(text, "en", style, 8, speed, 0.3)?;
                 Ok((pcm, inference.sample_rate() as u32))
@@ -2130,6 +2047,14 @@ impl LoadedNeural {
                     false
                 }
             }
+            LoadedNeural::Hosted { engine, voice_id, .. } => {
+                if crate::engine_host::voices(home_dir, engine).iter().any(|v| v.id == voice) {
+                    *voice_id = voice.to_string();
+                    true
+                } else {
+                    false
+                }
+            }
             LoadedNeural::Piper { .. } => false,
         }
     }
@@ -2143,15 +2068,6 @@ fn kokoro_phonemizer(home_dir: &str, lang: scanmaster_core::kokoro::language::La
         crate::kokoro_espeak::KokoroEspeak::in_dir(&piper_dir).map(|e| std::sync::Arc::new(e) as _);
     let reader = if lang == scanmaster_core::kokoro::language::Lang::Ja { Some(crate::kokoro_japanese::shared()?) } else { None };
     scanmaster_core::kokoro::KokoroPhonemizer::new_with_reader(lang, espeak, reader)
-}
-
-/// The sentences of `text`, trimmed, without empty ones.
-pub(crate) fn sentences(text: &str) -> Vec<String> {
-    split_into_pause_chunks(text)
-        .into_iter()
-        .map(|(s, e, _)| utf16_slice(text, s, e).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
 }
 
 /// The Kokoro voices ScanMaster can speak, sorted: every voice in the pack whose language it can
@@ -2174,37 +2090,6 @@ pub(crate) fn kokoro_voice_ids(speech_dir: &std::path::Path) -> Vec<String> {
     ids.extend(bantu);
     ids.sort_unstable();
     ids
-}
-
-/// Kokoro's phonemes for `text` in pieces it can take in one call (at most
-/// 510 phonemes): split at the comma, semicolon, colon or dash nearest the
-/// middle, or else between the words nearest the middle, until each fits.
-fn kokoro_phoneme_pieces(g2p: &scanmaster_core::kokoro::KokoroPhonemizer, text: &str) -> Vec<String> {
-    const MAX: usize = 500;
-    let phonemes = g2p.phonemize(text);
-    if phonemes.chars().count() <= MAX {
-        return vec![phonemes];
-    }
-    let mid = text.len() / 2;
-    let cut_after = |pred: &dyn Fn(char) -> bool| {
-        text.char_indices()
-            .filter(|&(_, c)| pred(c))
-            .map(|(i, c)| i + c.len_utf8())
-            .filter(|&i| !text[..i].trim().is_empty() && !text[i..].trim().is_empty())
-            .min_by_key(|&i| i.abs_diff(mid))
-    };
-    let cut = cut_after(&|c| matches!(c, ',' | ';' | ':' | '–' | '—' | '，' | '；' | '：' | '、'))
-        .or_else(|| cut_after(&|c| c.is_whitespace()))
-        // Chinese has no spaces: cut between two characters near the middle.
-        .or_else(|| cut_after(&|c| ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{4e00}'..='\u{9fff}').contains(&c)));
-    match cut {
-        Some(i) => {
-            let mut out = kokoro_phoneme_pieces(g2p, text[..i].trim());
-            out.extend(kokoro_phoneme_pieces(g2p, text[i..].trim()));
-            out
-        }
-        None => vec![phonemes],
-    }
 }
 
 /// Convert f32 PCM samples to a WAV file (16-bit, mono).

@@ -203,8 +203,8 @@ pub fn problem_with(a: &RemoteAddon) -> Option<String> {
         }
     }
     if let Some(e) = &a.engine {
-        if a.category != "engine-host" {
-            return Some("only an engine-host can have an engine".to_string());
+        if a.category != "engine-host" && a.category != "speech-engine" {
+            return Some("only an engine-host or a speech-engine can have an engine".to_string());
         }
         if !safe_path(&e.exe) {
             return Some(format!("the host program {:?} is not allowed", e.exe));
@@ -369,7 +369,7 @@ mod tests {
         cases.push((a, "engine description"));
         let mut a = entry("a");
         a.engine = Some(EngineHost { protocol: 1, exe: "x.exe".into(), args: vec![] });
-        cases.push((a, "only an engine-host"));
+        cases.push((a, "can have an engine"));
         let mut a = entry("a");
         a.files.clear();
         cases.push((a, "no files"));
