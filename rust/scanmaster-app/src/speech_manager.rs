@@ -1260,10 +1260,10 @@ fn render_chunks(
                 if engine == crate::lfm3_audio::ENGINE {
                     crate::lfm3_audio::set_pitch((style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 10).clamp(-10, 10));
                 }
-                // Neural Voices reports where each word is, LFM3 Audio has it worked out from its audio: the words are
-                // followed on the screen as they are read (Preferences > Speech > Highlight word) for a piece without
-                // speech tags. Positions come back in the text as it was before the pronunciation dictionary.
-                if !tagged && !is_equation && (engine == crate::lfm3_audio::ENGINE || engine == crate::neural_voices::ENGINE) {
+                // Neural Voices reports where each word is, the other neural engines have it worked out from their audio:
+                // the words are followed on the screen as they are read (Preferences > Speech > Highlight word) for a
+                // piece without speech tags. Positions come back in the text as it was before the pronunciation dictionary.
+                if !tagged && !is_equation {
                     let (spoken, edits) = pronunciation.apply_mapped(&piece, false);
                     model.synthesize_timed(&spoken, rate).map(|(pcm, r, words)| {
                         let words = words.into_iter().map(|(sample, at)| (sample, scanmaster_core::pronunciation::original_position(&edits, at as usize) as u32)).collect();
@@ -1968,12 +1968,16 @@ impl LoadedNeural {
     }
 
     /// Like `synthesize`, and where each word of `text` is in the audio, `(sample, UTF-16 offset in text)`, for the
-    /// engines that can say (Neural Voices reports it, LFM3 Audio has it worked out from the audio); none for the others.
+    /// engines that can say (Neural Voices reports it); for the others (LFM3 Audio, Kokoro, Piper, Supertonic) it is
+    /// worked out from the audio.
     pub(crate) fn synthesize_timed(&mut self, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> {
         match self {
             LoadedNeural::NeuralVoices { voice_id, home_dir } => crate::neural_voices::synthesize_timed(home_dir, voice_id, text, sapi_rate),
             LoadedNeural::Lfm3Audio { voice_id, home_dir } => crate::lfm3_audio::synthesize_timed(home_dir, voice_id, text, sapi_rate),
-            other => other.synthesize(text, sapi_rate).map(|(pcm, rate)| (pcm, rate, Vec::new())),
+            other => other.synthesize(text, sapi_rate).map(|(pcm, rate)| {
+                let words = scanmaster_core::word_timing::estimate(text, &pcm, rate);
+                (pcm, rate, words)
+            }),
         }
     }
 
@@ -3346,5 +3350,34 @@ mod style_volume_tests {
         assert_eq!(style_volume(60), Some(60));
         assert_eq!(style_volume(1), Some(1));
         assert_eq!(style_volume(150), None);
+    }
+}
+
+#[cfg(test)]
+mod word_timing_tests {
+    use super::*;
+
+    /// Installs Kokoro through the Plugin Manager's code and checks the words found in its audio:
+    /// cargo test -p scanmaster-app word_timing_tests -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn kokoro_words_are_found_in_its_audio() {
+        let home = std::env::temp_dir().join("sm-kokoro-words-test");
+        std::fs::create_dir_all(&home).unwrap();
+        let addon = scanmaster_core::addon_catalog::find("kokoro").unwrap();
+        crate::addon_manager::install(&home, &addon, "ScanMaster-test", None, |_| {}).expect("download Kokoro");
+        let home_s = home.to_string_lossy().into_owned();
+        let mut model = LoadedNeural::load(NeuralEngine::Kokoro, &home_s, Some("af_heart")).unwrap();
+        let text = "The quick brown fox, jumps over the lazy dog. Then it rests; it dreams of supper, twice.";
+        let (pcm, rate, words) = model.synthesize_timed(text, 0).unwrap();
+        println!("{} words in {:.2} s", words.len(), pcm.len() as f32 / rate as f32);
+        for (sample, at) in &words {
+            println!("{:6.0} ms at {:3}", *sample as f32 * 1000.0 / rate as f32, at);
+        }
+        assert_eq!(words.len(), 17);
+        assert!(words.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
+        assert!(words.last().unwrap().0 < pcm.len());
+        drop(model);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
