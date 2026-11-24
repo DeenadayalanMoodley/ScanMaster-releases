@@ -396,6 +396,24 @@ mod tests {
 mod live_tests {
     /// Needs a folder with nv-host.exe (and sdk/voices, or an installed NeuralVoices):
     /// NV_TEST_HOME=<folder holding speech\neuralvoices> cargo test -p scanmaster-app live_ -- --ignored
+    /// How long an engine host takes: cold start to its voice list, then the first and later sentences.
+    /// NV_TEST_HOME=<folder holding speech\neuralvoices> cargo test -p scanmaster-app live_timing -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_timing() {
+        let home = std::env::var("NV_TEST_HOME").expect("NV_TEST_HOME");
+        super::stop_host();
+        let t = std::time::Instant::now();
+        let voices = super::voices(&home);
+        println!("TIMING cold start to voice list ({} voices): {:?}", voices.len(), t.elapsed());
+        for (i, text) in ["Hello from ScanMaster.", "This is the second sentence, a little longer than the first one was.", "And a third."].iter().enumerate() {
+            let t = std::time::Instant::now();
+            let (pcm, rate) = super::synthesize(&home, "en-US-AriaNeural", text, 0).unwrap();
+            println!("TIMING sentence {} ({} chars, {:.1}s of audio): {:?}", i + 1, text.len(), pcm.len() as f32 / rate as f32, t.elapsed());
+        }
+        super::stop_host();
+    }
+
     #[test]
     #[ignore]
     fn live_lists_and_speaks() {
