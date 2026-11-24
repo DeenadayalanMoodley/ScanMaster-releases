@@ -73,6 +73,8 @@ const PM_WM_REPORT: u32 = 0x8014;
 const PM_WM_FINISHED: u32 = 0x8015;
 /// Posted by the Neural Voices import for each line the import tool prints.
 const PM_WM_IMPORT_LINE: u32 = 0x8016;
+/// Posted when the published catalog has been fetched (its result is in `PENDING_CATALOG`).
+const PM_WM_CATALOG: u32 = 0x8017;
 
 enum InstallOutcome {
     Success(String),
@@ -92,10 +94,23 @@ thread_local! {
 static PENDING_PROGRESS: std::sync::Mutex<Option<(usize, usize, String)>> = std::sync::Mutex::new(None);
 static PENDING_FINISH: std::sync::Mutex<Option<InstallOutcome>> = std::sync::Mutex::new(None);
 static PENDING_LINE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static PENDING_CATALOG: std::sync::Mutex<Option<crate::addon_catalog_live::Refreshed>> = std::sync::Mutex::new(None);
 
 pub(crate) fn show_plugin_manager_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
+    // The list is shown at once from the cached catalog; the published one is fetched meanwhile, and the
+    // list is brought up to date (same add-on kept selected) if it has news.
+    let home = addon_app_base();
+    crate::addon_catalog_live::load_cached(&home);
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = crate::addon_catalog_live::refresh(&home);
+        *PENDING_CATALOG.lock().unwrap() = Some(result);
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), PM_WM_CATALOG, WPARAM(0), LPARAM(0));
+        }
+    });
     populate_addons(hwnd);
     update_action_button(hwnd);
     framework::place_dialog(hwnd);
@@ -231,6 +246,27 @@ unsafe extern "system" fn plugin_wndproc(
             }
             LRESULT(0)
         }
+        PM_WM_CATALOG => {
+            if let Some(crate::addon_catalog_live::Refreshed::Updated(version)) = PENDING_CATALOG.lock().unwrap().take() {
+                // Not while something is being installed (the rows must stay where they are for it).
+                if !INSTALL_RUNNING.with(Cell::get) {
+                    let keep = selected_id(hwnd);
+                    populate_addons(hwnd);
+                    if let Some(id) = keep {
+                        if let Some(i) = crate::addon_catalog_live::catalog().iter().position(|a| a.id == id) {
+                            unsafe {
+                                if let Ok(list) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PM_ID_ADDON_LIST) {
+                                    let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(list, 0x0186 /* LB_SETCURSEL */, Some(WPARAM(i)), None);
+                                }
+                            }
+                        }
+                    }
+                    update_detail(hwnd);
+                }
+                scanmaster_core::logging::log_info("PluginManager", &format!("the add-on list was brought up to date (catalog {version})"));
+            }
+            LRESULT(0)
+        }
         PM_WM_FINISHED => {
             if let Some(outcome) = PENDING_FINISH.lock().unwrap().take() {
                 on_finished(hwnd, outcome);
@@ -277,9 +313,9 @@ unsafe extern "system" fn plugin_wndproc(
     }
 }
 
-/// Populate the addon list from `scanmaster_core::addon_catalog::all()`.
+/// Populate the addon list from `crate::addon_catalog_live::catalog()`.
 fn populate_addons(hwnd: HWND) {
-    let catalog = scanmaster_core::addon_catalog::all();
+    let catalog = crate::addon_catalog_live::catalog();
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING};
         if let Ok(list) = GetDlgItem(Some(hwnd), PM_ID_ADDON_LIST) {
@@ -305,7 +341,7 @@ fn populate_addons(hwnd: HWND) {
 /// Whether the selected add-on is installed.
 fn selected_is_installed(hwnd: HWND) -> bool {
     let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
-    let catalog = scanmaster_core::addon_catalog::all();
+    let catalog = crate::addon_catalog_live::catalog();
     usize::try_from(sel).ok().and_then(|i| catalog.get(i)).is_some_and(|addon| {
         crate::addon_manager::get_status(&addon_app_base(), addon) == scanmaster_core::addon_models::AddonStatus::Installed
     })
@@ -385,9 +421,25 @@ fn update_detail(hwnd: HWND) {
     update_action_button(hwnd);
     let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
     if sel < 0 { return; }
-    let catalog = scanmaster_core::addon_catalog::all();
+    let catalog = crate::addon_catalog_live::catalog();
     if let Some(addon) = catalog.get(sel as usize) {
-        let detail = format!("{}\n{}\nSize: {:.1} MB", addon.description, addon.id, addon.estimated_bytes as f64 / 1_048_576.0);
+        let mut detail = format!("{}\n{}\nSize: {:.1} MB", addon.description, addon.id, addon.estimated_bytes as f64 / 1_048_576.0);
+        if let Some(extras) = crate::addon_catalog_live::extras(&addon.id) {
+            if let Some(v) = &extras.version {
+                detail.push_str(&format!("\nVersion: {v}"));
+            }
+            if !extras.requires.is_empty() {
+                let names: Vec<String> = extras
+                    .requires
+                    .iter()
+                    .map(|id| crate::addon_catalog_live::find(id).map_or_else(|| id.clone(), |a| a.display_name))
+                    .collect();
+                detail.push_str(&format!("\nNeeds: {}", names.join(", ")));
+            }
+            if extras.engine.is_some() {
+                detail.push_str("\nThis is a speech engine that runs as a separate program.");
+            }
+        }
         set_text(hwnd, PM_ID_DETAIL, &detail);
     }
 }
@@ -395,7 +447,7 @@ fn update_detail(hwnd: HWND) {
 /// The catalog id of the selected add-on.
 fn selected_id(hwnd: HWND) -> Option<String> {
     let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
-    usize::try_from(sel).ok().and_then(|i| scanmaster_core::addon_catalog::all().get(i).map(|a| a.id.clone()))
+    usize::try_from(sel).ok().and_then(|i| crate::addon_catalog_live::catalog().get(i).map(|a| a.id.clone()))
 }
 
 /// Neural Voices: asks for the folder of NVDA add-ons and imports the Speech SDK and the voices from it,
@@ -437,7 +489,7 @@ fn do_install(hwnd: HWND) {
     if INSTALL_RUNNING.with(Cell::get) { return; }
     let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
     if sel < 0 { return; }
-    let catalog = scanmaster_core::addon_catalog::all();
+    let catalog = crate::addon_catalog_live::catalog();
     let Some(addon) = catalog.get(sel as usize).cloned() else { return };
     LAST_SELECTED.with(|c| c.set(sel));
 
@@ -535,7 +587,7 @@ fn do_remove(hwnd: HWND) {
     if INSTALL_RUNNING.with(Cell::get) { return; }
     let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
     if sel < 0 { return; }
-    let catalog = scanmaster_core::addon_catalog::all();
+    let catalog = crate::addon_catalog_live::catalog();
     let Some(addon) = catalog.get(sel as usize) else { return };
 
     let app_base = addon_app_base();

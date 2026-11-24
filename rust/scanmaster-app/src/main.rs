@@ -29,6 +29,7 @@ mod job_mailbox;
 mod library;
 mod menu_bar_check;
 mod speaker_detect;
+mod addon_catalog_live;
 mod addon_manager;
 mod safe_write;
 mod recovery;

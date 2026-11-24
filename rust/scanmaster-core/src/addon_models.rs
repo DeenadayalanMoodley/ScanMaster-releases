@@ -9,6 +9,8 @@ pub enum AddonCategory {
     SpeechVoice,
     /// Document conversion tools (Docling).
     DocumentTool,
+    /// An engine that is a separate program the app starts and talks to (see `addon_remote::EngineHost`).
+    EngineHost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

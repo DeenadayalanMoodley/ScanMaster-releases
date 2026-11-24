@@ -5,6 +5,10 @@
 //!       half as the Rust array to put in `update_trust::UPDATE_PUBLIC_KEY`
 //!   cargo run -p scanmaster-core --example sign_update -- public <keyfile>
 //!       prints the public key of an existing key file
+//!   cargo run -p scanmaster-core --example sign_update -- sign-catalog <keyfile> <catalog.json>  (writes <catalog.json>.sig)
+//!   cargo run -p scanmaster-core --example sign_update -- verify-catalog <catalog.json>
+//!   cargo run -p scanmaster-core --example sign_update -- file-entry <file> <url> [path]  (a catalog entry's file, with its SHA-256)
+//!   cargo run -p scanmaster-core --example sign_update -- export-builtin <out.json>
 //!   cargo run -p scanmaster-core --example sign_update -- verify <version> <file>...
 //!       checks each `<file>.sig` against the public key built into ScanMaster
 //!   cargo run -p scanmaster-core --example sign_update -- sign <keyfile> <version> <file>...
@@ -71,6 +75,45 @@ fn main() -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err("usage: sign_update generate <keyfile> | public <keyfile> | sign <keyfile> <version> <file>... | verify <version> <file>...".to_string()),
+        Some("sign-catalog") if args.len() == 3 => {
+            // Writes `<catalog>.sig` for a catalog.json (see `addon_remote`).
+            let seed = std::fs::read_to_string(&args[1]).map_err(|e| format!("could not read the key file: {e}"))?;
+            let bytes = std::fs::read(&args[2]).map_err(|e| e.to_string())?;
+            let signature = scanmaster_core::addon_remote::sign(&seed, &bytes)?;
+            let out = format!("{}.sig", args[2]);
+            std::fs::write(&out, signature).map_err(|e| e.to_string())?;
+            println!("signed {} -> {out}", args[2]);
+            Ok(())
+        }
+        Some("verify-catalog") if args.len() == 2 => {
+            let bytes = std::fs::read(&args[1]).map_err(|e| e.to_string())?;
+            let signature = std::fs::read_to_string(format!("{}.sig", args[1])).map_err(|e| format!("no signature: {e}"))?;
+            let catalog = scanmaster_core::addon_remote::parse_verified(&UPDATE_PUBLIC_KEY, &bytes, &signature)?;
+            let refused = catalog.addons.iter().filter_map(|a| scanmaster_core::addon_remote::problem_with(a).map(|p| format!("{}: {p}", a.id))).collect::<Vec<_>>();
+            if !refused.is_empty() {
+                return Err(format!("signed, but entries are not sound:
+{}", refused.join("
+")));
+            }
+            println!("ok: catalog {} with {} add-ons is signed by the release key and sound", catalog.version, catalog.addons.len());
+            Ok(())
+        }
+        Some("file-entry") if args.len() >= 3 => {
+            // The JSON of one file of a catalog entry: its path, address and SHA-256.
+            let path = Path::new(&args[1]);
+            let sha = sha256_of_file(path)?;
+            let rel = args.get(3).cloned().unwrap_or_else(|| path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string());
+            println!("{{ \"path\": \"{rel}\", \"url\": \"{}\", \"sha256\": \"{sha}\" }}  // {} bytes", args[2], std::fs::metadata(path).map(|m| m.len()).unwrap_or(0));
+            Ok(())
+        }
+        Some("export-builtin") if args.len() == 2 => {
+            // The add-ons built into the program as catalog entries, to start a catalog from.
+            let addons: Vec<_> = scanmaster_core::addon_catalog::all().iter().filter(|d| d.files.iter().all(|f| f.sha256_hex.is_some())).map(scanmaster_core::addon_remote::export).collect();
+            let catalog = scanmaster_core::addon_remote::RemoteCatalog { schema: scanmaster_core::addon_remote::SCHEMA, version: 1, addons };
+            std::fs::write(&args[1], serde_json::to_string_pretty(&catalog).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            println!("wrote {} add-ons to {}", catalog.addons.len(), args[1]);
+            Ok(())
+        }
+        _ => Err("usage: sign_update generate <keyfile> | public <keyfile> | sign <keyfile> <version> <file>... | verify <version> <file>... | sign-catalog <keyfile> <catalog.json> | verify-catalog <catalog.json> | file-entry <file> <url> [path] | export-builtin <out.json>".to_string()),
     }
 }
