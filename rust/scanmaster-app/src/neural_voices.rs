@@ -27,12 +27,12 @@ use std::time::{Duration, Instant};
 pub const ENGINE: &str = "neuralvoices";
 pub const SAMPLE_RATE: u32 = 24_000;
 
-const TAG_VOICE: u8 = 1;
-const TAG_AUDIO: u8 = 2;
-const TAG_DONE: u8 = 3;
-const TAG_ERROR: u8 = 4;
-const TAG_WORDS: u8 = 6;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const TAG_VOICE: u8 = 1;
+pub(crate) const TAG_AUDIO: u8 = 2;
+pub(crate) const TAG_DONE: u8 = 3;
+pub(crate) const TAG_ERROR: u8 = 4;
+pub(crate) const TAG_WORDS: u8 = 6;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// One voice the host offers.
 #[derive(Debug, Clone)]
@@ -140,7 +140,7 @@ fn pipe_path(name: &str) -> String {
     format!(r"\\.\pipe\{name}")
 }
 
-fn connect(pipe: &str, within: Duration) -> Result<File, String> {
+pub(crate) fn connect(pipe: &str, within: Duration) -> Result<File, String> {
     let path = pipe_path(pipe);
     let deadline = Instant::now() + within;
     loop {
@@ -158,7 +158,7 @@ fn connect(pipe: &str, within: Duration) -> Result<File, String> {
     }
 }
 
-fn read_frame(r: &mut impl Read) -> std::io::Result<(u8, Vec<u8>)> {
+pub(crate) fn read_frame(r: &mut impl Read) -> std::io::Result<(u8, Vec<u8>)> {
     let mut head = [0u8; 5];
     r.read_exact(&mut head)?;
     let len = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
@@ -170,7 +170,7 @@ fn read_frame(r: &mut impl Read) -> std::io::Result<(u8, Vec<u8>)> {
     Ok((head[0], payload))
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -296,7 +296,7 @@ pub fn voices(home_dir: &str) -> Vec<NvVoice> {
 
 /// Maps ScanMaster's -10..10 rate onto the host's percent scale, the same as the NVDA add-on
 /// (slider 0..100 = -100%..+200%, with the middle, 0, at +50%).
-fn rate_percent(sapi_rate: i32) -> i32 {
+pub(crate) fn rate_percent(sapi_rate: i32) -> i32 {
     (50 + 15 * sapi_rate.clamp(-10, 10)).clamp(-100, 200)
 }
 

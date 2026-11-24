@@ -1280,6 +1280,10 @@ fn render_chunks(
                 }
                 None => Err("The cloud voice provider is not set up any more. Set it up in Preferences, Cloud TTS.".to_string()),
             },
+            e if crate::engine_host::is_host_engine(e) => match hosted_voice(&home_dir, e, chunk_voice.as_deref()) {
+                Some(voice) => join_parts(&parts, |t| crate::engine_host::synthesize_timed(&home_dir, e, &voice, t, rate).map(|(pcm, r, _)| (pcm, r))).map(|(pcm, r)| (pcm, r, Vec::new())),
+                None => Err("The speech engine program has no voices. Install it again in the Plugin Manager.".to_string()),
+            },
             other => Err(format!("unknown speech engine {other:?}")),
         };
         let (pcm, sample_rate, words) = match rendered {
@@ -1623,8 +1627,45 @@ pub(crate) fn speak_async(text: &str) {
         "neuralvoices" => speak_async_neural(text, NeuralEngine::NeuralVoices),
         "lfm3audio" => speak_async_neural(text, NeuralEngine::Lfm3Audio),
         e if crate::cloud_tts::is_cloud_engine(e) => speak_async_cloud(text, e),
+        e if crate::engine_host::is_host_engine(e) => speak_async_hosted(text, e),
         _ => speak_async_sapi5(text), // fallback
     }
+}
+
+/// The voice a hosted engine speaks with: `chosen` when the engine offers it, else its first voice.
+fn hosted_voice(home_dir: &str, engine: &str, chosen: Option<&str>) -> Option<String> {
+    let voices = crate::engine_host::voices(home_dir, engine);
+    chosen.filter(|c| voices.iter().any(|v| v.id == *c)).map(str::to_string).or_else(|| voices.first().map(|v| v.id.clone()))
+}
+
+/// A voice of an engine program from the add-on catalog: the audio comes from the program, then plays as
+/// the other engines' audio does. A failure is said aloud and SAPI 5 reads instead.
+fn speak_async_hosted(text: &str, engine: &str) {
+    let Ok(paths) = crate::app_paths_for_dialogs() else {
+        speak_async_sapi5(text);
+        return;
+    };
+    let home_dir = paths.home_directory.to_string_lossy().into_owned();
+    let rate = SPEECH_RATE.with(|c| c.get());
+    let output = live_speech_output();
+    let chosen = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice"));
+    let (text, engine) = (text.to_string(), engine.to_string());
+    std::thread::spawn(move || {
+        let result = hosted_voice(&home_dir, &engine, chosen.as_deref())
+            .ok_or_else(|| "The speech engine program has no voices.".to_string())
+            .and_then(|voice| crate::engine_host::synthesize_timed(&home_dir, &engine, &voice, &text, rate));
+        match result {
+            Ok((pcm, sample_rate, _)) => {
+                if let Err(e) = play_wav_bytes_cancellable(&pcm_to_wav(&pcm, sample_rate), &AtomicBool::new(false), &output) {
+                    scanmaster_core::logging::log_warn("Speech", &format!("{engine} playback failed: {e}"));
+                }
+            }
+            Err(e) => {
+                scanmaster_core::logging::log_warn("Speech", &e);
+                crate::report_speech_error(&format!("The speech engine could not speak.\n\n{e}"));
+            }
+        }
+    });
 }
 
 /// A cloud voice (Preferences > Cloud TTS): asks the service for the audio,
@@ -1799,6 +1840,7 @@ pub(crate) fn engine_is_ready(engine: &str) -> bool {
             }
         }
         e if crate::cloud_tts::is_cloud_engine(e) => crate::cloud_tts::is_ready(e),
+        e if crate::engine_host::is_host_engine(e) => crate::app_paths_for_dialogs().is_ok_and(|p| crate::engine_host::is_ready(&p.home_directory.to_string_lossy(), e)),
         _ => false, // sapi5 (or anything unrecognized) uses the plain SAPI5 path, not this one
     }
 }
@@ -2698,6 +2740,16 @@ pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
         }
     }
 
+    // Voices of the installed engine programs from the add-on catalog.
+    if let Ok(paths) = crate::app_paths_for_dialogs() {
+        let home = paths.home_directory.to_string_lossy().into_owned();
+        for (engine, name) in crate::engine_host::ready_engines(&home) {
+            for v in crate::engine_host::voices(&home, &engine) {
+                out.push((format!("{} ({name})", v.name), v.id));
+            }
+        }
+    }
+
     // Cloud voices (Preferences > Cloud TTS), named with their provider.
     for provider in crate::cloud_tts::providers() {
         for voice in provider.voices_or_builtin() {
@@ -2752,6 +2804,10 @@ pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
             }
         }
         e if crate::cloud_tts::is_cloud_engine(e) => crate::cloud_tts::voice_list(e),
+        e if crate::engine_host::is_host_engine(e) => {
+            let Ok(app_paths) = crate::app_paths_for_dialogs() else { return Vec::new() };
+            crate::engine_host::voices(&app_paths.home_directory.to_string_lossy(), e).into_iter().map(|v| (format!("{} ({})", v.name, v.locale), v.id)).collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -2779,6 +2835,10 @@ pub(crate) fn available_engines() -> Vec<(String, String)> {
         .collect();
     // One per cloud provider that is set up (Preferences > Cloud TTS).
     engines.extend(crate::cloud_tts::providers().into_iter().filter(|p| p.check().is_ok()).map(|p| (p.engine(), p.name)));
+    // Engine programs from the add-on catalog that are installed.
+    if let Ok(paths) = crate::app_paths_for_dialogs() {
+        engines.extend(crate::engine_host::ready_engines(&paths.home_directory.to_string_lossy()));
+    }
     engines
 }
 

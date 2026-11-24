@@ -58,6 +58,8 @@ pub fn get_status(app_base_dir: &Path, addon: &AddonDescriptor) -> AddonStatus {
 /// its own files go (and the folder when nothing else is left in it); any other
 /// addon owns its folder and the whole folder is removed.
 pub fn remove(app_base_dir: &Path, addon: &AddonDescriptor) -> Result<(), String> {
+    // A running engine program from the catalog has its files locked.
+    crate::engine_host::stop_all();
     let root = root_dir(app_base_dir, addon);
     if !root.exists() {
         return Ok(());
@@ -113,6 +115,7 @@ pub fn install(
     cancel: Option<&std::sync::atomic::AtomicBool>,
     mut progress: impl FnMut(AddonDownloadProgress),
 ) -> Result<(), String> {
+    crate::engine_host::stop_all();
     let root = root_dir(app_base_dir, addon);
     let total = addon.files.len();
 
