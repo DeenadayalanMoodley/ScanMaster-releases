@@ -200,8 +200,37 @@ impl PreferencesDb {
         let portable = db_path.parent().is_some_and(|dir| dir.join("portable.marker").exists());
         if portable {
             db.make_portable()?;
+        } else {
+            db.adopt_portable_settings();
         }
         Ok(db)
+    }
+
+    /// An installed copy given a portable copy's database (copied over by hand): its settings are
+    /// `enc:p1:`, readable only with the key kept in the database. They are converted to this
+    /// computer's own protection, so the API keys and other settings come across, and the key is
+    /// removed once nothing needs it.
+    fn adopt_portable_settings(&mut self) {
+        let Ok(key) = self.conn.query_row("SELECT key FROM portable_secret WHERE id = 1", [], |r| r.get::<_, Vec<u8>>(0)) else { return };
+        let Ok(key) = <[u8; 32]>::try_from(key) else { return };
+        let rows: Vec<(String, String)> = {
+            let Ok(mut stmt) = self.conn.prepare("SELECT key, value FROM settings WHERE value LIKE 'enc:p1:%'") else { return };
+            let Ok(found) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else { return };
+            found.filter_map(Result::ok).collect()
+        };
+        let mut all_converted = true;
+        for (name, raw) in rows {
+            match portable_decrypt(&key, &raw) {
+                Some(plain) => match encrypt(&plain) {
+                    Ok(sealed) if self.conn.execute("UPDATE settings SET value = ?2 WHERE key = ?1", params![name, sealed]).is_ok() => {}
+                    _ => all_converted = false,
+                },
+                None => all_converted = false,
+            }
+        }
+        if all_converted {
+            let _ = self.conn.execute_batch("DROP TABLE IF EXISTS portable_secret;");
+        }
     }
 
     pub fn open_in_memory() -> Result<Self, String> {
@@ -1611,6 +1640,33 @@ mod tests {
     /// A portable copy's settings: readable from the database alone (no
     /// DPAPI, so on any computer), settings saved before are converted, and
     /// a value saved on another computer is never wiped by a blank.
+    #[test]
+    fn a_portable_database_copied_into_an_installed_copy_keeps_its_keys() {
+        let dir = std::env::temp_dir().join(format!("sm_adopt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scan_master.db");
+        std::fs::write(dir.join("portable.marker"), "portable").unwrap();
+        {
+            let db = PreferencesDb::open(&path).unwrap();
+            db.set_setting("prefs.ai_api_key_openai", "sk-test-123").unwrap();
+            db.set_setting("prefs.speech_engine", "kokoro").unwrap();
+        }
+        // The installed copy: no portable.marker beside the database.
+        std::fs::remove_file(dir.join("portable.marker")).unwrap();
+        {
+            let db = PreferencesDb::open(&path).unwrap();
+            assert_eq!(db.get_setting("prefs.ai_api_key_openai").as_deref(), Some("sk-test-123"));
+            assert_eq!(db.get_setting("prefs.speech_engine").as_deref(), Some("kokoro"));
+            let raw: String = db.conn.query_row("SELECT value FROM settings WHERE key = 'prefs.ai_api_key_openai'", [], |r| r.get(0)).unwrap();
+            assert!(raw.starts_with(ENCRYPTED_PREFIX), "now this computer's own protection: {raw}");
+            let left: i64 = db.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'portable_secret'", [], |r| r.get(0)).unwrap();
+            assert_eq!(left, 0, "the portable key is removed once nothing needs it");
+        }
+        // And it opens the same the next time.
+        assert_eq!(PreferencesDb::open(&path).unwrap().get_setting("prefs.ai_api_key_openai").as_deref(), Some("sk-test-123"));
+    }
+
     #[test]
     fn portable_settings_travel_with_the_database() {
         let dir = std::env::temp_dir().join(format!("sm_portable_{}", std::process::id()));
