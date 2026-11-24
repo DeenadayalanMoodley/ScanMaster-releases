@@ -13,6 +13,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ### Changed
 
+- **Neural Voices are slower at the normal rate.** The middle of the rate setting was +50 % of the voice's own speed, which was too fast; it is now +40 %. Each step up or down is the same size as before, so only the starting point moved.
 - **Kokoro, Piper and Supertonic are no longer part of ScanMaster.** Each is its own program that is installed with its add-on in the Plugin Manager and listed in the signed catalog, so an engine can be updated without a new ScanMaster. The audio is the same. An installation that already has the models gets the program by itself in the background when ScanMaster starts (the program only, not the models again); if that cannot be done (no network) the Plugin Manager install does it.
 - The engine programs may use any sample rate (Supertonic is 44.1 kHz): the protocol gained a rate frame (see `catalog/ENGINE-HOSTS.md`).
 

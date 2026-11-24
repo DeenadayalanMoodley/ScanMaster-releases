@@ -300,6 +300,12 @@ pub(crate) fn rate_percent(sapi_rate: i32) -> i32 {
     (50 + 15 * sapi_rate.clamp(-10, 10)).clamp(-100, 200)
 }
 
+/// The rate for the Neural Voices host: the same steps, but the middle (ScanMaster rate 0) is +40 %, not +50 %.
+/// At +50 % the voices were found too fast; +40 % is how they should sound at the normal rate.
+pub(crate) fn neural_rate_percent(sapi_rate: i32) -> i32 {
+    (40 + 15 * sapi_rate.clamp(-10, 10)).clamp(-100, 200)
+}
+
 /// Speaks `text` with `voice` and returns the audio (mono, 24 kHz).
 pub fn synthesize(home_dir: &str, voice: &str, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32), String> {
     synthesize_timed(home_dir, voice, text, sapi_rate).map(|(pcm, rate, _)| (pcm, rate))
@@ -319,7 +325,7 @@ pub fn synthesize_timed(home_dir: &str, voice: &str, text: &str, sapi_rate: i32)
         Ok(h.pipe.clone())
     })?;
     let mut f = connect(&pipe, Duration::from_secs(10))?;
-    let request = format!("SPEAK\t{voice}\t{}\t0\t100\t{}\n", rate_percent(sapi_rate), escape(text));
+    let request = format!("SPEAK\t{voice}\t{}\t0\t100\t{}\n", neural_rate_percent(sapi_rate), escape(text));
     f.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     let mut pcm: Vec<f32> = Vec::new();
     let mut words: Vec<(usize, u32)> = Vec::new();
@@ -374,6 +380,9 @@ mod tests {
         assert_eq!(rate_percent(-10), -100);
         assert_eq!(rate_percent(10), 200);
         assert_eq!(rate_percent(99), 200);
+        assert_eq!(neural_rate_percent(0), 40);
+        assert_eq!(neural_rate_percent(-10), -100);
+        assert_eq!(neural_rate_percent(1), 55);
     }
 
     #[test]
