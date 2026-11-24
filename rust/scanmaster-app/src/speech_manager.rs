@@ -1849,6 +1849,8 @@ pub(crate) enum LoadedNeural {
     Supertonic {
         inference: crate::supertonic_inference::SupertonicInference,
         style: scanmaster_core::supertonic::SupertonicStyle,
+        /// Which language the texts are in (Supertonic is told it with every text).
+        language: scanmaster_core::supertonic::LanguageGuess,
     },
     /// The host is shared by the whole process (`neural_voices`); only the chosen voice is kept here.
     NeuralVoices { voice_id: String, home_dir: String },
@@ -1945,7 +1947,7 @@ impl LoadedNeural {
                     .and_then(|id| std::fs::read_to_string(styles_dir.join(format!("{id}.json"))).ok())
                     .unwrap_or_else(|| "{}".to_string());
                 let style = crate::supertonic_inference::SupertonicInference::load_style(&style_json)?;
-                Ok(LoadedNeural::Supertonic { inference, style })
+                Ok(LoadedNeural::Supertonic { inference, style, language: Default::default() })
             }
         }
     }
@@ -1987,8 +1989,9 @@ impl LoadedNeural {
                 Ok((pcm, inference.sample_rate()))
             }
             LoadedNeural::Kokoro { inference, phonemizer, voice_id } => crate::kokoro_synth::speak(inference, phonemizer, voice_id, text, speed),
-            LoadedNeural::Supertonic { inference, style } => {
-                let (pcm, _duration) = inference.synthesize(text, "en", style, 8, speed, 0.3)?;
+            LoadedNeural::Supertonic { inference, style, language } => {
+                let lang = language.of(text);
+                let (pcm, _duration) = inference.synthesize(text, lang, style, 8, speed, 0.3)?;
                 Ok((pcm, inference.sample_rate() as u32))
             }
         }
@@ -3153,7 +3156,38 @@ mod kokoro_tests {
         assert!(switched < loaded, "switching should be quicker than loading");
     }
 
-    /// Real Kokoro model + espeak-ng: each language's voice speaks a sample
+    /// Real Supertonic model (target/release/speech/supertonic): five languages are spoken, each chosen from the text.
+    #[test]
+    #[ignore]
+    fn supertonic_speaks_the_language_of_the_text() {
+        let home = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("target").join("release");
+        let home_s = home.to_string_lossy().into_owned();
+        let mut model = LoadedNeural::load(NeuralEngine::Supertonic, &home_s, Some("F1")).expect("model in target/release/speech/supertonic");
+        let samples = [
+            ("en", "The quick brown fox jumps over the lazy dog, and then it goes home."),
+            ("de", "Der schnelle braune Fuchs springt über den faulen Hund und geht dann nach Hause."),
+            ("fr", "Le renard brun rapide saute par-dessus le chien paresseux et rentre ensuite à la maison."),
+            ("ko", "안녕하세요, 만나서 반갑습니다. 오늘은 날씨가 정말 좋네요."),
+            ("ru", "Быстрая коричневая лиса прыгает через ленивую собаку и идёт домой."),
+        ];
+        for (lang, text) in samples {
+            let (pcm, rate) = model.synthesize(text, 0).unwrap();
+            let peak = pcm.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            println!("{lang}: {:.1} s, peak {peak:.2}", pcm.len() as f32 / rate as f32);
+            assert!(pcm.len() as f32 / rate as f32 > 1.5 && peak > 0.05, "{lang} is silent or too short");
+        }
+        // The text read as English is not the same audio as read in its own language.
+        let de = samples[1].1;
+        let (own, _) = model.synthesize(de, 0).unwrap();
+        let LoadedNeural::Supertonic { inference, style, .. } = &mut model else { unreachable!() };
+        let (forced, _) = inference.synthesize(de, "en", style, 8, 1.0, 0.3).unwrap();
+        let n = own.len().min(forced.len());
+        let differs = own[..n].iter().zip(&forced[..n]).filter(|(a, b)| (**a - **b).abs() > 0.01).count();
+        println!("{differs} of {n} samples differ between the German tag and the English tag");
+        assert!(differs > n / 10, "the language tag changes the speech");
+    }
+
+    /// Real Kokoro model + espeak-ng: each language voice speaks a sample
     /// with a date; the audio is written to SM_KOKORO_OUT (or the temp dir).
     #[test]
     #[ignore]

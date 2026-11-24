@@ -379,3 +379,94 @@ mod tests {
         assert_eq!(style.dp, vec![7.0, 8.0]);
     }
 }
+
+/// The Supertonic language code for an ISO 639-3 code `whatlang` reports, when Supertonic speaks it.
+fn code_of(iso3: &str) -> Option<&'static str> {
+    Some(match iso3 {
+        "eng" => "en",
+        "kor" => "ko",
+        "jpn" => "ja",
+        "arb" | "ara" => "ar",
+        "bul" => "bg",
+        "ces" => "cs",
+        "dan" => "da",
+        "deu" => "de",
+        "ell" => "el",
+        "spa" => "es",
+        "est" => "et",
+        "fin" => "fi",
+        "fra" => "fr",
+        "hin" => "hi",
+        "hrv" => "hr",
+        "hun" => "hu",
+        "ind" => "id",
+        "ita" => "it",
+        "lit" => "lt",
+        "lav" => "lv",
+        "nld" => "nl",
+        "pol" => "pl",
+        "por" => "pt",
+        "ron" => "ro",
+        "rus" => "ru",
+        "slk" => "sk",
+        "slv" => "sl",
+        "swe" => "sv",
+        "tur" => "tr",
+        "ukr" => "uk",
+        "vie" => "vi",
+        _ => return None,
+    })
+}
+
+/// Works out which language a text is in, for Supertonic (whose voices have no language of their own: the
+/// language is told to the model with every text). A short text or a mixed one is often not clear, so the
+/// language of the last clear text is kept for it - a sentence like "Ja." in a German book stays German.
+#[derive(Debug, Clone)]
+pub struct LanguageGuess {
+    last: &'static str,
+}
+
+impl Default for LanguageGuess {
+    fn default() -> Self {
+        Self { last: "en" }
+    }
+}
+
+impl LanguageGuess {
+    /// Starts with a language (`"en"` when it is not one Supertonic speaks).
+    pub fn starting_with(code: &str) -> Self {
+        Self { last: AVAILABLE_LANGUAGES.iter().copied().find(|c| *c == code && *c != "na").unwrap_or("en") }
+    }
+
+    /// The language to speak `text` in.
+    pub fn of(&mut self, text: &str) -> &'static str {
+        if let Some(info) = whatlang::detect(text) {
+            // Scripts that only one language uses are certain however short; others need a clear result.
+            let script_only = matches!(info.script(), whatlang::Script::Hangul | whatlang::Script::Hiragana | whatlang::Script::Katakana);
+            if info.is_reliable() || (script_only && info.confidence() > 0.2) {
+                if let Some(code) = code_of(info.lang().code()) {
+                    self.last = code;
+                }
+            }
+        }
+        self.last
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+
+    #[test]
+    fn the_language_of_a_text_is_found_and_short_texts_keep_the_last_one() {
+        let mut g = LanguageGuess::default();
+        assert_eq!(g.of("The quick brown fox jumps over the lazy dog, and then it goes home."), "en");
+        assert_eq!(g.of("Der schnelle braune Fuchs springt über den faulen Hund und geht dann nach Hause."), "de");
+        assert_eq!(g.of("Ja."), "de", "a short text keeps the language before it");
+        assert_eq!(g.of("Le renard brun rapide saute par-dessus le chien paresseux et rentre ensuite à la maison."), "fr");
+        assert_eq!(g.of("안녕하세요, 만나서 반갑습니다."), "ko");
+        assert_eq!(g.of("Быстрая коричневая лиса прыгает через ленивую собаку и идёт домой."), "ru");
+        assert_eq!(LanguageGuess::starting_with("xx").of("?"), "en");
+        assert!(AVAILABLE_LANGUAGES.contains(&LanguageGuess::default().of("Hola")));
+    }
+}
