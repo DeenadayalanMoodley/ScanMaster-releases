@@ -232,7 +232,13 @@ pub fn synthesize_timed(home_dir: &str, engine: &str, voice: &str, text: &str, s
 /// - an installation from before the engines became programs - its program, on a background thread. Only the
 /// program is fetched, never the rest of the add-on. A failure (no network) leaves it for the Plugin Manager.
 pub fn ensure_programs(home_dir: String) {
-    std::thread::spawn(move || {
+    std::thread::spawn(move || ensure_programs_now(&home_dir));
+}
+
+/// `ensure_programs`, on this thread.
+fn ensure_programs_now(home_dir: &str) {
+    {
+        let home_dir = home_dir.to_string();
         crate::addon_catalog_live::load_cached(Path::new(&home_dir));
         for id in ["kokoro", "piper", "supertonic"] {
             let Some(mut addon) = crate::addon_catalog_live::find(id) else { continue };
@@ -248,7 +254,7 @@ pub fn ensure_programs(home_dir: String) {
             let result = crate::addon_manager::install(Path::new(&home_dir), &addon, "ScanMaster-Rust", None, |_| {});
             scanmaster_core::logging::log_info("Speech", &format!("{id}: engine program {}", result.map_or_else(|e| format!("could not be installed: {e}"), |_| "installed".to_string())));
         }
-    });
+    }
 }
 
 /// The hosted engines of the catalog whose program is installed: `(engine id, display name)`.
@@ -384,5 +390,37 @@ mod tests {
         assert!(spec.args[1].ends_with("data"));
         assert!(!spec.args[1].contains("{dir}"));
         assert!(spec_from(&dir, "speech/x", &host(ENGINE_PROTOCOL + 1)).unwrap_err().contains("newer ScanMaster"));
+    }
+}
+
+#[cfg(test)]
+mod ensure_tests {
+    use super::*;
+
+    /// A home with the models of the three engines but no programs gets the programs, and only those (downloaded
+    /// from the release; needs the network).
+    ///   cargo test -p scanmaster-app live_ensure_programs -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_ensure_programs() {
+        let home = std::env::temp_dir().join(format!("sm-ensure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for (dir, file) in [("kokoro", "voices-v1.0.bin"), ("piper", "libespeak-ng.dll"), ("supertonic", "onnx/tts.json")] {
+            let path = home.join("speech").join(dir).join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        ensure_programs_now(&home.to_string_lossy());
+        for (dir, exe, sha) in [("kokoro", "kokoro-host.exe", "cfaf67b93363f5d0a91dc77432f2d4144506850fd304ddc471f97f9f39d8a50f"), ("piper", "piper-host.exe", "053dc7f774c4069998539313fcde02dfa33cf993f5b855b820cb5e62915cdaae"), ("supertonic", "supertonic-host.exe", "76d3dba8d5c2e43f33acd40776e337724d630fa955053ec2ef21b16db08daecc")] {
+            let bytes = std::fs::read(home.join("speech").join(dir).join(exe)).unwrap_or_else(|_| panic!("{exe} was not fetched"));
+            assert_eq!(scanmaster_core::addon_remote::sha256_hex(&bytes), sha, "{exe}");
+        }
+        // Nothing else of the add-ons was fetched.
+        assert!(!home.join("speech").join("piper").join("voices").exists());
+        // An empty home gets nothing.
+        let empty = std::env::temp_dir().join(format!("sm-ensure-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        ensure_programs_now(&empty.to_string_lossy());
+        assert!(!empty.join("speech").exists());
     }
 }
