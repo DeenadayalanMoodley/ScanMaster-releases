@@ -31,6 +31,7 @@ const TAG_VOICE: u8 = 1;
 const TAG_AUDIO: u8 = 2;
 const TAG_DONE: u8 = 3;
 const TAG_ERROR: u8 = 4;
+const TAG_WORDS: u8 = 6;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// One voice the host offers.
@@ -301,8 +302,15 @@ fn rate_percent(sapi_rate: i32) -> i32 {
 
 /// Speaks `text` with `voice` and returns the audio (mono, 24 kHz).
 pub fn synthesize(home_dir: &str, voice: &str, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32), String> {
+    synthesize_timed(home_dir, voice, text, sapi_rate).map(|(pcm, rate, _)| (pcm, rate))
+}
+
+/// Like `synthesize`, and where each word of `text` is in the audio: `(sample, UTF-16 offset in text)`. The
+/// engine reports the words itself; when it does not (or a pronunciation dictionary of the host changed the
+/// text), they are estimated from the audio.
+pub fn synthesize_timed(home_dir: &str, voice: &str, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> {
     if text.trim().is_empty() {
-        return Ok((Vec::new(), SAMPLE_RATE));
+        return Ok((Vec::new(), SAMPLE_RATE, Vec::new()));
     }
     let pipe = with_host(home_dir, |h| {
         if !h.voices.iter().any(|v| v.id == voice) {
@@ -314,16 +322,29 @@ pub fn synthesize(home_dir: &str, voice: &str, text: &str, sapi_rate: i32) -> Re
     let request = format!("SPEAK\t{voice}\t{}\t0\t100\t{}\n", rate_percent(sapi_rate), escape(text));
     f.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     let mut pcm: Vec<f32> = Vec::new();
+    let mut words: Vec<(usize, u32)> = Vec::new();
     loop {
         let (tag, payload) = read_frame(&mut f).map_err(|e| format!("the Neural Voices host stopped: {e}"))?;
         match tag {
             TAG_AUDIO => pcm.extend(payload.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)),
+            // "audio ms TAB offset TAB length" per word: 24 samples to the millisecond.
+            TAG_WORDS => {
+                for line in String::from_utf8_lossy(&payload).lines() {
+                    let mut fields = line.split('\t');
+                    if let (Some(ms), Some(at)) = (fields.next().and_then(|v| v.parse::<f64>().ok()), fields.next().and_then(|v| v.parse::<u32>().ok())) {
+                        words.push(((ms * (SAMPLE_RATE as f64 / 1000.0)) as usize, at));
+                    }
+                }
+            }
             TAG_DONE => break,
             TAG_ERROR => return Err(String::from_utf8_lossy(&payload).into_owned()),
             _ => {}
         }
     }
-    Ok((pcm, SAMPLE_RATE))
+    if words.is_empty() {
+        words = scanmaster_core::word_timing::estimate(text, &pcm, SAMPLE_RATE);
+    }
+    Ok((pcm, SAMPLE_RATE, words))
 }
 
 /// The voices grouped by language: `(language name, voices)`, languages sorted by name, voices by id.
@@ -416,5 +437,37 @@ mod plugin_tests {
         assert!(home.join("speech/neuralvoices/voices").is_dir(), "voices must survive removal");
         assert!(!home.join("speech/neuralvoices/nv-host.exe").exists());
         let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod word_tests {
+    /// Needs NV_TEST_HOME=<folder holding speech\neuralvoices\nv-host.exe, the NEW host> (sdk and voices come from the
+    /// installed NeuralVoices): cargo test -p scanmaster-app neural_voices::word_tests -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_words_come_from_the_engine_and_the_estimate_is_close() {
+        let home = std::env::var("NV_TEST_HOME").expect("NV_TEST_HOME");
+        let text = "The quick brown fox, jumps over the lazy dog. Then it rests & sleeps; it dreams of Tom's <big> supper, 42 times.";
+        let (pcm, rate, words) = super::synthesize_timed(&home, "en-US-JaneNeural", text, 0).expect("speak");
+        let expected = text.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).count();
+        println!("{} words reported for {expected} in the text, audio {:.2} s", words.len(), pcm.len() as f32 / rate as f32);
+        assert!(words.len() >= expected && words.len() <= expected + 2, "one event per word (the engine also reports a symbol such as '&')");
+        let units: Vec<u16> = text.encode_utf16().collect();
+        for (sample, at) in &words {
+            let word: String = String::from_utf16_lossy(&units[*at as usize..(*at as usize + 3).min(units.len())]);
+            println!("{:6.0} ms  at {:3}  {word:?}", *sample as f32 / 24.0, at);
+        }
+        assert!(words.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].1 < w[1].1), "in order");
+        assert!(words.last().unwrap().0 < pcm.len());
+        // How far off the estimate (what LFM3 Audio uses) is from what the engine says, on this very audio.
+        let estimate = scanmaster_core::word_timing::estimate(text, &pcm, rate);
+        // Compared word by word at the same place in the text.
+        let diffs: Vec<f32> = estimate.iter().filter_map(|e| words.iter().find(|w| w.1 == e.1).map(|w| (w.0 as f32 - e.0 as f32).abs() / 24.0)).collect();
+        assert!(diffs.len() + 2 >= estimate.len(), "the same words are found: {} of {}", diffs.len(), estimate.len());
+        let mean = diffs.iter().sum::<f32>() / diffs.len() as f32;
+        let worst = diffs.iter().cloned().fold(0.0, f32::max);
+        println!("estimate vs engine: mean {mean:.0} ms, worst {worst:.0} ms");
+        assert!(mean < 150.0, "the estimate follows the words (mean {mean:.0} ms off)");
     }
 }

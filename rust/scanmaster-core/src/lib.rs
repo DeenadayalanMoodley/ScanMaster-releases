@@ -41,6 +41,7 @@ pub mod tagged_pdf;
 pub mod talking_book;
 pub mod piper;
 pub mod pitch;
+pub mod word_timing;
 pub mod voicecreator_frontend;
 pub mod rtf;
 pub mod safe_markup;

@@ -1260,7 +1260,18 @@ fn render_chunks(
                 if engine == crate::lfm3_audio::ENGINE {
                     crate::lfm3_audio::set_pitch((style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 10).clamp(-10, 10));
                 }
-                join_parts(&parts, |t| model.synthesize(t, rate)).map(|(pcm, r)| (pcm, r, Vec::new()))
+                // Neural Voices reports where each word is, LFM3 Audio has it worked out from its audio: the words are
+                // followed on the screen as they are read (Preferences > Speech > Highlight word) for a piece without
+                // speech tags. Positions come back in the text as it was before the pronunciation dictionary.
+                if !tagged && !is_equation && (engine == crate::lfm3_audio::ENGINE || engine == crate::neural_voices::ENGINE) {
+                    let (spoken, edits) = pronunciation.apply_mapped(&piece, false);
+                    model.synthesize_timed(&spoken, rate).map(|(pcm, r, words)| {
+                        let words = words.into_iter().map(|(sample, at)| (sample, scanmaster_core::pronunciation::original_position(&edits, at as usize) as u32)).collect();
+                        (pcm, r, words)
+                    })
+                } else {
+                    join_parts(&parts, |t| model.synthesize(t, rate)).map(|(pcm, r)| (pcm, r, Vec::new()))
+                }
             }
             e if crate::cloud_tts::is_cloud_engine(e) => match &cloud {
                 Some(provider) => {
@@ -1953,6 +1964,16 @@ impl LoadedNeural {
                 let style = crate::supertonic_inference::SupertonicInference::load_style(&style_json)?;
                 Ok(LoadedNeural::Supertonic { inference, style })
             }
+        }
+    }
+
+    /// Like `synthesize`, and where each word of `text` is in the audio, `(sample, UTF-16 offset in text)`, for the
+    /// engines that can say (Neural Voices reports it, LFM3 Audio has it worked out from the audio); none for the others.
+    pub(crate) fn synthesize_timed(&mut self, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> {
+        match self {
+            LoadedNeural::NeuralVoices { voice_id, home_dir } => crate::neural_voices::synthesize_timed(home_dir, voice_id, text, sapi_rate),
+            LoadedNeural::Lfm3Audio { voice_id, home_dir } => crate::lfm3_audio::synthesize_timed(home_dir, voice_id, text, sapi_rate),
+            other => other.synthesize(text, sapi_rate).map(|(pcm, rate)| (pcm, rate, Vec::new())),
         }
     }
 

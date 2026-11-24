@@ -29,7 +29,7 @@ const DOCLING_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaste
 // Neural Voices: our own speech host (nv-host.exe) and its import tool (nv-manage.exe), built from the
 // NeuralVoices SAPI project. Only this program is hosted; the Microsoft voices and Speech SDK are not
 // redistributed - they are imported from the user's own NVDA voice add-ons (Plugin Manager, Import voices).
-const NEURALVOICES_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/neuralvoices-assets-v1/";
+const NEURALVOICES_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/neuralvoices-assets-v2/";
 
 pub fn all() -> Vec<AddonDescriptor> {
     let mut catalog = vec![build_supertonic(), build_kokoro(), build_piper(), build_docling(), build_neuralvoices(), build_lfm3audio(), build_lfm3_accelerator()];
@@ -187,10 +187,10 @@ fn build_neuralvoices() -> AddonDescriptor {
         description: "Natural voices in over 100 languages, run from your NVDA Neural Voices add-ons. This installs the speech engine only. Then choose Import voices and pick the folder that holds the Neural Voices driver add-on (NeuralVoicesUA-*.nvda-addon) and the voice add-ons (NeuralVoices-voice-*.nvda-addon). The voices are not downloaded from here.".to_string(),
         root_dir: "speech/neuralvoices".to_string(),
         files: vec![
-            AddonFile::new("nv-host.exe", format!("{NEURALVOICES_BASE_URL}nv-host.exe"), "a8e460f46ce60a58b8c3450c081e6f22df6d3ea67ba3cce034ec6807d0fb76cd"),
+            AddonFile::new("nv-host.exe", format!("{NEURALVOICES_BASE_URL}nv-host.exe"), "6a694e50b8c8080d7416851b6b70eb7bec902029afd5475cbcd37bc79c956e85"),
             AddonFile::new("nv-manage.exe", format!("{NEURALVOICES_BASE_URL}nv-manage.exe"), "b67980a270e7d998b5bcdfb4448470f25190be2e9847afcbe43d9fe373742f50"),
         ],
-        estimated_bytes: 2_295_296 + 521_728,
+        estimated_bytes: 2_314_752 + 521_728,
         license_note: Some("The engine program is hosted here; the Microsoft voices and Speech SDK come from the voice add-ons you already have and stay on your computer.".to_string()),
     }
 }

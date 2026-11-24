@@ -460,10 +460,17 @@ fn speak_piece(host: &mut Host, voice: u32, text: &str, pcm: &mut Vec<f32>) -> R
 /// Speaks `text` with the voice `voice_id` and returns the audio (mono, 24 kHz), sped up or slowed down by
 /// the add-on's rate scale (`sapi_rate` is ScanMaster's -10..10).
 pub fn synthesize(home_dir: &str, voice_id: &str, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32), String> {
+    synthesize_timed(home_dir, voice_id, text, sapi_rate).map(|(pcm, rate, _)| (pcm, rate))
+}
+
+/// Like `synthesize`, and where each word of `text` is in the audio: `(sample, UTF-16 offset in text)`. The model
+/// gives no word timing, so the words are placed from the audio itself (`scanmaster_core::word_timing`), before
+/// the speed and pitch change, and moved with them.
+pub fn synthesize_timed(home_dir: &str, voice_id: &str, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> {
     let voice = voice_by_id(voice_id).ok_or_else(|| format!("{voice_id} is not one of the LFM3 Audio voices."))?;
     let pieces = chunks(text, MAX_INPUT);
     if pieces.is_empty() {
-        return Ok((Vec::new(), SAMPLE_RATE));
+        return Ok((Vec::new(), SAMPLE_RATE, Vec::new()));
     }
     let mut pcm = Vec::new();
     for piece in &pieces {
@@ -483,7 +490,11 @@ pub fn synthesize(home_dir: &str, voice_id: &str, text: &str, sapi_rate: i32) ->
     // Speed and pitch in one pass, on the add-on's scales (what its Sonic stream does to the whole text).
     let speed = speed_for_rate(sapi_rate, rate_boost());
     let semitones = semitones_for_pitch(PITCH.load(std::sync::atomic::Ordering::Relaxed));
-    Ok((scanmaster_core::pitch::speed_and_pitch(&pcm, SAMPLE_RATE, speed, semitones), SAMPLE_RATE))
+    let words = scanmaster_core::word_timing::estimate(text, &pcm, SAMPLE_RATE)
+        .into_iter()
+        .map(|(sample, at)| (((sample as f32) / speed) as usize, at))
+        .collect();
+    Ok((scanmaster_core::pitch::speed_and_pitch(&pcm, SAMPLE_RATE, speed, semitones), SAMPLE_RATE, words))
 }
 
 #[cfg(test)]
