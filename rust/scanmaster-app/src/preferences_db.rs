@@ -31,6 +31,8 @@ const ENCRYPTED_PREFIX: &str = "enc:v1:";
 /// on the same computer can read.)
 const PORTABLE_PREFIX: &str = "enc:p1:";
 const SETTINGS_ENTROPY: &[u8] = b"ScanMaster.PreferencesDb.Settings.v1";
+/// Set once the saved rates and pitches are in units (see `migrate_speech_units`).
+const SPEECH_UNITS_KEY: &str = "prefs.speech_units";
 
 /// The 22 real typed columns `speech_profiles`/`element_speech_styles`
 /// carry for `VoiceEffectSettings` - real gap closed here (user-reported:
@@ -203,7 +205,27 @@ impl PreferencesDb {
         } else {
             db.adopt_portable_settings();
         }
+        db.migrate_speech_units();
         Ok(db)
+    }
+
+    /// The speech rate and pitch used to be whole steps (-10..10); they are now units of 1 % (-50..50, five to a step, see
+    /// `speech_levels`). A database from before has its saved rates and pitches (the reading rate, the profiles' rates, and
+    /// every element style's rate and pitch) multiplied by five, once.
+    fn migrate_speech_units(&self) {
+        if self.get_setting(SPEECH_UNITS_KEY).is_some() {
+            return;
+        }
+        let times = scanmaster_core::speech_levels::UNITS_PER_STEP;
+        let _ = self.conn.execute("UPDATE speech_profiles SET rate = rate * ?1 WHERE rate IS NOT NULL", params![times]);
+        let _ = self.conn.execute("UPDATE element_speech_styles SET rate = rate * ?1 WHERE rate IS NOT NULL", params![times]);
+        let _ = self.conn.execute("UPDATE element_speech_styles SET pitch = pitch * ?1 WHERE pitch IS NOT NULL", params![times]);
+        for key in ["prefs.speech_rate", "prefs.speech_sapi_rate"] {
+            if let Some(steps) = self.get_setting(key).and_then(|v| v.parse::<i32>().ok()) {
+                let _ = self.set_setting_int(key, scanmaster_core::speech_levels::from_steps(steps));
+            }
+        }
+        let _ = self.set_setting(SPEECH_UNITS_KEY, "1");
     }
 
     /// An installed copy given a portable copy's database (copied over by hand): its settings are
@@ -237,6 +259,7 @@ impl PreferencesDb {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
         let db = Self { conn, portable_key: None };
         db.init_schema()?;
+        let _ = db.set_setting(SPEECH_UNITS_KEY, "1");
         Ok(db)
     }
 
@@ -1640,6 +1663,33 @@ mod tests {
     /// A portable copy's settings: readable from the database alone (no
     /// DPAPI, so on any computer), settings saved before are converted, and
     /// a value saved on another computer is never wiped by a blank.
+    #[test]
+    fn rates_and_pitches_saved_in_steps_become_units_once() {
+        let dir = std::env::temp_dir().join(format!("sm_units_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scan_master.db");
+        {
+            // A database as 2.57 and before left it: steps, and no mark.
+            let db = PreferencesDb::open(&path).unwrap();
+            db.conn.execute("INSERT INTO speech_profiles (name, engine, voice, rate, volume, is_active, effects) VALUES ('p', 'sapi5', 'v', 2, 100, 1, '{}')", []).unwrap();
+            let pid: i64 = db.conn.query_row("SELECT id FROM speech_profiles WHERE name = 'p'", [], |r| r.get(0)).unwrap();
+            db.conn.execute("INSERT INTO element_speech_styles (profile_id, element, voice_id, rate, volume, pitch, pan) VALUES (?1, 'Heading 1', '', -3, 100, 4, 0.0)", params![pid]).unwrap();
+            db.set_setting_int("prefs.speech_rate", 3).unwrap();
+            db.set_setting_int("prefs.speech_sapi_rate", -1).unwrap();
+            db.conn.execute("DELETE FROM settings WHERE key = 'prefs.speech_units'", []).unwrap();
+        }
+        for _ in 0..2 {
+            // Opened twice: converted the first time, left alone the second.
+            let db = PreferencesDb::open(&path).unwrap();
+            let rate: i32 = db.conn.query_row("SELECT rate FROM speech_profiles WHERE name = 'p'", [], |r| r.get(0)).unwrap();
+            let (srate, spitch): (i32, i32) = db.conn.query_row("SELECT rate, pitch FROM element_speech_styles WHERE element = 'Heading 1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!((rate, srate, spitch), (10, -15, 20));
+            assert_eq!(db.get_setting_int("prefs.speech_rate", 0), 15);
+            assert_eq!(db.get_setting_int("prefs.speech_sapi_rate", 0), -5);
+        }
+    }
+
     #[test]
     fn a_portable_database_copied_into_an_installed_copy_keeps_its_keys() {
         let dir = std::env::temp_dir().join(format!("sm_adopt_{}", std::process::id()));

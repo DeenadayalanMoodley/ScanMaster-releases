@@ -184,11 +184,10 @@ impl Sapi5Voice {
         unsafe { set_voice_by_id_raw(&self.voice, token_id) }
     }
 
-    /// SAPI rate scale: -10 (slowest) .. +10 (fastest), 0 = normal - same
-    /// scale `ISpeechEngine.SetRate` documents, applied directly (SAPI5
-    /// needs no remapping, unlike WinRT/Supertonic).
+    /// `sapi_rate` is in units (-50..50, five to a SAPI step, see `speech_levels`); SAPI takes whole steps, -10 (slowest)
+    /// .. +10 (fastest), 0 = normal, so it is given the nearest one.
     pub fn set_rate(&self, sapi_rate: i32) -> Result<()> {
-        unsafe { self.voice.SetRate(sapi_rate.clamp(-10, 10)) }
+        unsafe { self.voice.SetRate(scanmaster_core::speech_levels::nearest_step(sapi_rate)) }
     }
 
     /// 0..100 - direct equivalent of `Sapi5Engine.SetVolume(percent)`.
@@ -379,7 +378,7 @@ impl SapiRenderer {
     pub fn new(voice_id: Option<&str>, rate: i32) -> Result<Self> {
         let voice: ISpVoice = unsafe { CoCreateInstance(&SpVoice, None, CLSCTX_ALL)? };
         unsafe {
-            voice.SetRate(rate.clamp(-10, 10))?;
+            voice.SetRate(scanmaster_core::speech_levels::nearest_step(rate))?;
             voice.SetVolume(100)?;
             if let Some(id) = voice_id.filter(|i| !i.is_empty()) {
                 let _ = set_voice_by_id_raw(&voice, id);
@@ -395,9 +394,9 @@ impl SapiRenderer {
 
     /// Mono samples at `SAPI_RENDER_RATE` and, per word, (sample index,
     /// UTF-16 character position in `text`).
-    /// Changes the rate for the next `render` (-10..10).
+    /// Changes the rate (in units, see `speech_levels`) for the next `render`.
     pub fn set_rate(&self, rate: i32) -> Result<()> {
-        unsafe { self.voice.SetRate(rate.clamp(-10, 10)) }
+        unsafe { self.voice.SetRate(scanmaster_core::speech_levels::nearest_step(rate)) }
     }
 
     pub fn render(&self, text: &str) -> Result<(Vec<f32>, Vec<(usize, u32)>)> {

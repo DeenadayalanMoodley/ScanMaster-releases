@@ -69,7 +69,8 @@ pub fn list_voices() -> Result<Vec<VoiceInfo>> {
 /// documents a real bug this formula already fixed once: an earlier linear
 /// mapping gave 2.25x speed at the "normal" rate 0).
 pub fn sapi_rate_to_speaking_rate(sapi_rate: i32) -> f64 {
-    let clamped = sapi_rate.clamp(-10, 10) as f64;
+    // `sapi_rate` is in units (five to the SAPI step, see `speech_levels`).
+    let clamped = scanmaster_core::speech_levels::steps(sapi_rate);
     if clamped < 0.0 {
         1.0 + clamped * 0.05
     } else {
@@ -167,10 +168,10 @@ mod tests {
     #[test]
     fn sapi_rate_maps_zero_to_neutral_and_extremes_to_the_documented_bounds() {
         assert_eq!(sapi_rate_to_speaking_rate(0), 1.0);
-        assert!((sapi_rate_to_speaking_rate(-10) - 0.5).abs() < 1e-9);
-        assert!((sapi_rate_to_speaking_rate(10) - 3.0).abs() < 1e-9);
+        assert!((sapi_rate_to_speaking_rate(-50) - 0.5).abs() < 1e-9);
+        assert!((sapi_rate_to_speaking_rate(50) - 3.0).abs() < 1e-9);
         // Out-of-range input is clamped, not silently accepted.
-        assert_eq!(sapi_rate_to_speaking_rate(999), sapi_rate_to_speaking_rate(10));
-        assert_eq!(sapi_rate_to_speaking_rate(-999), sapi_rate_to_speaking_rate(-10));
+        assert_eq!(sapi_rate_to_speaking_rate(999), sapi_rate_to_speaking_rate(50));
+        assert_eq!(sapi_rate_to_speaking_rate(-999), sapi_rate_to_speaking_rate(-50));
     }
 }

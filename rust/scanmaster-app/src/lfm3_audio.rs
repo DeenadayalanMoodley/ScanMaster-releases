@@ -107,27 +107,27 @@ pub fn default_voice_id() -> String {
 }
 
 /// The add-on's rate scale: its 0..100 slider is a speed of 2^((slider - 50) / 50), 1.0 in the middle.
-/// ScanMaster's -10..10 rate is that slider in steps of five, 0 being the add-on's default (50).
+/// ScanMaster's rate (-50..50 units) is that slider moved by the same number, 0 being the add-on's default (50).
 /// With the add-on's "Rate boost" on, twice that (its 100 is then four times as fast).
 pub fn speed_for_rate(sapi_rate: i32, boost: bool) -> f32 {
-    let slider = (50 + 5 * sapi_rate.clamp(-10, 10)) as f32;
+    let slider = (50 + scanmaster_core::speech_levels::clamp(sapi_rate)) as f32;
     2f32.powf((slider - 50.0) / 50.0) * if boost { 2.0 } else { 1.0 }
 }
 
 /// The add-on's pitch scale: its 0..100 slider is a pitch factor of 2^((slider - 50) / 100), 1.0 in the middle
-/// (half an octave either way at the ends). ScanMaster's -10..10 pitch is that slider in steps of five, so this
-/// gives the shift in semitones: 0.6 per step.
+/// (half an octave either way at the ends). ScanMaster's pitch (-50..50 units) is that slider moved by the same number, so this
+/// gives the shift in semitones: 0.12 per unit.
 pub fn semitones_for_pitch(pitch_setting: i32) -> f32 {
-    let slider = (50 + 5 * pitch_setting.clamp(-10, 10)) as f32;
+    let slider = (50 + scanmaster_core::speech_levels::clamp(pitch_setting)) as f32;
     12.0 * (slider - 50.0) / 100.0
 }
 
-/// The pitch (ScanMaster's -10..10, from the speech slider and the style) the next speech is made with. It is
+/// The pitch (ScanMaster's -50..50 units, from the speech slider and the style) the next speech is made with. It is
 /// made here, with the add-on's scale, so ScanMaster's own pitch shift is not applied to this engine.
 static PITCH: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 pub fn set_pitch(pitch_setting: i32) {
-    PITCH.store(pitch_setting.clamp(-10, 10), std::sync::atomic::Ordering::Relaxed);
+    PITCH.store(scanmaster_core::speech_levels::clamp(pitch_setting), std::sync::atomic::Ordering::Relaxed);
 }
 
 fn setting_bool(key: &str, default: bool) -> bool {
@@ -516,23 +516,23 @@ mod tests {
     fn the_rate_is_the_addons_scale() {
         // The add-on: speed = 2 ** ((slider - 50) / 50); ScanMaster 0 is its default slider, 50.
         assert!((speed_for_rate(0, false) - 1.0).abs() < 1e-6);
-        assert!((speed_for_rate(10, false) - 2.0).abs() < 1e-6, "slider 100 is twice as fast");
-        assert!((speed_for_rate(-10, false) - 0.5).abs() < 1e-6, "slider 0 is half as fast");
-        assert!((speed_for_rate(5, false) - 2f32.powf(0.5)).abs() < 1e-6);
-        assert_eq!(speed_for_rate(99, false), speed_for_rate(10, false));
+        assert!((speed_for_rate(50, false) - 2.0).abs() < 1e-6, "slider 100 is twice as fast");
+        assert!((speed_for_rate(-50, false) - 0.5).abs() < 1e-6, "slider 0 is half as fast");
+        assert!((speed_for_rate(25, false) - 2f32.powf(0.5)).abs() < 1e-6);
+        assert_eq!(speed_for_rate(999, false), speed_for_rate(50, false));
         // Rate boost doubles it: the add-on's 100 is then four times as fast.
         assert!((speed_for_rate(0, true) - 2.0).abs() < 1e-6);
-        assert!((speed_for_rate(10, true) - 4.0).abs() < 1e-6);
+        assert!((speed_for_rate(50, true) - 4.0).abs() < 1e-6);
     }
 
     #[test]
     fn the_pitch_is_the_addons_scale() {
         // The add-on: factor = 2 ** ((slider - 50) / 100): half an octave (6 semitones) at either end.
         assert_eq!(semitones_for_pitch(0), 0.0);
-        assert!((semitones_for_pitch(10) - 6.0).abs() < 1e-5);
-        assert!((semitones_for_pitch(-10) + 6.0).abs() < 1e-5);
-        assert!((semitones_for_pitch(5) - 3.0).abs() < 1e-5);
-        assert_eq!(semitones_for_pitch(40), semitones_for_pitch(10));
+        assert!((semitones_for_pitch(50) - 6.0).abs() < 1e-5);
+        assert!((semitones_for_pitch(-50) + 6.0).abs() < 1e-5);
+        assert!((semitones_for_pitch(25) - 3.0).abs() < 1e-5);
+        assert_eq!(semitones_for_pitch(400), semitones_for_pitch(50));
     }
 
     #[test]

@@ -1217,7 +1217,7 @@ fn render_chunks(
                 }
                 // LFM3 Audio makes the pitch itself, on the add-on's scale (see `lfm3_audio::set_pitch`).
                 if engine == crate::lfm3_audio::ENGINE {
-                    crate::lfm3_audio::set_pitch((style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 10).clamp(-10, 10));
+                    crate::lfm3_audio::set_pitch((style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 2).clamp(-50, 50));
                 }
                 // Neural Voices reports where each word is, the other neural engines have it worked out from their audio:
                 // the words are followed on the screen as they are read (Preferences > Speech > Highlight word) for a
@@ -1261,7 +1261,7 @@ fn render_chunks(
         }
         pcm.extend(std::iter::repeat_n(0.0f32, (sample_rate as usize * trail_ms as usize) / 1000));
         // The style's own pitch and volume (the voices have none of their own to ask for).
-        let pitch = (style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 10).clamp(-10, 10);
+        let pitch = (style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 2).clamp(-50, 50);
         if pitch != 0 && engine != crate::lfm3_audio::ENGINE {
             pcm = scanmaster_core::pitch::shift(&pcm, sample_rate, scanmaster_core::pitch::semitones_for_setting(pitch));
         }
@@ -2256,10 +2256,11 @@ fn get_paragraph_at(full: &str, caret: i32) -> String {
 // Rate / Volume / Pitch — direct port of C# `AdjustSpeechRate` etc.
 // -----------------------------------------------------------------------
 
-/// Adjust the speech rate by `delta` (clamped to -10..+10). Applies to the
+/// Adjust the speech rate by `delta` steps of 5 units (5 %, as the shortcuts always moved it; the rate is in units of
+/// 1 %, -50..50, see `speech_levels`). Applies to the
 /// live SAPI voice and persists to `prefs.speech_rate`.
 pub(crate) fn adjust_rate(delta: i32) {
-    let new_rate = (SPEECH_RATE.with(|c| c.get()) + delta).clamp(-10, 10);
+    let new_rate = scanmaster_core::speech_levels::clamp(SPEECH_RATE.with(|c| c.get()) + delta * scanmaster_core::speech_levels::UNITS_PER_STEP);
     SPEECH_RATE.with(|c| c.set(new_rate));
     apply_rate_to_voice(new_rate);
     save_rate_pref(new_rate);
@@ -2274,7 +2275,7 @@ pub(crate) fn reset_rate() {
 }
 
 pub(crate) fn set_rate(value: i32) {
-    let value = value.clamp(-10, 10);
+    let value = scanmaster_core::speech_levels::clamp(value);
     SPEECH_RATE.with(|c| c.set(value));
     apply_rate_to_voice(value);
     save_rate_pref(value);
@@ -2356,7 +2357,7 @@ fn save_volume_pref(_volume: i32) {
 /// or Preferences used to be put back to the profile's old values the next
 /// time Speech Settings was opened.
 pub(crate) fn persist_reading_levels() {
-    let rate = SPEECH_RATE.get().clamp(-10, 10);
+    let rate = scanmaster_core::speech_levels::clamp(SPEECH_RATE.get());
     let volume = SPEECH_VOLUME.get().clamp(0, 100);
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
     let _ = db.set_setting_int("prefs.speech_rate", rate);
@@ -2374,7 +2375,7 @@ pub(crate) fn persist_reading_levels() {
 /// Load saved rate/volume from preferences on startup.
 pub(crate) fn load_speech_prefs() {
     if let Some(db) = crate::preferences_db_for_dialogs() {
-        let rate = db.get_setting_int("prefs.speech_rate", 0).clamp(-10, 10);
+        let rate = scanmaster_core::speech_levels::clamp(db.get_setting_int("prefs.speech_rate", 0));
         let volume = db.get_setting_int("prefs.speech_volume", 100).clamp(0, 100);
         SPEECH_RATE.with(|c| c.set(rate));
         SPEECH_VOLUME.with(|c| c.set(volume));

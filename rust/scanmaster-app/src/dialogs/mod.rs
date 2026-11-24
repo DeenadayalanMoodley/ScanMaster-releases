@@ -72,6 +72,7 @@ pub mod sapi_voice;
 pub mod scan;
 pub mod scanner_diagnostics;
 pub mod sort_lines;
+pub mod slider_keys;
 pub mod speech_settings;
 pub mod spell_check;
 pub mod spell_check_constants;

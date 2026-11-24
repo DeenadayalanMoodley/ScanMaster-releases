@@ -294,16 +294,16 @@ pub fn voices(home_dir: &str) -> Vec<NvVoice> {
     with_host(home_dir, |h| Ok(h.voices.clone())).unwrap_or_default()
 }
 
-/// Maps ScanMaster's -10..10 rate onto the host's percent scale, the same as the NVDA add-on
+/// Maps ScanMaster's rate (-50..50 units, 5 to the old step of 15 percent) onto the host's percent scale, the same as the NVDA add-on
 /// (slider 0..100 = -100%..+200%, with the middle, 0, at +50%).
 pub(crate) fn rate_percent(sapi_rate: i32) -> i32 {
-    (50 + 15 * sapi_rate.clamp(-10, 10)).clamp(-100, 200)
+    (50 + 3 * scanmaster_core::speech_levels::clamp(sapi_rate)).clamp(-100, 200)
 }
 
 /// The rate for the Neural Voices host: the same steps, but the middle (ScanMaster rate 0) is +40 %, not +50 %.
 /// At +50 % the voices were found too fast; +40 % is how they should sound at the normal rate.
 pub(crate) fn neural_rate_percent(sapi_rate: i32) -> i32 {
-    (40 + 15 * sapi_rate.clamp(-10, 10)).clamp(-100, 200)
+    (40 + 3 * scanmaster_core::speech_levels::clamp(sapi_rate)).clamp(-100, 200)
 }
 
 /// Speaks `text` with `voice` and returns the audio (mono, 24 kHz).
@@ -377,12 +377,12 @@ mod tests {
     #[test]
     fn rate_scale_matches_the_nvda_add_on() {
         assert_eq!(rate_percent(0), 50);
-        assert_eq!(rate_percent(-10), -100);
-        assert_eq!(rate_percent(10), 200);
-        assert_eq!(rate_percent(99), 200);
+        assert_eq!(rate_percent(-50), -100);
+        assert_eq!(rate_percent(50), 200);
+        assert_eq!(rate_percent(999), 200);
         assert_eq!(neural_rate_percent(0), 40);
-        assert_eq!(neural_rate_percent(-10), -100);
-        assert_eq!(neural_rate_percent(1), 55);
+        assert_eq!(neural_rate_percent(-50), -100);
+        assert_eq!(neural_rate_percent(5), 55);
     }
 
     #[test]

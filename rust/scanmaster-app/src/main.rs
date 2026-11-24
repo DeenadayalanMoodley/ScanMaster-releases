@@ -6938,7 +6938,7 @@ pub(crate) fn apply_speech_voice_rate_volume(voice_id: Option<&str>, rate: i32, 
     // Settings (saved to the profile and prefs.speech_sapi_rate) used to be
     // lost on the next start.
     if let Some(db) = preferences_db_for_dialogs() {
-        let _ = db.set_setting_int("prefs.speech_rate", rate.clamp(-10, 10));
+        let _ = db.set_setting_int("prefs.speech_rate", scanmaster_core::speech_levels::clamp(rate));
         let _ = db.set_setting_int("prefs.speech_volume", volume.clamp(0, 100));
     }
 }
@@ -7855,7 +7855,7 @@ pub(crate) fn synthesize_sapi5_to_wav_with_voice(text: &str, rate: i32, volume: 
 
     let voice: ISpVoice = unsafe { CoCreateInstance(&SpVoice, None, CLSCTX_ALL) }
         .map_err(|e| format!("SAPI5 init failed: {e}"))?;
-    let _ = unsafe { voice.SetRate(rate.clamp(-10, 10)) };
+    let _ = unsafe { voice.SetRate(scanmaster_core::speech_levels::nearest_step(rate)) };
     let _ = unsafe { voice.SetVolume(volume.clamp(0, 100) as u16) };
     if let Some(id) = voice_id {
         let _ = unsafe { crate::sapi5::set_voice_by_id_raw(&voice, id) };
@@ -9716,7 +9716,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SPEECH_RATE_DOWN => { speech_manager::adjust_rate(-1); update_speech_status_bar(); }
         ID_SPEECH_RATE_RESET => { speech_manager::reset_rate(); update_speech_status_bar(); }
         ID_SPEECH_RATE_SET => {
-            let val = show_input_dialog(hwnd, "Enter speech rate (-10 to +10, 0 = normal):", "Set Rate",
+            let val = show_input_dialog(hwnd, "Enter speech rate (-50 to +50, 0 = normal, 1 = 1 percent):", "Set Rate",
                 &speech_manager::SPEECH_RATE.with(|c| c.get()).to_string());
             if let Some(v) = val.and_then(|s| s.trim().parse::<i32>().ok()) {
                 speech_manager::set_rate(v);

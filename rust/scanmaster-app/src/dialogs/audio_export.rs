@@ -323,7 +323,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "&Voice:", 0, 12, 202, 100, 18, 0);
     framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 200, 260, 300, AE_ID_VOICE_COMBO);
 
-    framework::control(hwnd, instance, &static_class, "&Rate (-10..10):", 0, 12, 234, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Rate (-50..50):", 0, 12, 234, 120, 18, 0);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 140, 232, 60, 22, AE_ID_RATE_BOX);
     framework::control(hwnd, instance, &static_class, "V&olume (0..100):", 0, 220, 234, 100, 18, 0);
     framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, 340, 232, 60, 22, AE_ID_VOLUME_BOX);
@@ -564,7 +564,7 @@ fn do_ok(hwnd: HWND) {
     let engine = CURRENT_ENGINES.with(|c| c.borrow().get(engine_idx.max(0) as usize).map(|(id, _)| id.to_string())).unwrap_or_else(|| "sapi5".to_string());
     let voice_idx = get_combo_sel(hwnd, AE_ID_VOICE_COMBO);
     let voice_id = CURRENT_VOICES.with(|c| c.borrow().get(voice_idx.max(0) as usize).map(|(_, id)| id.clone()));
-    let rate = get_text(hwnd, AE_ID_RATE_BOX).trim().parse::<i32>().unwrap_or(0).clamp(-10, 10);
+    let rate = get_text(hwnd, AE_ID_RATE_BOX).trim().parse::<i32>().unwrap_or(0).clamp(-50, 50);
     let volume = get_text(hwnd, AE_ID_VOLUME_BOX).trim().parse::<i32>().unwrap_or(100).clamp(0, 100);
     let bitrate_idx = get_combo_sel(hwnd, AE_ID_BITRATE_COMBO);
     let bitrate = BITRATES.get(bitrate_idx.max(0) as usize).copied().unwrap_or("128k").to_string();

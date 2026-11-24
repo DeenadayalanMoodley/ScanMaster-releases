@@ -604,7 +604,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "&Voice:", 0, x, y+90, 60, 18, 4737);
     framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002, x+70, y+88, 250, 200, PREF_ID_SPEECH_VOICE);
-    framework::control(hwnd, instance, &static_class, "&Rate (-10 to +10):", 0, x, y+120, 100, 18, 4738);
+    framework::control(hwnd, instance, &static_class, "&Rate (-50 to +50):", 0, x, y+120, 100, 18, 4738);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, x+110, y+118, 40, 22, PREF_ID_SPEECH_RATE);
     framework::control(hwnd, instance, &static_class, "V&olume (0-100):", 0, x, y+150, 100, 18, 4739);
     framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, x+110, y+148, 40, 22, PREF_ID_SPEECH_VOLUME);
@@ -1110,7 +1110,7 @@ fn save_all_settings(hwnd: HWND) {
     }
     // Applied at once (they used to be saved but only used after a restart),
     // and kept in the active speech profile too.
-    let rate = get_text(hwnd, PREF_ID_SPEECH_RATE).trim().parse::<i32>().map(|v| v.clamp(-10, 10)).unwrap_or_else(|_| crate::speech_manager::SPEECH_RATE.get());
+    let rate = get_text(hwnd, PREF_ID_SPEECH_RATE).trim().parse::<i32>().map(|v| v.clamp(-50, 50)).unwrap_or_else(|_| crate::speech_manager::SPEECH_RATE.get());
     let volume = get_text(hwnd, PREF_ID_SPEECH_VOLUME).trim().parse::<i32>().map(|v| v.clamp(0, 100)).unwrap_or_else(|_| crate::speech_manager::SPEECH_VOLUME.get());
     crate::speech_manager::set_rate(rate);
     crate::speech_manager::set_volume(volume);

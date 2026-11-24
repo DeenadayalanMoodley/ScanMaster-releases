@@ -114,20 +114,20 @@ const SAMPLE_TEXT: &str = "This is a test of the selected voice.";
 
 /// The words for a pan slider position: "Centre", "Left 30%", "Right 70%".
 pub(crate) fn pan_text(position: i32) -> String {
-    match position.clamp(-10, 10) {
+    match position.clamp(-100, 100) {
         0 => "Centre".to_string(),
-        v if v < 0 => format!("Left {}%", -v * 10),
-        v => format!("Right {}%", v * 10),
+        v if v < 0 => format!("Left {}%", -v),
+        v => format!("Right {}%", v),
     }
 }
 
-/// A pan slider position (-10..10) as the pan the audio uses (-1.0 left .. 1.0 right).
+/// A pan slider position (-100..100, 1 % a place) as the pan the audio uses (-1.0 left .. 1.0 right).
 pub(crate) fn pan_of_position(position: i32) -> f32 {
-    position.clamp(-10, 10) as f32 / 10.0
+    position.clamp(-100, 100) as f32 / 100.0
 }
 
 pub(crate) fn position_of_pan(pan: f32) -> i32 {
-    (pan.clamp(-1.0, 1.0) * 10.0).round() as i32
+    (pan.clamp(-1.0, 1.0) * 100.0).round() as i32
 }
 
 
@@ -374,8 +374,8 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
         use windows::Win32::UI::Controls::{TBM_SETRANGEMIN, TBM_SETRANGEMAX};
         use windows::Win32::Foundation::{WPARAM, LPARAM};
-        let _ = SendMessageW(rate_slider, TBM_SETRANGEMIN, Some(WPARAM(1)), Some(LPARAM(-10)));
-        let _ = SendMessageW(rate_slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(10)));
+        let _ = SendMessageW(rate_slider, TBM_SETRANGEMIN, Some(WPARAM(1)), Some(LPARAM(-50)));
+        let _ = SendMessageW(rate_slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(50)));
         let _ = SendMessageW(volume_slider, TBM_SETRANGEMIN, Some(WPARAM(1)), Some(LPARAM(0)));
         let _ = SendMessageW(volume_slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(100)));
     }
@@ -495,8 +495,8 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
         use windows::Win32::UI::Controls::{TBM_SETRANGEMIN, TBM_SETRANGEMAX};
         use windows::Win32::Foundation::{WPARAM, LPARAM};
         for slider in [elem_rate_slider, elem_pitch_slider] {
-            let _ = SendMessageW(slider, TBM_SETRANGEMIN, Some(WPARAM(1)), Some(LPARAM(-10)));
-            let _ = SendMessageW(slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(10)));
+            let _ = SendMessageW(slider, TBM_SETRANGEMIN, Some(WPARAM(1)), Some(LPARAM(-50)));
+            let _ = SendMessageW(slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(50)));
         }
         let _ = SendMessageW(elem_vol_slider, TBM_SETRANGEMIN, Some(WPARAM(1)), Some(LPARAM(0)));
         let _ = SendMessageW(elem_vol_slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(100)));
@@ -550,6 +550,13 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     // OK + Cancel
     framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 500, 530, 100, 24, SS_ID_OK_BTN);
     framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 608, 530, 90, 24, SS_ID_CLOSE_BTN);
+
+    // Every slider moves one place with Left and Right, five with Up and Down, ten with Page Up and Page Down.
+    for id in [SS_ID_RATE_SLIDER, SS_ID_VOLUME_SLIDER, SS_ID_PAN_SLIDER, SS_ID_ELEM_RATE_SLIDER, SS_ID_ELEM_VOL_SLIDER, SS_ID_ELEM_PITCH_SLIDER, SS_ID_ELEM_PAN_SLIDER] {
+        if let Ok(slider) = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), id) } {
+            super::slider_keys::install(slider);
+        }
+    }
 }
 
 fn populate_tab_strip(tab: HWND) {
@@ -1435,8 +1442,8 @@ fn set_pan_range(slider: HWND) {
     use windows::Win32::UI::Controls::{TBM_SETRANGEMAX, TBM_SETRANGEMIN};
     use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
     unsafe {
-        let _ = SendMessageW(slider, TBM_SETRANGEMIN, Some(windows::Win32::Foundation::WPARAM(1)), Some(windows::Win32::Foundation::LPARAM(-10)));
-        let _ = SendMessageW(slider, TBM_SETRANGEMAX, Some(windows::Win32::Foundation::WPARAM(1)), Some(windows::Win32::Foundation::LPARAM(10)));
+        let _ = SendMessageW(slider, TBM_SETRANGEMIN, Some(windows::Win32::Foundation::WPARAM(1)), Some(windows::Win32::Foundation::LPARAM(-100)));
+        let _ = SendMessageW(slider, TBM_SETRANGEMAX, Some(windows::Win32::Foundation::WPARAM(1)), Some(windows::Win32::Foundation::LPARAM(100)));
     }
 }
 
@@ -1612,7 +1619,7 @@ fn load_profiles(hwnd: HWND) {
 fn apply_profile(hwnd: HWND, p: &crate::preferences_db::SpeechProfile) {
     CURRENT_PROFILE_ID.with(|c| c.set(Some(p.id)));
     CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = p.effects);
-    slider_set(hwnd, SS_ID_RATE_SLIDER, p.rate.clamp(-10, 10), SS_ID_RATE_LABEL);
+    slider_set(hwnd, SS_ID_RATE_SLIDER, p.rate.clamp(-50, 50), SS_ID_RATE_LABEL);
     slider_set(hwnd, SS_ID_VOLUME_SLIDER, p.volume.clamp(0, 100), SS_ID_VOLUME_LABEL);
     pan_slider_set(hwnd, SS_ID_PAN_SLIDER, SS_ID_PAN_LABEL, p.pan);
     if let Ok(combo) = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_OUTPUT_COMBO) } {

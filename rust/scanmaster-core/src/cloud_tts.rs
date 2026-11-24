@@ -404,9 +404,9 @@ pub fn voices_to_text(voices: &[CloudVoice]) -> String {
 
 // ── Speaking ─────────────────────────────────────────────────────────
 
-/// A reading speed from the app's rate (-10..10, 0 = normal): 10% a step.
+/// A reading speed from the app's rate (-50..50 units, 0 = normal): 10% a step of five units.
 fn speed_for(rate: i32, min: f64, max: f64) -> f64 {
-    (1.0 + rate as f64 * 0.1).clamp(min, max)
+    (1.0 + crate::speech_levels::steps(rate) * 0.1).clamp(min, max)
 }
 
 fn xml_escape(s: &str) -> String {
@@ -453,7 +453,7 @@ pub fn synth_request(p: &CloudProvider, voice: &str, text: &str, rate: i32) -> R
             }
         }
         Kind::Azure => {
-            let percent = (rate * 10).clamp(-50, 100);
+            let percent = ((crate::speech_levels::steps(rate) * 10.0).round() as i32).clamp(-50, 100);
             let ssml = format!(
                 "<speak version='1.0' xml:lang='{lang}' xmlns='http://www.w3.org/2001/10/synthesis'><voice name='{voice}'><prosody rate='{percent:+}%'>{text}</prosody></voice></speak>",
                 lang = language_of_voice_id(voice),
@@ -694,10 +694,10 @@ mod tests {
     fn openai_speed_follows_the_rate_except_for_gpt_4o_models() {
         let mut p = provider(Kind::OpenAi);
         p.model = "tts-1".into();
-        assert_eq!(body_json(&synth_request(&p, "nova", "x", 5).unwrap())["speed"].as_f64(), Some(1.5));
-        assert_eq!(body_json(&synth_request(&p, "nova", "x", -10).unwrap())["speed"].as_f64(), Some(0.25));
+        assert_eq!(body_json(&synth_request(&p, "nova", "x", 25).unwrap())["speed"].as_f64(), Some(1.5));
+        assert_eq!(body_json(&synth_request(&p, "nova", "x", -50).unwrap())["speed"].as_f64(), Some(0.25));
         p.model = "gpt-4o-mini-tts".into();
-        assert!(body_json(&synth_request(&p, "nova", "x", 5).unwrap()).get("speed").is_none());
+        assert!(body_json(&synth_request(&p, "nova", "x", 25).unwrap()).get("speed").is_none());
     }
 
     #[test]
@@ -716,7 +716,7 @@ mod tests {
     fn elevenlabs_asks_for_raw_pcm_and_reads_it() {
         let mut p = provider(Kind::ElevenLabs);
         p.model = "eleven_flash_v2_5".into();
-        let r = synth_request(&p, "abc 123", "Hi", 2).unwrap();
+        let r = synth_request(&p, "abc 123", "Hi", 10).unwrap();
         assert_eq!(r.url, "https://api.elevenlabs.io/v1/text-to-speech/abc%20123?output_format=pcm_24000");
         assert!(has_header(&r, "xi-api-key", "KEY123"));
         let b = body_json(&r);
@@ -732,7 +732,7 @@ mod tests {
         let mut p = provider(Kind::Azure);
         p.endpoint = "westeurope".into();
         assert!(p.check().is_ok());
-        let r = synth_request(&p, "de-DE-KatjaNeural", "Tom & <Jerry>", -3).unwrap();
+        let r = synth_request(&p, "de-DE-KatjaNeural", "Tom & <Jerry>", -15).unwrap();
         assert_eq!(r.url, "https://westeurope.tts.speech.microsoft.com/cognitiveservices/v1");
         assert!(has_header(&r, "Ocp-Apim-Subscription-Key", "KEY123"));
         assert!(has_header(&r, "X-Microsoft-OutputFormat", "riff-24khz-16bit-mono-pcm"));

@@ -6,10 +6,11 @@
 //! before best, so the voice does not warble), and then played back faster or slower by that same factor, which
 //! shifts the pitch and gives back the original length.
 
-/// What a pitch setting (-10 to 10, as on the speech sliders) means in semitones: four either way at the
-/// ends, about a fifth of the way up or down a voice's range, which keeps speech natural.
+/// What a pitch setting (-50 to 50 units, as on the speech sliders; 5 units were a step of 0.4 semitone) means in
+/// semitones: four either way at the ends, about a fifth of the way up or down a voice's range, which keeps speech
+/// natural.
 pub fn semitones_for_setting(setting: i32) -> f32 {
-    setting.clamp(-10, 10) as f32 * 0.4
+    setting.clamp(-50, 50) as f32 * 0.08
 }
 
 /// `samples` (mono) with the pitch moved by `semitones`, as long as before.
@@ -207,9 +208,10 @@ mod tests {
 
     #[test]
     fn a_setting_is_four_semitones_at_the_ends() {
-        assert_eq!(semitones_for_setting(10), 4.0);
-        assert_eq!(semitones_for_setting(-10), -4.0);
+        assert_eq!(semitones_for_setting(50), 4.0);
+        assert_eq!(semitones_for_setting(-50), -4.0);
         assert_eq!(semitones_for_setting(0), 0.0);
         assert_eq!(semitones_for_setting(99), 4.0);
+        assert!((semitones_for_setting(1) - 0.08).abs() < 1e-6);
     }
 }

@@ -138,10 +138,9 @@ pub(crate) fn create(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE
         SendMessageW(slider, TBM_SETRANGEMIN, Some(WPARAM(0)), Some(LPARAM(10)));
         SendMessageW(slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(100)));
         SendMessageW(slider, TBM_SETTICFREQ, Some(WPARAM(10)), Some(LPARAM(0)));
-        SendMessageW(slider, TBM_SETLINESIZE, Some(WPARAM(0)), Some(LPARAM(5)));
-        SendMessageW(slider, TBM_SETPAGESIZE, Some(WPARAM(0)), Some(LPARAM(10)));
         SendMessageW(slider, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(100)));
     }
+    super::slider_keys::install(slider);
     framework::control(hwnd, instance, &static_class, "", 0, x + 262, y + 4, 230, 18, b + SPEED_VALUE);
     y + 28
 }
