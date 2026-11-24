@@ -7128,6 +7128,34 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
     });
 }
 
+/// Timer that waits for the rate, volume or pitch to stop changing while the document is being read.
+const LEVELS_TIMER_ID: usize = 0x4C56_4C53; // "LVLS"
+
+/// Rate, volume or pitch was changed. The reading renders a couple of pieces ahead, so the new value
+/// would only be heard after a lag; instead, once the change has stopped for a moment (so a run of key
+/// presses is one change), the reading is stopped and started again from the word being read.
+pub(crate) fn speech_levels_changed() {
+    if !SPEECH_READING.with(|c| c.get()) || speech_manager::is_paused() {
+        return;
+    }
+    if let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), LEVELS_TIMER_ID, 250, None);
+        }
+    }
+}
+
+fn restart_reading_with_new_levels(hwnd: HWND) {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), LEVELS_TIMER_ID);
+    }
+    if !SPEECH_READING.with(|c| c.get()) || speech_manager::is_paused() {
+        return;
+    }
+    do_speech_stop();
+    with_active_editor(|editor| start_speech_from_cursor(editor, "Read from Cursor"));
+}
+
 fn do_speech_stop() {
     // Real bug fixed here (user-reported: "trying to stop speech does not
     // work, you have to exit the application"; "F4 is not working to
@@ -11329,6 +11357,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             },
             WM_APP_COMMAND_LINE => {
                 handle_command_line(hwnd);
+                LRESULT(0)
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == LEVELS_TIMER_ID => {
+                restart_reading_with_new_levels(hwnd);
                 LRESULT(0)
             }
             windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == OPEN_QUEUE_TIMER_ID => {

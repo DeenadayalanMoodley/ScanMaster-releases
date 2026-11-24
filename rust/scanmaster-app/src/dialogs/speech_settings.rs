@@ -1308,11 +1308,15 @@ fn schedule_preview(hwnd: HWND, slider: windows::Win32::Foundation::LPARAM) {
 /// The Voice tab's sample, spoken with the rate, volume and pan on the sliders (not only as saved) and the
 /// voice effects being chosen.
 fn preview_voice_tab(hwnd: HWND) {
+    preview_voice_tab_with(hwnd, CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow()));
+}
+
+/// `preview_voice_tab` with the `effects` being chosen in the Voice Effects dialog.
+fn preview_voice_tab_with(hwnd: HWND, effects: scanmaster_core::audio_effects::VoiceEffectSettings) {
     let selected = get_selected_voice_id(hwnd);
     let engine = get_selected_engine(hwnd);
     match selected {
         Some(id) => {
-            let effects = CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow());
             let values = crate::speech_manager::PreviewValues {
                 rate: Some(slider_get(hwnd, SS_ID_RATE_SLIDER)),
                 volume: Some(slider_get(hwnd, SS_ID_VOLUME_SLIDER)),
@@ -1328,6 +1332,11 @@ fn preview_voice_tab(hwnd: HWND) {
 }
 
 fn do_elem_test(hwnd: HWND) {
+    do_elem_test_with(hwnd, CURRENT_ELEM_EFFECTS.with(|c| *c.borrow()));
+}
+
+/// `do_elem_test` with the `effects` being chosen in the Voice Effects dialog.
+fn do_elem_test_with(hwnd: HWND, effects: scanmaster_core::audio_effects::VoiceEffectSettings) {
     let element = selected_elem_name(hwnd).unwrap_or_default();
     let (engine, voice) = {
         let id = selected_elem_voice_id(hwnd);
@@ -1338,7 +1347,6 @@ fn do_elem_test(hwnd: HWND) {
             (engine, Some(id))
         }
     };
-    let effects = CURRENT_ELEM_EFFECTS.with(|c| *c.borrow());
     let rate = slider_get(hwnd, SS_ID_ELEM_RATE_SLIDER);
     let pan = pan_of_position(slider_get(hwnd, SS_ID_ELEM_PAN_SLIDER));
     let text = if element.is_empty() { "This is a test of the selected voice.".to_string() } else { format!("{element}. This is a test of this voice.") };
@@ -1708,7 +1716,7 @@ fn current_profile_voice_engine(hwnd: HWND) -> (String, String) {
 fn do_edit_profile_effects(hwnd: HWND) {
     let owner = hwnd; // owned by Speech Settings, so focus comes back here
     let current = CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow());
-    let edited = super::voice_effects::show_voice_effects_dialog(owner, &current);
+    let edited = super::voice_effects::show_voice_effects_dialog(owner, &current, std::rc::Rc::new(move |e| preview_voice_tab_with(hwnd, e)));
     framework::focus_control(hwnd, SS_ID_PROFILE_EFFECTS_BTN);
     if let Some(edited) = edited {
         CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = edited);
@@ -1728,7 +1736,7 @@ fn do_edit_profile_effects(hwnd: HWND) {
 fn do_edit_elem_effects(hwnd: HWND) {
     let owner = hwnd; // owned by Speech Settings, so focus comes back here
     let current = CURRENT_ELEM_EFFECTS.with(|c| *c.borrow());
-    let edited = super::voice_effects::show_voice_effects_dialog(owner, &current);
+    let edited = super::voice_effects::show_voice_effects_dialog(owner, &current, std::rc::Rc::new(move |e| do_elem_test_with(hwnd, e)));
     framework::focus_control(hwnd, SS_ID_ELEM_EFFECTS_BTN);
     if let Some(edited) = edited {
         CURRENT_ELEM_EFFECTS.with(|c| *c.borrow_mut() = edited);

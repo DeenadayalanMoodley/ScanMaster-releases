@@ -80,9 +80,8 @@ fn current_volume() -> i32 {
     }
 }
 
-thread_local! {
-    pub(crate) static SPEECH_PITCH: Cell<i32> = const { Cell::new(0) };
-}
+/// Speech > Pitch (-100 to 100, in steps of 10), shared with the reading threads.
+pub(crate) static SPEECH_PITCH: SharedLevel = SharedLevel::new(0);
 
 /// Ensure the SAPI voice exists and has the current rate/volume applied.
 /// Returns a cloned `Sapi5Voice` ready to speak on a background thread.
@@ -1283,10 +1282,11 @@ fn render_chunks(
         }
         pcm.extend(std::iter::repeat_n(0.0f32, (sample_rate as usize * trail_ms as usize) / 1000));
         // The style's own pitch and volume (the voices have none of their own to ask for).
+        let pitch = (style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 10).clamp(-10, 10);
+        if pitch != 0 {
+            pcm = scanmaster_core::pitch::shift(&pcm, sample_rate, scanmaster_core::pitch::semitones_for_setting(pitch));
+        }
         if let Some(b) = style {
-            if b.pitch != 0 {
-                pcm = scanmaster_core::pitch::shift(&pcm, sample_rate, scanmaster_core::pitch::semitones_for_setting(b.pitch));
-            }
             if let Some(volume) = b.volume {
                 let gain = volume.clamp(0, 100) as f32 / 100.0;
                 pcm.iter_mut().for_each(|s| *s *= gain);
@@ -2212,6 +2212,11 @@ pub(crate) fn stop_speech() {
 /// `speak_one_segment`'s own doc comment for the real bug this caused.
 static SPEECH_PAUSED: AtomicBool = AtomicBool::new(false);
 
+/// Whether the reading is paused.
+pub(crate) fn is_paused() -> bool {
+    SPEECH_PAUSED.load(Ordering::Relaxed)
+}
+
 /// Toggles SAPI5 playback between paused and resumed - real
 /// `ISpVoice::Pause`/`Resume`, not the stop+restart approximation this
 /// previously fell back to (the comment at that call site claimed
@@ -2401,12 +2406,14 @@ pub(crate) fn adjust_rate(delta: i32) {
     SPEECH_RATE.with(|c| c.set(new_rate));
     apply_rate_to_voice(new_rate);
     save_rate_pref(new_rate);
+    crate::speech_levels_changed();
 }
 
 pub(crate) fn reset_rate() {
     SPEECH_RATE.with(|c| c.set(0));
     apply_rate_to_voice(0);
     save_rate_pref(0);
+    crate::speech_levels_changed();
 }
 
 pub(crate) fn set_rate(value: i32) {
@@ -2414,6 +2421,7 @@ pub(crate) fn set_rate(value: i32) {
     SPEECH_RATE.with(|c| c.set(value));
     apply_rate_to_voice(value);
     save_rate_pref(value);
+    crate::speech_levels_changed();
 }
 
 /// Adjust the volume by `delta` (clamped to 0..100).
@@ -2422,12 +2430,14 @@ pub(crate) fn adjust_volume(delta: i32) {
     SPEECH_VOLUME.with(|c| c.set(new_vol));
     apply_volume_to_voice(new_vol);
     save_volume_pref(new_vol);
+    crate::speech_levels_changed();
 }
 
 pub(crate) fn reset_volume() {
     SPEECH_VOLUME.with(|c| c.set(100));
     apply_volume_to_voice(100);
     save_volume_pref(100);
+    crate::speech_levels_changed();
 }
 
 pub(crate) fn set_volume(value: i32) {
@@ -2435,6 +2445,7 @@ pub(crate) fn set_volume(value: i32) {
     SPEECH_VOLUME.with(|c| c.set(value));
     apply_volume_to_voice(value);
     save_volume_pref(value);
+    crate::speech_levels_changed();
 }
 
 /// Adjust the pitch by `delta` (clamped to -100..+100). Pitch is a
@@ -2443,15 +2454,18 @@ pub(crate) fn set_volume(value: i32) {
 pub(crate) fn adjust_pitch(delta: i32) {
     let new_pitch = (SPEECH_PITCH.with(|c| c.get()) + delta).clamp(-100, 100);
     SPEECH_PITCH.with(|c| c.set(new_pitch));
+    crate::speech_levels_changed();
 }
 
 pub(crate) fn reset_pitch() {
     SPEECH_PITCH.with(|c| c.set(0));
+    crate::speech_levels_changed();
 }
 
 pub(crate) fn set_pitch(value: i32) {
     let value = value.clamp(-100, 100);
     SPEECH_PITCH.with(|c| c.set(value));
+    crate::speech_levels_changed();
 }
 
 fn apply_rate_to_voice(rate: i32) {

@@ -49,12 +49,15 @@ thread_local! {
     static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Per effect, the settings behind each combo item (None = Off).
     static CHOICES: std::cell::RefCell<Vec<Vec<Option<Vec<f32>>>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Speaks the sample with the effects chosen so far, whenever a choice changes.
+    static PREVIEW: std::cell::RefCell<Option<std::rc::Rc<dyn Fn(VoiceEffectSettings)>>> = const { std::cell::RefCell::new(None) };
     static SEED: std::cell::Cell<VoiceEffectSettings> = std::cell::Cell::new(VoiceEffectSettings::default());
 }
 
 /// Shows the picker for `current`, pumping messages until OK (returning
 /// the chosen settings) or Cancel/Escape (`None`).
-pub(crate) fn show_voice_effects_dialog(hwnd_owner: HWND, current: &VoiceEffectSettings) -> Option<VoiceEffectSettings> {
+pub(crate) fn show_voice_effects_dialog(hwnd_owner: HWND, current: &VoiceEffectSettings, preview: std::rc::Rc<dyn Fn(VoiceEffectSettings)>) -> Option<VoiceEffectSettings> {
+    PREVIEW.with(|p| *p.borrow_mut() = Some(preview));
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     // The window is made once and reused: give it to this owner, so closing
@@ -148,7 +151,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     }
     framework::control(
         hwnd, instance, &static_class,
-        "Create and edit presets in Preferences > Effect Presets.",
+        "Presets are made in Preferences > Effect Presets. Each choice is played.",
         0, 16, y + 4, 380, 18, VE_ID_NOTE,
     );
     y += 34;
@@ -194,7 +197,8 @@ fn fill_combos(hwnd: HWND, current: &VoiceEffectSettings) {
     CHOICES.with(|c| *c.borrow_mut() = all_choices);
 }
 
-fn do_ok(hwnd: HWND) {
+/// The settings the combos stand at now.
+fn chosen(hwnd: HWND) -> VoiceEffectSettings {
     let mut s = SEED.with(std::cell::Cell::get);
     CHOICES.with(|c| {
         let choices = c.borrow();
@@ -210,8 +214,21 @@ fn do_ok(hwnd: HWND) {
             }
         }
     });
+    s
+}
+
+fn do_ok(hwnd: HWND) {
+    let s = chosen(hwnd);
     RESULT.with(|c| *c.borrow_mut() = Some(s));
     DONE.with(|c| c.set(true));
+}
+
+/// A combo was changed: the sample is spoken with the effects as they now stand.
+fn preview(hwnd: HWND) {
+    let s = chosen(hwnd);
+    if let Some(f) = PREVIEW.with(|p| p.borrow().clone()) {
+        f(s);
+    }
 }
 
 unsafe extern "system" fn wndproc(
@@ -224,9 +241,12 @@ unsafe extern "system" fn wndproc(
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { DONE.with(|c| c.set(true)); windows::Win32::Foundation::LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
+            let notify = ((wparam.0 >> 16) & 0xFFFF) as u32;
             match id {
                 VE_ID_CLOSE_BTN => DONE.with(|c| c.set(true)),
                 VE_ID_OK_BTN => do_ok(hwnd),
+                // CBN_SELCHANGE on one of the effect combos
+                i if notify == 1 && (VE_ID_COMBO0..VE_ID_COMBO0 + 8).contains(&i) => preview(hwnd),
                 _ => {}
             }
             windows::Win32::Foundation::LRESULT(0)
