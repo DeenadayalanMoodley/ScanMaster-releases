@@ -7430,6 +7430,19 @@ fn show_input_dialog_set_result(text: String) {
 /// Simple input dialog — a native Win32 dialog with a prompt, edit box,
 /// and OK/Cancel. Direct port of the C# `InputDialog`. Returns `None` if
 /// the user cancels.
+thread_local! {
+    /// Set while a password is asked for: the edit box then shows dots.
+    static INPUT_DIALOG_MASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Asks for a password (the typed text is not shown). `None` if cancelled.
+pub(crate) fn show_password_dialog(hwnd_owner: HWND, prompt: &str, title: &str) -> Option<String> {
+    INPUT_DIALOG_MASKED.with(|c| c.set(true));
+    let answer = show_input_dialog(hwnd_owner, prompt, title, "");
+    INPUT_DIALOG_MASKED.with(|c| c.set(false));
+    answer
+}
+
 pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, default: &str) -> Option<String> {
     use windows::Win32::UI::WindowsAndMessaging::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -7504,8 +7517,8 @@ pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, def
         // convention (see framework.rs's dialog-conventions doc comment).
         let edit = CreateWindowExW(
             Default::default(), PCWSTR(edit_class.as_ptr()), PCWSTR(default_w.as_ptr()),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0080 | WS_BORDER.0),
-            12, 34, 376, 24,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0080 | WS_BORDER.0 | if INPUT_DIALOG_MASKED.with(|c| c.get()) { 0x0020 /* ES_PASSWORD */ } else { 0 }),
+             12, 34, 376, 24,
             Some(hwnd_dlg), Some(HMENU(100 as *mut _)), Some(instance), None,
         ).expect("edit");
         let _ = SetFocus(Some(edit));

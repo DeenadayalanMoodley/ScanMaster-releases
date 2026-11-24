@@ -246,6 +246,18 @@ for particular situations:</p>
       result — see <a href="ai_features.html">AI Features</a> for what each one does.</li>
 </ol>
 
+<h3 id="protected-pdfs">Protected PDFs</h3>
+<p>A PDF can carry two kinds of protection, and Scan Master treats them differently.</p>
+<ul>
+  <li><strong>Copying or assistive technology not allowed.</strong> The file opens with no password but asks readers to
+  refuse copying and screen readers. Scan Master reads it as it reads any PDF, to make it accessible: the text, the page
+  pictures for OCR, and every import method work. Nothing is saved unprotected on disk; the protection is taken off in memory
+  only.</li>
+  <li><strong>A password to open.</strong> Scan Master asks for the password when you press <strong>Import</strong> (what you
+  type is hidden) and asks again if it is wrong. Cancel to stop. The password is kept only while Scan Master runs, so a file is asked
+  for once. Scan Master does not try to guess or break passwords: without the password the file cannot be opened.</li>
+</ul>
+
 <h3 id="import-methods">Import methods</h3>
 <dl>
   <dt>Auto</dt>

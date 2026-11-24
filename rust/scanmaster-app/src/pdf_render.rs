@@ -597,8 +597,17 @@ mod tests {
         let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "pdf")).collect();
         names.sort();
         for path in names {
-            let bytes = std::fs::read(&path).unwrap();
+            let raw = std::fs::read(&path).unwrap();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let password = if name.starts_with("user_password") { "secret" } else { "" };
+            println!("PROBE {name}: without a password -> {:?}; with the wrong one -> {:?}", scanmaster_core::pdf_lock::unlock(&raw, "").map(|b| b.len()), scanmaster_core::pdf_lock::unlock(&raw, "nope").map(|b| b.len()));
+            let bytes = match scanmaster_core::pdf_lock::unlock(&raw, password) {
+                Ok(b) => b,
+                Err(e) => {
+                    println!("PROBE {name}: unlock failed: {e}");
+                    continue;
+                }
+            };
             let text = scanmaster_core::pdf::import_pdf(&bytes, "t").map(|d| format!("{} blocks", d.pages.iter().map(|p| p.blocks.len()).sum::<usize>())).unwrap_or_else(|e| format!("ERROR {e}"));
             let pages = page_count_blocking(&bytes).map(|n| format!("{n} pages")).unwrap_or_else(|e| format!("ERROR {e}"));
             let render = render_all_blocking(&bytes, 72).map(|v| format!("{} images", v.len())).unwrap_or_else(|e| format!("ERROR {e}"));

@@ -255,11 +255,66 @@ fn apply_ai_defaults(hwnd: HWND, proofread: HWND, layout: HWND, describe: HWND) 
     set_text(hwnd, PDF_ID_AI_HINT, hint);
 }
 
+thread_local! {
+    /// The passwords typed for PDFs this session, by file: kept in memory only, so one file is asked for once.
+    static PDF_PASSWORDS: RefCell<std::collections::HashMap<PathBuf, String>> = RefCell::new(Default::default());
+}
+
+enum UnlockFail {
+    Read(String),
+    NeedsPassword,
+    Cancelled,
+}
+
+/// Reads a PDF and takes its protection off (see `scanmaster_core::pdf_lock`): a PDF that forbids copying or
+/// assistive technology opens as it is meant to for a reader that reads it aloud; one with a password to open asks
+/// for it (when `ask_from` is a window to ask from), again if it was wrong, and stops if that is cancelled.
+fn read_unlocked(path: &std::path::Path, ask_from: Option<HWND>) -> Result<Vec<u8>, UnlockFail> {
+    use scanmaster_core::pdf_lock::LockError;
+    let raw = std::fs::read(path).map_err(|e| UnlockFail::Read(e.to_string()))?;
+    let mut password = PDF_PASSWORDS.with(|m| m.borrow().get(path).cloned()).unwrap_or_default();
+    let mut asked = false;
+    loop {
+        match scanmaster_core::pdf_lock::unlock(&raw, &password) {
+            Ok(bytes) => {
+                if !password.is_empty() {
+                    PDF_PASSWORDS.with(|m| m.borrow_mut().insert(path.to_path_buf(), password.clone()));
+                }
+                return Ok(bytes);
+            }
+            Err(LockError::Other(e)) => return Err(UnlockFail::Read(e)),
+            Err(_) => {
+                let Some(owner) = ask_from else { return Err(UnlockFail::NeedsPassword) };
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("This PDF");
+                let prompt = if asked {
+                    format!("That password did not open {name}. Enter the password again:")
+                } else {
+                    format!("{name} is protected with a password. Enter the password to open it:")
+                };
+                match crate::show_password_dialog(owner, &prompt, "PDF password") {
+                    Some(p) if !p.is_empty() => {
+                        password = p;
+                        asked = true;
+                    }
+                    _ => return Err(UnlockFail::Cancelled),
+                }
+            }
+        }
+    }
+}
+
 fn populate_info(hwnd: HWND, path: &std::path::Path) {
     set_text(hwnd, PDF_ID_STATUS, "");
-    let Ok(bytes) = std::fs::read(path) else {
-        set_text(hwnd, PDF_ID_INFO_LABEL, "Could not read the file.");
-        return;
+    let bytes = match read_unlocked(path, None) {
+        Ok(b) => b,
+        Err(UnlockFail::NeedsPassword) => {
+            set_text(hwnd, PDF_ID_INFO_LABEL, "This PDF is protected with a password. You will be asked for it when you import.");
+            return;
+        }
+        Err(_) => {
+            set_text(hwnd, PDF_ID_INFO_LABEL, "Could not read the file.");
+            return;
+        }
     };
     // Real bug found via manual click-through testing (2026-08-16): for an
     // image-only PDF with zero text operators at all, `pdf_extract`'s own
@@ -457,9 +512,10 @@ fn do_import(hwnd: HWND) {
 
     let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled.pdf").to_string();
     let fallback_title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-    let bytes = match std::fs::read(&path) {
+    let bytes = match read_unlocked(&path, Some(hwnd)) {
         Ok(b) => b,
-        Err(e) => {
+        Err(UnlockFail::Cancelled | UnlockFail::NeedsPassword) => return,
+        Err(UnlockFail::Read(e)) => {
             let _ = unsafe {
                 windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     Some(hwnd),
