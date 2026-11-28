@@ -172,6 +172,34 @@ pub fn speak_phone_numbers(text: &str, code: &str) -> String {
         .into_owned()
 }
 
+/// `text` with its ISBNs written digit by digit in sets of three. An ISBN is a number of 10 or 13 digits after the
+/// word "ISBN", or any 13-digit one starting 978 or 979.
+pub fn speak_isbns(text: &str, code: &str) -> String {
+    let Some(words) = digit_words(code) else { return text.to_string() };
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        // A space or a hyphen or dash between the parts.
+        const GAP: &str = r"[ \x{a0}\-\x{2010}-\x{2013}]?";
+        let thirteen = format!(r"97[89](?:{GAP}\d){{10}}");
+        let ten = format!(r"\d(?:{GAP}\d){{8}}{GAP}[\dXx]");
+        let label = r"(?i:\bisbn(?:-1[03]\b| ?\(1[03]\)| 1[03]:)?)\s?:?\s?";
+        Regex::new(&format!(r"(?P<label>{label})(?P<labelled>{thirteen}|{ten})\b|\b(?P<bare>{thirteen})\b")).expect("a valid pattern")
+    });
+    re.replace_all(text, |c: &Captures| {
+        let number = c.name("labelled").or_else(|| c.name("bare")).expect("one of the two groups").as_str();
+        let said: Vec<&str> = number
+            .chars()
+            .filter_map(|d| match d {
+                'X' | 'x' => Some("X"),
+                d => d.to_digit(10).map(|d| words[d as usize]),
+            })
+            .collect();
+        let sets: Vec<String> = said.chunks(3).map(|set| set.join(" ")).collect();
+        format!("{}{}", c.name("label").map_or("", |m| m.as_str()), sets.join(", "))
+    })
+    .into_owned()
+}
+
 /// South African rand (`R1,250.50`), which the English number rules do not know.
 fn speak_rand(text: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -187,10 +215,10 @@ fn speak_rand(text: &str) -> String {
     .into_owned()
 }
 
-/// `text` as it is said in the language `code` (`en_US`, `fr`, ...): addresses and telephone numbers, then
+/// `text` as it is said in the language `code` (`en_US`, `fr`, ...): addresses, ISBNs and telephone numbers, then
 /// numbers, dates, times and money in English, and numeric dates in Spanish, French, Italian and Portuguese.
 pub fn spoken_form(text: &str, code: &str) -> String {
-    let mut said = speak_phone_numbers(&speak_addresses(text, code), code);
+    let mut said = speak_phone_numbers(&speak_isbns(&speak_addresses(text, code), code), code);
     if code.starts_with("en") {
         said = speak_rand(&said);
     }
@@ -365,6 +393,25 @@ mod tests {
         }
         let said = spoken_form("Phone 082 123 4567 about the 42 guests.", "en_GB");
         assert_eq!(said, "Phone zero eight two, one two three, four five six seven about the forty two guests.");
+    }
+
+    #[test]
+    fn isbns_are_said_in_sets_of_three_digits() {
+        let thirteen = "nine seven eight, zero three zero, six four zero, six one five, seven";
+        for (written, said) in [
+            ("ISBN 978-0-306-40615-7", format!("ISBN {thirteen}")),
+            ("ISBN-13: 9780306406157.", format!("ISBN-13: {thirteen}.")),
+            ("ISBN: 978 0 306 40615 7 (hardback)", format!("ISBN: {thirteen} (hardback)")),
+            ("The barcode 9780306406157 is on the back.", format!("The barcode {thirteen} is on the back.")),
+            ("ISBN 0-8044-2957-X", "ISBN zero eight zero, four four two, nine five seven, X".to_string()),
+            ("isbn 1056789012, 2nd edition", "isbn one zero five, six seven eight, nine zero one, two, 2nd edition".to_string()),
+        ] {
+            assert_eq!(speak_isbns(written, "en_GB"), said, "{written}");
+        }
+        for other in ["The total was 1234567890.", "ISBN 12345", "Order 19780306406157", "ISBN numbers are on page 3."] {
+            assert_eq!(speak_isbns(other, "en_GB"), other);
+        }
+        assert_eq!(spoken_form("ISBN 978-0-306-40615-7", "en_US"), format!("ISBN {thirteen}"));
     }
 
     #[test]
