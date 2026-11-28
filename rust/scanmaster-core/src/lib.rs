@@ -18,6 +18,7 @@ mod piper_voice_table;
 pub mod addon_models;
 pub mod addon_remote;
 pub mod pdf_lock;
+pub mod spoken_text;
 pub mod speech_levels;
 pub mod speech_text;
 pub mod ai;

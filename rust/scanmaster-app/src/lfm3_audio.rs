@@ -468,7 +468,9 @@ pub fn synthesize(home_dir: &str, voice_id: &str, text: &str, sapi_rate: i32) ->
 /// the speed and pitch change, and moved with them.
 pub fn synthesize_timed(home_dir: &str, voice_id: &str, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> {
     let voice = voice_by_id(voice_id).ok_or_else(|| format!("{voice_id} is not one of the LFM3 Audio voices."))?;
-    let pieces = chunks(text, MAX_INPUT);
+    // The model reads plain text and guesses at numbers and addresses, so they are written the way they are said
+    // first (see `spoken_text`). The word positions below are still found in the text as it was.
+    let pieces = chunks(&scanmaster_core::spoken_text::spoken_form(text, voice.language_code), MAX_INPUT);
     if pieces.is_empty() {
         return Ok((Vec::new(), SAMPLE_RATE, Vec::new()));
     }

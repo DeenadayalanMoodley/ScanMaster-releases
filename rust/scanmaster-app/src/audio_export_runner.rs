@@ -1360,6 +1360,24 @@ mod pan_tests {
         for text in ["This is the first paragraph of the export test. It has two sentences.", "And this is the second paragraph."] {
             doc.pages[0].blocks.push(Block { runs: vec![scanmaster_core::Run { text: text.into(), ..Default::default() }], ..Default::default() });
         }
+        if let Ok(one) = std::env::var("SM_STRESS_BLOCK") {
+            // One awkward paragraph at a time, to see which one an engine cannot speak.
+            let long = "The committee reviewed the proposal in detail and asked several questions about the budget. ".repeat(24);
+            let samples: [&str; 9] = [
+                "***",
+                "* * *",
+                "—",
+                "2024",
+                "Visit https://www.example.com/path?q=1 or write to john.doe@example.co.za today.",
+                "The total was R1,234,567.89 on 12/03/2024 at 14:35.",
+                "...",
+                "😀",
+                &long,
+            ];
+            let i: usize = one.parse().unwrap();
+            doc.pages[0].blocks.push(Block { runs: vec![scanmaster_core::Run { text: samples[i].to_string(), ..Default::default() }], ..Default::default() });
+            println!("stress paragraph {i}: {:?}", &samples[i][..samples[i].len().min(60)]);
+        }
         let mut engines: Vec<String> = crate::speech_manager::available_engines().into_iter().map(|(id, _)| id).collect();
         if let Ok(only) = std::env::var("SM_ENGINES") {
             engines = only.split(',').map(str::to_string).collect();
