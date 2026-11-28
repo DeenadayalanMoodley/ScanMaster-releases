@@ -5,6 +5,13 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.60.2] - 2026-11-28
+
+### Fixed
+
+- **LFM3 Audio installed as a Windows (SAPI 5) voice still mispronounced numbers and web addresses.** The fix in 2.60.1 reached only ScanMaster's own LFM3 Audio engine. The Windows voice now gets the same written-out text, in reading and in Save as Audio. Word highlighting still follows your own text.
+- **Save as Audio ended without a word.** After a finished or cancelled export the progress window just closed. It now says where the audio was saved, or that the export was cancelled and no file was made (Cancel has the focus while exporting, so Space or Enter cancels). It also checks that the file is really there, and records the file name and the outcome in the log.
+
 ## [2.60.1] - 2026-11-28
 
 ### Fixed

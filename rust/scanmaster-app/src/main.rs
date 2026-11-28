@@ -7796,6 +7796,7 @@ fn do_save_as_audio(hwnd: HWND) {
         let target = match &output {
             audio_export_runner::AudioOutputTarget::Folder(p) | audio_export_runner::AudioOutputTarget::SingleFile(p) => p.clone(),
         };
+        scanmaster_core::logging::log_info("AudioExport", &format!("Save as Audio to {}", target.display()));
         // A book's check is told when it is done.
         let mut report = None;
         let result = match book {
@@ -7805,17 +7806,28 @@ fn do_save_as_audio(hwnd: HWND) {
             None => audio_export_runner::render_document_to_audio(&doc, &settings, output, &cancel_flag, &on_progress),
         };
         // The folder in a zip too, when asked.
+        let is_folder = folder.is_some();
         let result = match (result, folder) {
             (Ok(()), Some(dir)) if zip_folder => audio_export_runner::zip_folder(&dir).map(|_| ()),
             (r, _) => r,
         };
+        // Every export ends by saying what happened: closing without a word left no way to tell a finished export
+        // from a cancelled or lost one.
+        let result = result.and_then(|()| audio_export_runner::check_was_made(&target));
         let outcome = match result {
-            Ok(()) => match report {
-                Some(r) => dialogs::pdf_progress::FinishOutcome::Done(r),
-                None => dialogs::pdf_progress::FinishOutcome::Success,
-            },
-            Err(e) if e == "cancelled" => dialogs::pdf_progress::FinishOutcome::Cancelled,
-            Err(e) => dialogs::pdf_progress::FinishOutcome::Failed(e),
+            Ok(()) => dialogs::pdf_progress::FinishOutcome::Done(report.unwrap_or_else(|| {
+                let what = if is_folder { "The audio files are in the folder" } else { "The audio file was saved" };
+                format!("{what}:\n{}", target.display())
+            })),
+            Err(e) if e == "cancelled" => {
+                scanmaster_core::logging::log_warn("AudioExport", "Cancelled");
+                let kept = if is_folder && target.is_dir() { format!("\nFiles finished before that are in:\n{}", target.display()) } else { " No audio file was made.".to_string() };
+                dialogs::pdf_progress::FinishOutcome::Done(format!("The export was cancelled.{kept}"))
+            }
+            Err(e) => {
+                scanmaster_core::logging::log_warn("AudioExport", &format!("Failed: {e}"));
+                dialogs::pdf_progress::FinishOutcome::Failed(e)
+            }
         };
         dialogs::pdf_progress::report_finished(progress_hwnd_raw, outcome);
     });

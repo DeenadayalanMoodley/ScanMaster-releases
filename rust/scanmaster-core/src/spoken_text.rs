@@ -131,6 +131,103 @@ pub fn spoken_form(text: &str, code: &str) -> String {
     }
 }
 
+/// The language of a SAPI voice that reads numbers and addresses badly and so gets `spoken_form` text (LFM3 Audio
+/// installed as a Windows voice). `voice_id` is the voice's registry token and `lcid` its `Language` value in hex.
+pub fn sapi_voice_needs_spoken_form(voice_id: &str, lcid: &str) -> Option<&'static str> {
+    if !voice_id.contains("LFM3Audio") {
+        return None;
+    }
+    let first = lcid.split(';').next().unwrap_or("").trim();
+    let lcid = u32::from_str_radix(first, 16).ok()?;
+    Some(match (lcid & 0x3ff, lcid) {
+        (0x09, 0x809) => "en_GB",
+        (0x09, _) => "en_US",
+        (0x0a, _) => "es",
+        (0x0c, _) => "fr",
+        (0x07, _) => "de",
+        (0x10, _) => "it",
+        (0x16, _) => "pt",
+        (0x13, _) => "nl",
+        _ => return None,
+    })
+}
+
+/// Words and the spaces between them, each as its own piece.
+fn tokens(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut space) = (0, None);
+    for (at, c) in text.char_indices() {
+        let is_space = c.is_whitespace();
+        if space.is_some_and(|s| s != is_space) {
+            out.push(&text[start..at]);
+            start = at;
+        }
+        space = Some(is_space);
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+/// `spoken_form`, also saying what changed (as `pronunciation` does), so the word being spoken can be found in the
+/// text as it was written. Worked out a paragraph line at a time by comparing the words before and after.
+pub fn spoken_form_mapped(text: &str, code: &str) -> (String, Vec<crate::pronunciation::Edit>) {
+    let said = spoken_form(text, code);
+    if said == text {
+        return (said, Vec::new());
+    }
+    let (a, b) = (tokens(text), tokens(&said));
+    let units = |t: &str| t.encode_utf16().count();
+    // Too long to compare word by word: the whole text counts as one change.
+    if a.len().saturating_mul(b.len()) > 16_000_000 {
+        let edit = crate::pronunciation::Edit { original: 0..units(text), spoken: 0..units(&said) };
+        return (said, vec![edit]);
+    }
+    // The longest run of pieces both have, in order (common[i][j]: from a[i..] and b[j..]).
+    let width = b.len() + 1;
+    let mut common = vec![0u32; (a.len() + 1) * width];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            common[i * width + j] = if a[i] == b[j] {
+                common[(i + 1) * width + j + 1] + 1
+            } else {
+                common[(i + 1) * width + j].max(common[i * width + j + 1])
+            };
+        }
+    }
+    let mut edits = Vec::new();
+    let (mut i, mut j, mut at_a, mut at_b) = (0, 0, 0, 0);
+    // Where the change now being passed over began.
+    let mut open: Option<(usize, usize)> = None;
+    while i < a.len() || j < b.len() {
+        // A space both have is not a match on its own: "5 km" to "five kilometres" is one change.
+        let same = i < a.len() && j < b.len() && a[i] == b[j] && !(open.is_some() && a[i].trim().is_empty());
+        if same {
+            if let Some((start_a, start_b)) = open.take() {
+                edits.push(crate::pronunciation::Edit { original: start_a..at_a, spoken: start_b..at_b });
+            }
+            at_a += units(a[i]);
+            at_b += units(b[j]);
+            i += 1;
+            j += 1;
+            continue;
+        }
+        open.get_or_insert((at_a, at_b));
+        if j >= b.len() || (i < a.len() && common[(i + 1) * width + j] >= common[i * width + j + 1]) {
+            at_a += units(a[i]);
+            i += 1;
+        } else {
+            at_b += units(b[j]);
+            j += 1;
+        }
+    }
+    if let Some((start_a, start_b)) = open {
+        edits.push(crate::pronunciation::Edit { original: start_a..at_a, spoken: start_b..at_b });
+    }
+    (said, edits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +246,30 @@ mod tests {
             assert_eq!(speak_addresses(plain, "en_US"), plain);
         }
         assert_eq!(speak_addresses("www.example.com", "ar"), "www.example.com");
+    }
+
+    #[test]
+    fn the_spoken_text_says_where_each_word_was() {
+        use crate::pronunciation::original_position;
+        let text = "We had 42 guests at www.example.com on Friday.";
+        let (said, edits) = spoken_form_mapped(text, "en_GB");
+        assert_eq!(said, "We had forty two guests at w w w dot example dot com on Friday.");
+        for word in ["We", "had", "guests", "on", "Friday"] {
+            assert_eq!(original_position(&edits, said.find(word).unwrap()), text.find(word).unwrap(), "{word}");
+        }
+        // Inside a change, the word that was changed.
+        assert_eq!(original_position(&edits, said.find("two").unwrap()), text.find("42").unwrap());
+        assert_eq!(original_position(&edits, said.find("example").unwrap()), text.find("www").unwrap());
+        assert_eq!(spoken_form_mapped("Nothing to change.", "en_US"), ("Nothing to change.".to_string(), Vec::new()));
+    }
+
+    #[test]
+    fn only_the_lfm3_windows_voices_get_spoken_text() {
+        let token = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\Tokens\LFM3AudioSAPI_01";
+        assert_eq!(sapi_voice_needs_spoken_form(token, "809"), Some("en_GB"));
+        assert_eq!(sapi_voice_needs_spoken_form(token, "409;9"), Some("en_US"));
+        assert_eq!(sapi_voice_needs_spoken_form(token, "40c"), Some("fr"));
+        assert_eq!(sapi_voice_needs_spoken_form(r"HKLM\...\TTS_MS_EN-US_ZIRA_11.0", "409"), None);
     }
 
     #[test]

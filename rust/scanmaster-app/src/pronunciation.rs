@@ -45,6 +45,32 @@ pub(crate) fn rules_for(engine: &str, voice_id: Option<&str>) -> Arc<Rules> {
     rules
 }
 
+/// For a Windows (SAPI 5) voice that needs numbers and addresses written out (LFM3 Audio), its language. Call on a
+/// thread with COM set up.
+fn sapi_spoken_language(voice_id: &str) -> Option<&'static str> {
+    static KNOWN: std::sync::LazyLock<Mutex<HashMap<String, Option<&'static str>>>> = std::sync::LazyLock::new(Default::default);
+    if !voice_id.contains("LFM3Audio") {
+        return None;
+    }
+    if let Some(known) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(voice_id) {
+        return *known;
+    }
+    let voice = crate::sapi5::list_voices().ok()?.into_iter().find(|v| v.id == voice_id)?;
+    let code = scanmaster_core::spoken_text::sapi_voice_needs_spoken_form(voice_id, &voice.language);
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(voice_id.to_string(), code);
+    code
+}
+
+/// The text to give a SAPI 5 voice, from `text` (which already has the dictionary applied): written out as it is
+/// said for a voice that needs that, else as it is. The edits say where each word was in `text`. Text with speech
+/// tags is left as it is.
+pub(crate) fn for_sapi_voice(voice_id: Option<&str>, text: String, tagged: bool) -> (String, Vec<scanmaster_core::pronunciation::Edit>) {
+    match voice_id.and_then(sapi_spoken_language) {
+        Some(code) if !tagged => scanmaster_core::spoken_text::spoken_form_mapped(&text, code),
+        _ => (text, Vec::new()),
+    }
+}
+
 /// `text` as it should be given to `voice_id` of `engine`.
 pub(crate) fn apply(engine: &str, voice_id: Option<&str>, text: &str) -> String {
     rules_for(engine, voice_id).apply(text)

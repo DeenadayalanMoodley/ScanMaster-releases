@@ -273,6 +273,8 @@ impl RenderContext {
         let tagged = !open_tags.is_empty() || scanmaster_core::sapi_xml::has_tags(text);
         // The pronunciation dictionary for this engine and voice (Speech Settings > Pronunciation).
         let text = crate::pronunciation::rules_for(&self.settings.engine, voice_id).apply_mapped(text, tagged).0;
+        // A Windows voice that cannot read numbers and addresses (LFM3 Audio) gets them written out.
+        let text = if self.settings.engine == "sapi5" { crate::pronunciation::for_sapi_voice(voice_id, text, tagged).0 } else { text };
         let text = text.as_str();
         let parts = if tagged { scanmaster_core::sapi_xml::plain_parts(text) } else { vec![(text.to_string(), 0)] };
         let (mut pcm, sample_rate) = match self.settings.engine.as_str() {
@@ -846,6 +848,21 @@ fn write_concat_list<'a>(path: &Path, files: impl Iterator<Item = &'a Path>) -> 
     std::fs::write(path, out).map_err(|e| format!("failed to write concat list: {e}"))
 }
 
+/// Checks an export that says it worked really left something behind: a file with something in it, or a folder with
+/// files.
+pub(crate) fn check_was_made(target: &Path) -> Result<(), String> {
+    let made = if target.is_dir() {
+        std::fs::read_dir(target).is_ok_and(|mut entries| entries.next().is_some())
+    } else {
+        std::fs::metadata(target).is_ok_and(|m| m.len() > 44)
+    };
+    if made {
+        Ok(())
+    } else {
+        Err(format!("the export finished but nothing was written at {}. Another program, such as an antivirus program, may have removed it.", target.display()))
+    }
+}
+
 /// Strips characters that are invalid in Windows filenames from a chapter
 /// title, for the "separate files" split modes' per-chapter filenames.
 pub(crate) fn sanitize_for_filename(title: &str) -> String {
@@ -1378,6 +1395,11 @@ mod pan_tests {
             doc.pages[0].blocks.push(Block { runs: vec![scanmaster_core::Run { text: samples[i].to_string(), ..Default::default() }], ..Default::default() });
             println!("stress paragraph {i}: {:?}", &samples[i][..samples[i].len().min(60)]);
         }
+        // A longer document: SM_PARAGRAPHS more ordinary paragraphs, each of three sentences and some numbers.
+        for n in 0..std::env::var("SM_PARAGRAPHS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) {
+            let text = format!("Paragraph number {n} describes the next part of the report, which the committee read carefully before the meeting. It was agreed on 12 March 2024 that the work would continue for another year. Members asked for a shorter summary and a list of the costs.");
+            doc.pages[0].blocks.push(Block { runs: vec![scanmaster_core::Run { text, ..Default::default() }], ..Default::default() });
+        }
         let mut engines: Vec<String> = crate::speech_manager::available_engines().into_iter().map(|(id, _)| id).collect();
         if let Ok(only) = std::env::var("SM_ENGINES") {
             engines = only.split(',').map(str::to_string).collect();
@@ -1387,7 +1409,7 @@ mod pan_tests {
         std::fs::create_dir_all(&out).unwrap();
         let mut failed = Vec::new();
         for engine in engines {
-            let voice_id = crate::speech_manager::voices_for_engine(&engine).first().map(|(_, id)| id.clone());
+            let voice_id = std::env::var("SM_VOICE").ok().or_else(|| crate::speech_manager::voices_for_engine(&engine).first().map(|(_, id)| id.clone()));
             let settings = AudioRenderSettings {
                 format: AudioFormat::Wav,
                 split_mode: AudioSplitMode::SingleFile,

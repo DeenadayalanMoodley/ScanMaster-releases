@@ -1145,8 +1145,12 @@ fn render_chunks(
                 // often. Try again (the last time with a fresh voice) first.
                 let mut result = Err(String::new());
                 // The words as SAPI is to say them, and where they were in the piece.
-                let (spoken_piece, edits) = pronunciation.apply_mapped(&piece, tagged);
-                let to_piece = |at: u32| scanmaster_core::pronunciation::original_position(&edits, at as usize) as u32;
+                let (said, edits) = pronunciation.apply_mapped(&piece, tagged);
+                let (spoken_piece, written_out) = crate::pronunciation::for_sapi_voice(chunk_voice.as_deref().or(voice_id.as_deref()), said, tagged);
+                let to_piece = |at: u32| {
+                    use scanmaster_core::pronunciation::original_position;
+                    original_position(&edits, original_position(&written_out, at as usize)) as u32
+                };
                 for attempt in 1..=3 {
                     if cancel.load(Ordering::Relaxed) {
                         break;
