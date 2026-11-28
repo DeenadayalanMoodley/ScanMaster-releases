@@ -5,6 +5,12 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.60.3] - 2026-11-28
+
+### Fixed
+
+- **LFM3 Audio paused in the middle of "double u" in web addresses.** In English, "www" is now sent to LFM3 Audio (both ScanMaster's own engine and the Windows voice) spelled so that it says "double u" three times more smoothly.
+
 ## [2.60.2] - 2026-11-28
 
 ### Fixed
