@@ -25,6 +25,7 @@ mod escl_trust;
 mod neural_voices;
 mod engine_host;
 mod lfm3_audio;
+mod phonon_import;
 mod bug_report;
 mod job_mailbox;
 mod library;

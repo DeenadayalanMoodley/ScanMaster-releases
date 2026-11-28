@@ -14,11 +14,15 @@
 //!   answer   frames `AUDIO` (16-bit little-endian mono, 24 kHz), optionally `WORDS`
 //!            (lines `audio-ms TAB utf16-offset`), then `DONE`; or `ERROR` (payload: the message)
 //!
+//! A program may also answer `OPTIONS` (frames `OPTION`, then `DONE`) and take `SET TAB id TAB value`; one that
+//! offers the `native-pitch` capability is sent the speech pitch (-50..50) instead of 0.
+//!
 //! A frame is `u8 tag, u32 length (little endian), payload`. The host is started on first use, stays
 //! running, and is killed with ScanMaster (job object).
 
 use crate::neural_voices::{connect, escape, kill_on_close_job, rate_percent, read_frame, JobGuard, CREATE_NO_WINDOW, TAG_AUDIO, TAG_DONE, TAG_ERROR, TAG_VOICE, TAG_WORDS};
 use scanmaster_core::addon_models::AddonDescriptor;
+use scanmaster_core::engine_options::{EngineOption, OptionKind, NATIVE_PITCH};
 use scanmaster_core::addon_remote::{EngineHost, ENGINE_PROTOCOL};
 use std::collections::HashMap;
 use std::io::Write;
@@ -32,6 +36,8 @@ pub const PREFIX: &str = "host:";
 pub const SAMPLE_RATE: u32 = 24_000;
 /// The sample rate of the audio that follows, as decimal text (without it: `SAMPLE_RATE`).
 const TAG_FORMAT: u8 = 7;
+/// One setting or capability, in the answer to `OPTIONS`.
+const TAG_OPTION: u8 = 8;
 
 /// One voice a host offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +112,8 @@ struct Running {
     child: Child,
     pipe: String,
     voices: Vec<HostVoice>,
+    /// What the program says can be set (empty for one without `OPTIONS`).
+    options: Vec<EngineOption>,
     _job: Option<JobGuard>,
 }
 
@@ -147,6 +155,89 @@ fn list(pipe: &str) -> Result<Vec<HostVoice>, String> {
     Ok(voices)
 }
 
+/// The program's settings; empty when it has none (an older program answers `OPTIONS` with an error).
+fn ask_options(pipe: &str) -> Vec<EngineOption> {
+    let Ok(mut f) = connect(pipe, Duration::from_secs(10)) else { return Vec::new() };
+    if f.write_all(b"OPTIONS\n").is_err() {
+        return Vec::new();
+    }
+    let mut options = Vec::new();
+    while let Ok((tag, payload)) = read_frame(&mut f) {
+        match tag {
+            TAG_OPTION => options.extend(EngineOption::from_line(&String::from_utf8_lossy(&payload))),
+            TAG_DONE => return options,
+            TAG_ERROR => break,
+            _ => {}
+        }
+    }
+    Vec::new()
+}
+
+fn send_option(pipe: &str, id: &str, value: &str) -> Result<(), String> {
+    let mut f = connect(pipe, Duration::from_secs(10))?;
+    f.write_all(format!("SET\t{id}\t{}\n", escape(value)).as_bytes()).map_err(|e| e.to_string())?;
+    loop {
+        let (tag, payload) = read_frame(&mut f).map_err(|e| format!("setting {id}: {e}"))?;
+        match tag {
+            TAG_DONE => return Ok(()),
+            TAG_ERROR => return Err(String::from_utf8_lossy(&payload).into_owned()),
+            _ => {}
+        }
+    }
+}
+
+/// Where a choice is kept in the settings.
+fn setting_key(engine: &str, id: &str) -> String {
+    format!("engine_option:{engine}:{id}")
+}
+
+fn saved_value(engine: &str, id: &str) -> Option<String> {
+    crate::preferences_db_for_dialogs().and_then(|db| db.get_setting(&setting_key(engine, id)))
+}
+
+/// What `engine`'s program offers to set, each with the value in use (the saved one, else its default).
+/// Starts the program the first time; an empty list for a program without settings.
+pub fn options(home_dir: &str, engine: &str) -> Result<Vec<(EngineOption, String)>, String> {
+    let offered = with_host(home_dir, engine, |h| Ok(h.options.clone()))?;
+    Ok(offered
+        .into_iter()
+        .filter(|o| o.kind != OptionKind::Capability)
+        .map(|o| {
+            let value = saved_value(engine, &o.id).filter(|v| o.allows(v)).unwrap_or_else(|| o.default.clone());
+            (o, value)
+        })
+        .collect())
+}
+
+/// Saves a choice and tells the running program; it applies from the next thing spoken.
+pub fn set_option(home_dir: &str, engine: &str, id: &str, value: &str) -> Result<(), String> {
+    let pipe = with_host(home_dir, engine, |h| {
+        let option = h.options.iter().find(|o| o.id == id).ok_or_else(|| format!("this engine has no setting called {id}"))?;
+        if !option.allows(value) {
+            return Err(format!("{value} cannot be chosen for {id}"));
+        }
+        Ok(h.pipe.clone())
+    })?;
+    send_option(&pipe, id, value)?;
+    match crate::preferences_db_for_dialogs() {
+        Some(db) => db.set_setting(&setting_key(engine, id), value),
+        None => Err("the settings could not be opened".into()),
+    }
+}
+
+/// Whether the program makes the speech pitch itself (so ScanMaster must not shift its audio as well). Only
+/// answers for a program that is already running or can be started.
+pub fn handles_pitch(home_dir: &str, engine: &str) -> bool {
+    with_host(home_dir, engine, |h| Ok(h.options.iter().any(|o| o.kind == OptionKind::Capability && o.id == NATIVE_PITCH))).unwrap_or(false)
+}
+
+/// The pitch (ScanMaster's -50..50, slider and style together) for the next speech by a program with native pitch.
+static PITCH: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+pub fn set_pitch(pitch: i32) {
+    PITCH.store(scanmaster_core::speech_levels::clamp(pitch), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Starts the host of `engine` if it is not running (or has died) and runs `f` with it.
 fn with_host<T>(home_dir: &str, engine: &str, f: impl FnOnce(&Running) -> Result<T, String>) -> Result<T, String> {
     let addon = addon_of(engine).ok_or("not a hosted engine")?;
@@ -169,8 +260,17 @@ fn with_host<T>(home_dir: &str, engine: &str, f: impl FnOnce(&Running) -> Result
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", spec.exe.display()))?;
         let job = kill_on_close_job(&child);
-        let mut running = Running { child, pipe: pipe.clone(), voices: Vec::new(), _job: job };
+        let mut running = Running { child, pipe: pipe.clone(), voices: Vec::new(), options: Vec::new(), _job: job };
         running.voices = list(&pipe)?;
+        running.options = ask_options(&pipe);
+        // The user's saved choices; the program starts with its own defaults.
+        for option in &running.options {
+            if let Some(value) = saved_value(engine, &option.id).filter(|v| option.allows(v) && *v != option.default) {
+                if let Err(e) = send_option(&pipe, &option.id, &value) {
+                    scanmaster_core::logging::log_warn("Speech", &format!("{engine}: {e}"));
+                }
+            }
+        }
         map.insert(engine.to_string(), running);
     }
     f(map.get(engine).expect("host was just started"))
@@ -192,14 +292,15 @@ pub fn synthesize_timed(home_dir: &str, engine: &str, voice: &str, text: &str, s
     if text.trim().is_empty() {
         return Ok((Vec::new(), SAMPLE_RATE, Vec::new()));
     }
-    let pipe = with_host(home_dir, engine, |h| {
+    let (pipe, native_pitch) = with_host(home_dir, engine, |h| {
         if !h.voices.iter().any(|v| v.id == voice) {
             return Err(format!("{voice} is not one of this engine's voices."));
         }
-        Ok(h.pipe.clone())
+        Ok((h.pipe.clone(), h.options.iter().any(|o| o.kind == OptionKind::Capability && o.id == NATIVE_PITCH)))
     })?;
+    let pitch = if native_pitch { PITCH.load(std::sync::atomic::Ordering::Relaxed) } else { 0 };
     let mut f = connect(&pipe, Duration::from_secs(10))?;
-    let request = format!("SPEAK\t{voice}\t{}\t0\t100\t{}\n", rate_percent(sapi_rate), escape(text));
+    let request = format!("SPEAK\t{voice}\t{}\t{pitch}\t100\t{}\n", rate_percent(sapi_rate), escape(text));
     f.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     let mut pcm: Vec<f32> = Vec::new();
     let mut rate = SAMPLE_RATE;
@@ -255,6 +356,17 @@ fn ensure_programs_now(home_dir: &str) {
             scanmaster_core::logging::log_info("Speech", &format!("{id}: engine program {}", result.map_or_else(|e| format!("could not be installed: {e}"), |_| "installed".to_string())));
         }
     }
+}
+
+/// `ready_engines` without the three engines ScanMaster lists under their own names (Kokoro, Piper,
+/// Supertonic): the ones only the catalog knows.
+pub fn catalog_only_engines(home_dir: &str) -> Vec<(String, String)> {
+    ready_engines(home_dir).into_iter().filter(|(e, _)| !matches!(addon_of(e), Some("kokoro" | "piper" | "supertonic"))).collect()
+}
+
+/// The catalog's name for a hosted engine (its id when the catalog no longer lists it).
+pub fn display_name(engine: &str) -> String {
+    addon_of(engine).and_then(crate::addon_catalog_live::find).map(|a| a.display_name).unwrap_or_else(|| engine.to_string())
 }
 
 /// The hosted engines of the catalog whose program is installed: `(engine id, display name)`.
@@ -422,5 +534,69 @@ mod ensure_tests {
         std::fs::create_dir_all(&empty).unwrap();
         ensure_programs_now(&empty.to_string_lossy());
         assert!(!empty.join("speech").exists());
+    }
+}
+
+#[cfg(test)]
+mod phonon_tests {
+    use super::*;
+
+    /// The whole chain on the real thing: import the user's add-on, run the real `phonon-host` as ScanMaster does,
+    /// list its voices and settings, speak with them, get word positions:
+    ///   cargo build --release -p scanmaster-speech-hosts --bin phonon-host
+    ///   PHONON_ADDON=<phonon-*.nvda-addon> cargo test -p scanmaster-app engine_host::phonon_tests -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_phonon_from_the_addon_to_the_spoken_words() {
+        let addon = PathBuf::from(std::env::var("PHONON_ADDON").expect("PHONON_ADDON"));
+        let home = std::env::temp_dir().join(format!("sm-phonon-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let home_s = home.to_string_lossy().into_owned();
+        let count = crate::phonon_import::import_addon(&home_s, &addon, |_| {}).expect("import");
+        println!("imported {count} files");
+        let dir = home.join("speech").join("phonon");
+        let mut exe = std::env::current_exe().unwrap();
+        exe.pop();
+        exe.pop();
+        let exe = exe.parent().unwrap().join("release").join("phonon-host.exe");
+        std::fs::copy(&exe, dir.join("phonon-host.exe")).expect("build phonon-host first");
+        let host = EngineHost { protocol: ENGINE_PROTOCOL, exe: "phonon-host.exe".into(), args: vec!["--models".into(), "{dir}".into()] };
+        let spec = spec_from(&home, "speech/phonon", &host).unwrap();
+        TEST_SPECS.lock().unwrap().push(("phonon-live".into(), spec));
+        let engine = engine_id("phonon-live");
+        let started = std::time::Instant::now();
+        let offered = voices(&home_s, &engine);
+        println!("{} voices after {:.1?}", offered.len(), started.elapsed());
+        assert!(offered.len() >= 102);
+        assert!(offered.iter().any(|v| v.id == "H\u{e9}l\u{e8}ne" && v.locale == "fr-FR"), "accented names survive the import");
+        let listed = options(&home_s, &engine).expect("options");
+        for (o, value) in &listed {
+            println!("option {} = {value:?}", o.id);
+        }
+        assert!(["rate_boost", "pause_length", "voice_variation", "gpu"].iter().all(|id| listed.iter().any(|(o, _)| o.id == *id)));
+        assert!(handles_pitch(&home_s, &engine), "Phonon makes the pitch itself");
+        let text = "Hello there. This is Phonon speaking from inside ScanMaster.";
+        let mut seconds = Vec::new();
+        for (rate, pitch) in [(0, 0), (50, 0), (-50, 0), (0, 30)] {
+            set_pitch(pitch);
+            let started = std::time::Instant::now();
+            let (pcm, sample_rate, words) = synthesize_timed(&home_s, &engine, "Freya", text, rate).expect("speak");
+            let s = pcm.len() as f32 / sample_rate as f32;
+            println!("rate {rate} pitch {pitch}: {s:.2} s, {} words, {:.1?}", words.len(), started.elapsed());
+            assert_eq!(words.len(), 9);
+            assert!(words.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].1 < w[1].1) && words.last().unwrap().0 < pcm.len());
+            seconds.push(s);
+        }
+        set_pitch(0);
+        assert!(seconds[1] < seconds[0] * 0.6 && seconds[2] > seconds[0] * 1.5, "rate: {seconds:?}");
+        // A choice sent to the running program is accepted; a bad one is refused before it is sent.
+        let pipe = with_host(&home_s, &engine, |h| Ok(h.pipe.clone())).unwrap();
+        send_option(&pipe, "pause_length", "shorter").expect("SET");
+        send_option(&pipe, "gpu", "0").expect("SET");
+        assert!(send_option(&pipe, "pause_length", "huge").is_err());
+        assert!(synthesize_timed(&home_s, &engine, "Zoey", "On the processor now.", 0).is_ok());
+        stop_all();
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

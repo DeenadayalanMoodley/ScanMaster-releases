@@ -1240,7 +1240,21 @@ fn render_chunks(
                 None => Err("The cloud voice provider is not set up any more. Set it up in Preferences, Cloud TTS.".to_string()),
             },
             e if crate::engine_host::is_host_engine(e) => match hosted_voice(&home_dir, e, chunk_voice.as_deref()) {
-                Some(voice) => join_parts(&parts, |t| crate::engine_host::synthesize_timed(&home_dir, e, &voice, t, rate).map(|(pcm, r, _)| (pcm, r))).map(|(pcm, r)| (pcm, r, Vec::new())),
+                Some(voice) => {
+                    // A program with native pitch (Phonon) makes the pitch itself.
+                    crate::engine_host::set_pitch((style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 2).clamp(-50, 50));
+                    if !tagged && !is_equation {
+                        // The words are followed on the screen (the program's own timing, else worked out from the
+                        // audio); positions come back in the text as it was before the pronunciation dictionary.
+                        let (spoken, edits) = pronunciation.apply_mapped(&piece, false);
+                        crate::engine_host::synthesize_timed(&home_dir, e, &voice, &spoken, rate).map(|(pcm, r, words)| {
+                            let words = words.into_iter().map(|(sample, at)| (sample, scanmaster_core::pronunciation::original_position(&edits, at as usize) as u32)).collect();
+                            (pcm, r, words)
+                        })
+                    } else {
+                        join_parts(&parts, |t| crate::engine_host::synthesize_timed(&home_dir, e, &voice, t, rate).map(|(pcm, r, _)| (pcm, r))).map(|(pcm, r)| (pcm, r, Vec::new()))
+                    }
+                }
                 None => Err("The speech engine program has no voices. Install it again in the Plugin Manager.".to_string()),
             },
             other => Err(format!("unknown speech engine {other:?}")),
@@ -1262,7 +1276,8 @@ fn render_chunks(
         pcm.extend(std::iter::repeat_n(0.0f32, (sample_rate as usize * trail_ms as usize) / 1000));
         // The style's own pitch and volume (the voices have none of their own to ask for).
         let pitch = (style.map_or(0, |b| b.pitch) + SPEECH_PITCH.get() / 2).clamp(-50, 50);
-        if pitch != 0 && engine != crate::lfm3_audio::ENGINE {
+        let own_pitch = engine == crate::lfm3_audio::ENGINE || (crate::engine_host::is_host_engine(engine) && crate::engine_host::handles_pitch(&home_dir, engine));
+        if pitch != 0 && !own_pitch {
             pcm = scanmaster_core::pitch::shift(&pcm, sample_rate, scanmaster_core::pitch::semitones_for_setting(pitch));
         }
         if let Some(b) = style {
@@ -1563,9 +1578,15 @@ pub(crate) fn speak_async(text: &str) {
 }
 
 /// The voice a hosted engine speaks with: `chosen` when the engine offers it, else its first voice.
-fn hosted_voice(home_dir: &str, engine: &str, chosen: Option<&str>) -> Option<String> {
+pub(crate) fn hosted_voice(home_dir: &str, engine: &str, chosen: Option<&str>) -> Option<String> {
     let voices = crate::engine_host::voices(home_dir, engine);
-    chosen.filter(|c| voices.iter().any(|v| v.id == *c)).map(str::to_string).or_else(|| voices.first().map(|v| v.id.clone()))
+    // Without a usable choice, Phonon starts with the add-on's default voice rather than the first by name.
+    let usual = (engine == "host:phonon").then_some(scanmaster_core::phonon::DEFAULT_VOICE);
+    chosen
+        .filter(|c| voices.iter().any(|v| v.id == *c))
+        .or_else(|| usual.filter(|u| voices.iter().any(|v| v.id == *u)))
+        .map(str::to_string)
+        .or_else(|| voices.first().map(|v| v.id.clone()))
 }
 
 /// A voice of an engine program from the add-on catalog: the audio comes from the program, then plays as
@@ -1580,6 +1601,7 @@ fn speak_async_hosted(text: &str, engine: &str) {
     let output = live_speech_output();
     let chosen = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice"));
     let (text, engine) = (text.to_string(), engine.to_string());
+    crate::engine_host::set_pitch(SPEECH_PITCH.get() / 2);
     std::thread::spawn(move || {
         let result = hosted_voice(&home_dir, &engine, chosen.as_deref())
             .ok_or_else(|| "The speech engine program has no voices.".to_string())

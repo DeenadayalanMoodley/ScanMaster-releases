@@ -588,6 +588,7 @@ fn populate_scope_combo(combo: HWND) {
             "supertonic" => "Supertonic".to_string(),
             "neuralvoices" => "Neural Voices".to_string(),
             "lfm3audio" => "LFM3 Audio".to_string(),
+            hosted if crate::engine_host::is_host_engine(hosted) => crate::engine_host::display_name(hosted),
             other => crate::cloud_tts::provider_for_engine(other).map(|p| p.name).unwrap_or_else(|| other.to_string()),
         };
         labels.borrow_mut().insert(engine.to_string(), label.clone());
@@ -951,6 +952,32 @@ fn populate_voices_inner(hwnd: HWND) {
                     tree_insert(tree, parent, voice.gender, index as isize);
                     VOICE_IDS.with(|c| c.borrow_mut().push((crate::lfm3_audio::ENGINE.to_string(), voice.id.clone())));
                     ALL_VOICES.with(|c| c.borrow_mut().push((format!("{} - {} (LFM3 Audio)", voice.language_label, voice.gender), voice.id.clone())));
+                }
+            }
+
+            // Engine programs from the add-on catalog (Phonon, ...), their voices grouped by language.
+            for (engine, label) in crate::engine_host::catalog_only_engines(&home) {
+                let _timer = StageLog(label.clone(), std::time::Instant::now());
+                let root = tree_insert(tree, 0, &label, -1);
+                let voices = crate::engine_host::voices(&home, &engine);
+                if voices.is_empty() {
+                    tree_insert(tree, root, "No voices yet. In the Plugin Manager, select this add-on and import its files.", -1);
+                    continue;
+                }
+                let mut by_language: std::collections::BTreeMap<String, Vec<&crate::engine_host::HostVoice>> = std::collections::BTreeMap::new();
+                for voice in &voices {
+                    let group = if engine == "host:phonon" && voice.locale == "en" { "English Character Voices".to_string() } else { bcp47_language_group(&voice.locale) };
+                    by_language.entry(group).or_default().push(voice);
+                }
+                for (language, mut list) in by_language {
+                    list.sort_by_key(|v| v.name.to_lowercase());
+                    let parent = tree_insert(tree, root, &language, -1);
+                    for voice in list {
+                        let index = VOICE_IDS.with(|c| c.borrow().len());
+                        tree_insert(tree, parent, &voice.name, index as isize);
+                        VOICE_IDS.with(|c| c.borrow_mut().push((engine.clone(), voice.id.clone())));
+                        ALL_VOICES.with(|c| c.borrow_mut().push((format!("{} ({label})", voice.name), voice.id.clone())));
+                    }
                 }
             }
 

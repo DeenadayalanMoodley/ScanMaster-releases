@@ -73,6 +73,10 @@ pub fn remove(app_base_dir: &Path, addon: &AddonDescriptor) -> Result<(), String
     if addon.id == "lfm3audio" || addon.id == "lfm3audio-cuda" {
         crate::lfm3_audio::stop_host();
     }
+    // Phonon keeps the voices the user imported.
+    if addon.id == "phonon" {
+        return crate::phonon_import::remove_keeping_voices(&root);
+    }
     // The NVIDIA accelerator shares LFM3 Audio's folder: only its own folder goes, not the model.
     if addon.id == "lfm3audio-cuda" {
         let accelerators = root.join("accelerators");

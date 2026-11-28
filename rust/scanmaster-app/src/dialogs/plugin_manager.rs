@@ -64,6 +64,7 @@ pub(crate) const PM_ID_INSTALL_BTN: i32 = 4103;
 pub(crate) const PM_ID_PROGRESS_BAR: i32 = 4105;
 pub(crate) const PM_ID_CANCEL_BTN: i32 = 4106;
 pub(crate) const PM_ID_IMPORT_BTN: i32 = 4107;
+pub(crate) const PM_ID_SETTINGS_BTN: i32 = 4108;
 pub(crate) const PM_ID_CLOSE_BTN: i32 = 2;
 
 /// Posted by the background install thread after each file (matching
@@ -210,6 +211,8 @@ fn create_plugin_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     framework::control(hwnd, instance, &button_class, "&Install", framework::PUSHBUTTON_STYLE, 12, 430, 100, 24, PM_ID_INSTALL_BTN);
     let import_btn = framework::control(hwnd, instance, &button_class, "Import &voices...", framework::PUSHBUTTON_STYLE, 120, 430, 130, 24, PM_ID_IMPORT_BTN);
     unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(import_btn, false); }
+    let settings_btn = framework::control(hwnd, instance, &button_class, "Engine &settings...", framework::PUSHBUTTON_STYLE, 258, 430, 150, 24, PM_ID_SETTINGS_BTN);
+    unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(settings_btn, false); }
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 508, 430, 100, 24, PM_ID_CLOSE_BTN);
 }
 
@@ -295,6 +298,7 @@ unsafe extern "system" fn plugin_wndproc(
                 // install and seeing "Cancelling..." stick around even
                 // after the Install button had already re-enabled itself.
                 PM_ID_IMPORT_BTN if !INSTALL_RUNNING.with(Cell::get) => do_import(hwnd),
+                PM_ID_SETTINGS_BTN if !INSTALL_RUNNING.with(Cell::get) => do_engine_settings(hwnd),
                 PM_ID_CANCEL_BTN if INSTALL_RUNNING.with(Cell::get) => {
                     if let Some(flag) = CANCEL_FLAG.with(|c| c.borrow().clone()) {
                         flag.store(true, Ordering::Relaxed);
@@ -357,10 +361,58 @@ fn update_action_button(hwnd: HWND) {
     }
     // The import button: the voices of Neural Voices, or the helper program of LFM3 Audio.
     let id = selected_id(hwnd);
-    let label = if id.as_deref() == Some("lfm3audio") { "Import &engine..." } else { "Import &voices..." };
+    let label = if matches!(id.as_deref(), Some("lfm3audio") | Some("phonon")) { "Import &engine..." } else { "Import &voices..." };
     set_text(hwnd, PM_ID_IMPORT_BTN, label);
-    let importable = matches!(id.as_deref(), Some("neuralvoices") | Some("lfm3audio"));
+    let importable = matches!(id.as_deref(), Some("neuralvoices") | Some("lfm3audio") | Some("phonon"));
+    // Engine programs from the catalog can have settings of their own.
+    let has_program = id.as_deref().is_some_and(|i| crate::addon_catalog_live::extras(i).and_then(|e| e.engine).is_some());
+    set_enabled(hwnd, PM_ID_SETTINGS_BTN, !INSTALL_RUNNING.with(Cell::get) && installed && has_program);
     set_enabled(hwnd, PM_ID_IMPORT_BTN, !INSTALL_RUNNING.with(Cell::get) && installed && importable);
+}
+
+/// The settings of the selected engine program.
+fn do_engine_settings(hwnd: HWND) {
+    let Some(id) = selected_id(hwnd) else { return };
+    let home = addon_app_base().to_string_lossy().into_owned();
+    let name = crate::addon_catalog_live::find(&id).map(|a| a.display_name).unwrap_or_else(|| id.clone());
+    super::engine_settings::show_engine_settings(hwnd, &home, &crate::engine_host::engine_id(&id), &name);
+    framework::focus_control(hwnd, PM_ID_ADDON_LIST);
+}
+
+/// Phonon: asks for the NVDA add-on (the library, the model and its voices, plus the voices imported in NVDA)
+/// or one more voice file, and brings it into ScanMaster's folder on a background thread.
+fn do_import_phonon(hwnd: HWND) {
+    let Some(file) = pick_addon_file(hwnd, "The Phonon NVDA add-on (phonon-*.nvda-addon), or a voice file (.safetensors)", "Phonon add-on or voice\0*.nvda-addon;*.safetensors\0All files\0*.*\0\0") else { return };
+    LAST_SELECTED.with(|c| c.set(get_list_sel(hwnd, PM_ID_ADDON_LIST)));
+    let home = addon_app_base().to_string_lossy().into_owned();
+    INSTALL_RUNNING.with(|c| c.set(true));
+    set_enabled(hwnd, PM_ID_INSTALL_BTN, false);
+    set_enabled(hwnd, PM_ID_IMPORT_BTN, false);
+    set_text(hwnd, PM_ID_DETAIL, "Importing Phonon...");
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let is_voice = file.extension().is_some_and(|x| x.eq_ignore_ascii_case("safetensors"));
+        let result = if is_voice {
+            crate::phonon_import::import_voice(&home, &file).map(|name| format!("Voice {name} added to Phonon."))
+        } else {
+            crate::phonon_import::import_addon(&home, &file, |name| {
+                *PENDING_LINE.lock().unwrap() = Some(name.to_string());
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), PM_WM_IMPORT_LINE, WPARAM(0), LPARAM(0));
+                }
+            })
+            .map(|count| {
+                let copied = crate::phonon_import::nvda_voices_dir().map_or(0, |d| crate::phonon_import::copy_nvda_voices(&home, &d));
+                let extra = if copied > 0 { format!(" {copied} voice(s) imported in NVDA were copied too.") } else { String::new() };
+                format!("Phonon imported ({count} files).{extra} Choose it under Speech Settings.")
+            })
+        };
+        let message = result.unwrap_or_else(|e| format!("Import failed: {e}"));
+        *PENDING_FINISH.lock().unwrap() = Some(InstallOutcome::Imported(message));
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), PM_WM_FINISHED, WPARAM(0), LPARAM(0));
+        }
+    });
 }
 
 /// Asks for one file with the standard Open dialog (an NVDA add-on).
@@ -456,6 +508,9 @@ fn do_import(hwnd: HWND) {
     if INSTALL_RUNNING.with(Cell::get) { return; }
     if selected_id(hwnd).as_deref() == Some("lfm3audio") {
         return do_import_lfm3(hwnd);
+    }
+    if selected_id(hwnd).as_deref() == Some("phonon") {
+        return do_import_phonon(hwnd);
     }
     let Some(folder) = super::batch_audio::show_folder_dialog(hwnd, "Folder with the Neural Voices NVDA add-ons (the driver and the voices)") else { return };
     LAST_SELECTED.with(|c| c.set(get_list_sel(hwnd, PM_ID_ADDON_LIST)));

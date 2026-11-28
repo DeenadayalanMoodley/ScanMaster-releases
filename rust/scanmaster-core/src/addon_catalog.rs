@@ -36,11 +36,15 @@ const NEURALVOICES_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/Scan
 // program, which ScanMaster starts and talks to over a pipe (see `catalog/ENGINE-HOSTS.md`).
 const SPEECH_HOSTS_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/speech-hosts-v1/";
 
+/// Phonon's program is released on its own.
+const PHONON_HOST_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/phonon-host-v1/";
+
 /// `(add-on id, program, SHA-256, bytes, arguments)`; `{dir}` is the add-on's folder.
 const ENGINE_HOSTS: &[(&str, &str, &str, u64, &[&str])] = &[
     ("kokoro", "kokoro-host.exe", "cfaf67b93363f5d0a91dc77432f2d4144506850fd304ddc471f97f9f39d8a50f", 52837888, &["--models", "{dir}", "--espeak", "{dir}\\..\\piper"]),
     ("piper", "piper-host.exe", "053dc7f774c4069998539313fcde02dfa33cf993f5b855b820cb5e62915cdaae", 22899200, &["--models", "{dir}"]),
     ("supertonic", "supertonic-host.exe", "76d3dba8d5c2e43f33acd40776e337724d630fa955053ec2ef21b16db08daecc", 23333888, &["--models", "{dir}"]),
+    ("phonon", "phonon-host.exe", "ae015ba20c560a2a23105965a3166649e3016e5f95ebfc426e29852ccb8c3640", 20677632, &["--models", "{dir}"]),
 ];
 
 /// The engine program of a built-in speech engine add-on (`kokoro`, `piper`, `supertonic`).
@@ -54,7 +58,8 @@ pub fn builtin_engine(id: &str) -> Option<crate::addon_remote::EngineHost> {
 
 /// The engine program of `id` as a file of its add-on.
 pub fn engine_host_file(id: &str) -> Option<AddonFile> {
-    ENGINE_HOSTS.iter().find(|h| h.0 == id).map(|h| AddonFile::new(h.1, format!("{SPEECH_HOSTS_BASE_URL}{}", h.1), h.2))
+    let base = if id == "phonon" { PHONON_HOST_BASE_URL } else { SPEECH_HOSTS_BASE_URL };
+    ENGINE_HOSTS.iter().find(|h| h.0 == id).map(|h| AddonFile::new(h.1, format!("{base}{}", h.1), h.2))
 }
 
 fn with_engine_host(mut addon: AddonDescriptor) -> AddonDescriptor {
@@ -73,7 +78,7 @@ pub fn all() -> Vec<AddonDescriptor> {
         build_docling(),
         build_neuralvoices(),
         build_lfm3audio(),
-        build_lfm3_accelerator(),
+        build_lfm3_accelerator(), with_engine_host(build_phonon()),
     ];
     catalog.extend(PIPER_VOICES.iter().map(|v| build_piper_voice(v.0, v.1, v.2, v.3)));
     catalog.extend(crate::piper_voice_table::PIPER_LANGUAGE_VOICES.iter().map(build_piper_language_voice));
@@ -280,6 +285,22 @@ fn build_lfm3_accelerator() -> AddonDescriptor {
     }
 }
 
+fn build_phonon() -> AddonDescriptor {
+    // Only our engine program is downloaded (added by `with_engine_host`). The speech library, the model and the
+    // voices come from the user's own phonon-*.nvda-addon (Plugin Manager, Import engine): the model is licensed
+    // for non-commercial use only (CC BY-NC 4.0), so it is not redistributed.
+    AddonDescriptor {
+        id: "phonon".to_string(),
+        display_name: "Phonon".to_string(),
+        category: AddonCategory::SpeechEngine,
+        description: "Offline voices from Gradium's Phonon model: 102 voices in English (British, American and character voices), French, German, Spanish and Portuguese, on your graphics card or processor (it needs AVX2). Install, then choose Import engine and pick the phonon-*.nvda-addon file; the model is for non-commercial use only.".to_string(),
+        root_dir: "speech/phonon".to_string(),
+        files: Vec::new(),
+        estimated_bytes: 0,
+        license_note: Some("The Phonon model is licensed CC BY-NC 4.0 (non-commercial use only); the runtime Apache-2.0/MIT; the voice catalogue Apache-2.0. Only ScanMaster's own engine program is downloaded; the rest is taken from your add-on, with its licences.".to_string()),
+    }
+}
+
 fn build_docling() -> AddonDescriptor {
     // Extracted into the addon root; `docling-rs.exe` is the file whose
     // presence marks it installed. Must match `ocr_docling::ADDON_ROOT`.
@@ -355,7 +376,7 @@ mod tests {
     #[test]
     fn all_returns_supertonic_kokoro_piper_docling_plus_every_piper_voice() {
         let catalog = all();
-        assert_eq!(catalog.len(), 7 + PIPER_VOICES.len() + crate::piper_voice_table::PIPER_LANGUAGE_VOICES.len());
+        assert_eq!(catalog.len(), 8 + PIPER_VOICES.len() + crate::piper_voice_table::PIPER_LANGUAGE_VOICES.len());
         assert!(catalog.iter().any(|d| d.id == "supertonic"));
         assert!(catalog.iter().any(|d| d.id == "kokoro"));
         assert!(catalog.iter().any(|d| d.id == "piper"));

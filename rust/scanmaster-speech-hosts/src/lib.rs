@@ -10,6 +10,7 @@ pub mod kokoro_espeak;
 pub mod kokoro_inference;
 pub mod kokoro_japanese;
 pub mod kokoro_synth;
+pub mod phonon;
 pub mod piper_espeak;
 pub mod piper_inference;
 pub mod server;

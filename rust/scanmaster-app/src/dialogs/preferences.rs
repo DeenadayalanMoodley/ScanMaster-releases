@@ -773,6 +773,10 @@ pub(crate) fn refill_engine_combo(hwnd: HWND, select: Option<String>) {
         .into_iter()
         .map(|(id, label)| (id.to_string(), label.to_string()))
         .collect();
+    // Installed engine programs from the add-on catalog (Phonon, ...); Kokoro, Piper and Supertonic are above.
+    if let Ok(paths) = crate::app_paths_for_dialogs() {
+        choices.extend(crate::engine_host::catalog_only_engines(&paths.home_directory.to_string_lossy()));
+    }
     choices.extend(crate::cloud_tts::providers().into_iter().map(|p| (p.engine(), format!("Cloud: {}", p.name))));
     unsafe {
         let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));

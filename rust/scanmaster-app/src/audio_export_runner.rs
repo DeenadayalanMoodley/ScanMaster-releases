@@ -298,6 +298,10 @@ impl RenderContext {
                 }
                 crate::speech_manager::join_parts(&parts, |t| model.synthesize(t, rate))?
             }
+            engine if crate::engine_host::is_host_engine(engine) => {
+                let voice = crate::speech_manager::hosted_voice(&self.home_dir, engine, voice_id).ok_or("The speech engine program has no voices. Install it again in the Plugin Manager.")?;
+                crate::speech_manager::join_parts(&parts, |t| crate::engine_host::synthesize_timed(&self.home_dir, engine, &voice, t, rate).map(|(pcm, r, _)| (pcm, r)))?
+            }
             engine if crate::cloud_tts::is_cloud_engine(engine) => {
                 let provider = self.cloud.as_ref().ok_or("The cloud voice provider is not set up any more. Set it up in Preferences, Cloud TTS.")?;
                 let voice = crate::cloud_tts::voice_or_first(provider, voice_id);
@@ -388,6 +392,7 @@ impl RenderContext {
                     if self.settings.engine == crate::lfm3_audio::ENGINE {
                         crate::lfm3_audio::set_pitch(seg_style.pitch);
                     }
+                    crate::engine_host::set_pitch(seg_style.pitch);
                     let (piece_pcm, sr) = self.render_text(piece, seg_style.voice_id.as_deref(), seg_style.rate, volume, &tags_before)?;
                     sample_rate = sr;
                     seg_pcm.extend(piece_pcm);
@@ -395,7 +400,9 @@ impl RenderContext {
                         seg_pcm.extend(silence(sample_rate, self.pause_sentence_ms as f64 / 1000.0));
                     }
                 }
-                if seg_style.pitch != 0 && self.settings.engine != crate::lfm3_audio::ENGINE {
+                let own_pitch = self.settings.engine == crate::lfm3_audio::ENGINE
+                    || (crate::engine_host::is_host_engine(&self.settings.engine) && crate::engine_host::handles_pitch(&self.home_dir, &self.settings.engine));
+                if seg_style.pitch != 0 && !own_pitch {
                     seg_pcm = scanmaster_core::pitch::shift(&seg_pcm, sample_rate, scanmaster_core::pitch::semitones_for_setting(seg_style.pitch));
                 }
                 let effects = match char_style.as_deref().and_then(|n| self.styles.get(n)) {

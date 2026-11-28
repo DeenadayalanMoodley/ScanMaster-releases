@@ -62,6 +62,7 @@ pub mod pdf_import;
 pub mod pdf_progress;
 pub mod page_reorder;
 pub mod page_setup;
+pub mod engine_settings;
 pub mod plugin_manager;
 pub mod preferences;
 pub mod provider_account_section;

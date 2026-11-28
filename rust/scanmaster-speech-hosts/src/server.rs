@@ -17,6 +17,8 @@ pub const TAG_DONE: u8 = 3;
 pub const TAG_ERROR: u8 = 4;
 /// The sample rate of the audio that follows, as decimal text; without it the audio is 24 000 Hz.
 pub const TAG_FORMAT: u8 = 7;
+/// One setting or capability of the engine (payload: `scanmaster_core::engine_options` line), after `OPTIONS`.
+pub const TAG_OPTION: u8 = 8;
 
 /// One voice an engine offers.
 #[derive(Debug, Clone)]
@@ -32,6 +34,20 @@ pub trait Engine {
     fn voices(&mut self) -> Vec<VoiceInfo>;
     /// Speaks `text`; `rate_percent` is the protocol's 50 + 15 * (-10..10). Returns mono audio and its rate.
     fn speak(&mut self, voice: &str, rate_percent: i32, text: &str) -> Result<(Vec<f32>, u32), String>;
+    /// Like `speak`, with the speech pitch (ScanMaster's -50..50). Only an engine that offers the `native-pitch`
+    /// capability is sent one; the others make no use of it.
+    fn speak_pitched(&mut self, voice: &str, rate_percent: i32, pitch: i32, text: &str) -> Result<(Vec<f32>, u32), String> {
+        let _ = pitch;
+        self.speak(voice, rate_percent, text)
+    }
+    /// What the user can set, and what the program can do (`OPTIONS`); none by default.
+    fn options(&mut self) -> Vec<scanmaster_core::engine_options::EngineOption> {
+        Vec::new()
+    }
+    /// Sets an option (`SET`); it applies from the next `SPEAK`.
+    fn set_option(&mut self, id: &str, _value: &str) -> Result<(), String> {
+        Err(format!("this engine has no setting called {id}"))
+    }
 }
 
 /// The command line: `--pipe <name> --models <folder> [--espeak <folder>]`.
@@ -88,9 +104,24 @@ fn serve(engine: &mut dyn Engine, file: &mut File) {
             }
             let _ = frame(file, TAG_DONE, b"");
         }
+        "OPTIONS" => {
+            for option in engine.options() {
+                let _ = frame(file, TAG_OPTION, option.to_line().as_bytes());
+            }
+            let _ = frame(file, TAG_DONE, b"");
+        }
+        "SET" if fields.len() >= 3 => match engine.set_option(fields[1], &unescape(fields[2])) {
+            Ok(()) => {
+                let _ = frame(file, TAG_DONE, b"");
+            }
+            Err(e) => {
+                let _ = frame(file, TAG_ERROR, e.as_bytes());
+            }
+        },
         "SPEAK" if fields.len() >= 6 => {
             let rate = fields[2].parse::<i32>().unwrap_or(50);
-            match engine.speak(fields[1], rate, &unescape(&fields[5..].join("\t"))) {
+            let pitch = fields[3].parse::<i32>().unwrap_or(0);
+            match engine.speak_pitched(fields[1], rate, pitch, &unescape(&fields[5..].join("\t"))) {
                 Ok((pcm, sample_rate)) => {
                     let bytes: Vec<u8> = pcm.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
                     let _ = frame(file, TAG_FORMAT, sample_rate.to_string().as_bytes());
