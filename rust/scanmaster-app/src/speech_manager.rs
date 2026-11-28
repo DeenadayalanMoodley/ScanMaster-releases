@@ -2527,7 +2527,7 @@ pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
     // Voices of the installed engine programs from the add-on catalog.
     if let Ok(paths) = crate::app_paths_for_dialogs() {
         let home = paths.home_directory.to_string_lossy().into_owned();
-        for (engine, name) in crate::engine_host::ready_engines(&home) {
+        for (engine, name) in crate::engine_host::catalog_only_engines(&home) {
             for v in crate::engine_host::voices(&home, &engine) {
                 out.push((format!("{} ({name})", v.name), v.id));
             }
@@ -2621,7 +2621,7 @@ pub(crate) fn available_engines() -> Vec<(String, String)> {
     engines.extend(crate::cloud_tts::providers().into_iter().filter(|p| p.check().is_ok()).map(|p| (p.engine(), p.name)));
     // Engine programs from the add-on catalog that are installed.
     if let Ok(paths) = crate::app_paths_for_dialogs() {
-        engines.extend(crate::engine_host::ready_engines(&paths.home_directory.to_string_lossy()));
+        engines.extend(crate::engine_host::catalog_only_engines(&paths.home_directory.to_string_lossy()));
     }
     engines
 }

@@ -307,6 +307,9 @@ impl RenderContext {
                 let voice = crate::cloud_tts::voice_or_first(provider, voice_id);
                 crate::speech_manager::join_parts(&parts, |t| crate::cloud_tts::synthesize_cached(provider, &voice, t, rate))?
             }
+            // An engine this export has no way to speak with is said, not handed to Windows speech with a voice it
+            // does not have (which failed with an error that told nothing).
+            other if other != "sapi5" && !other.is_empty() => return Err(format!("Save as Audio cannot use the speech engine \"{other}\". Choose another engine.")),
             _ => {
                 // SAPI applies the volume itself.
                 let wav = if tagged {
@@ -1337,6 +1340,64 @@ mod pan_tests {
             r += samples[f * 2 + 1].abs();
         }
         (l, r)
+    }
+
+    /// Save as Audio and a DAISY book with every engine that is set up beside the test program (a `speech` folder
+    /// next to it, with the engine programs and models; see `phonon_import` for Phonon). Prints what each does.
+    ///   cargo test -p scanmaster-app live_export_every_engine -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs the speech engines installed beside the test program"]
+    fn live_export_every_engine() {
+        use scanmaster_core::audio_export::{AudioExportPriority, AudioFormat, AudioSplitMode};
+        let home = crate::app_paths_for_dialogs().unwrap().home_directory.to_string_lossy().into_owned();
+        if let Ok(addon) = std::env::var("SM_PHONON_ADDON") {
+            let n = crate::phonon_import::import_addon(&home, Path::new(&addon), |_| {}).unwrap();
+            println!("imported {n} Phonon files");
+        }
+        let mut doc = Document::default();
+        doc.metadata.title = "Export test".into();
+        doc.pages.push(Default::default());
+        for text in ["This is the first paragraph of the export test. It has two sentences.", "And this is the second paragraph."] {
+            doc.pages[0].blocks.push(Block { runs: vec![scanmaster_core::Run { text: text.into(), ..Default::default() }], ..Default::default() });
+        }
+        let mut engines: Vec<String> = crate::speech_manager::available_engines().into_iter().map(|(id, _)| id).collect();
+        if let Ok(only) = std::env::var("SM_ENGINES") {
+            engines = only.split(',').map(str::to_string).collect();
+        }
+        println!("engines: {engines:?}");
+        let out = std::env::temp_dir().join(format!("sm_export_{}", std::process::id()));
+        std::fs::create_dir_all(&out).unwrap();
+        let mut failed = Vec::new();
+        for engine in engines {
+            let voice_id = crate::speech_manager::voices_for_engine(&engine).first().map(|(_, id)| id.clone());
+            let settings = AudioRenderSettings {
+                format: AudioFormat::Wav,
+                split_mode: AudioSplitMode::SingleFile,
+                heading_level: 1,
+                pages_per_file: 10,
+                engine: engine.clone(),
+                voice_id: voice_id.clone(),
+                rate: 0,
+                volume: 100,
+                bitrate: "64k".into(),
+                priority: AudioExportPriority::Normal,
+                use_per_style: false,
+                profile_id: None,
+            };
+            let cancel = AtomicBool::new(false);
+            let safe = engine.replace(':', "_");
+            let file = out.join(format!("{safe}.wav"));
+            let audio = render_document_to_audio(&doc, &settings, AudioOutputTarget::SingleFile(file.clone()), &cancel, &|_, _| {});
+            let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+            let book_dir = out.join(format!("{safe}_daisy"));
+            let book = render_talking_book(&doc, &settings, scanmaster_core::talking_book::BookKind::Daisy202, &book_dir, &cancel, &|_, _| {});
+            println!("EXPORT {engine} (voice {voice_id:?}): audio {:?} ({size} bytes); daisy {}", audio, match &book { Ok(_) => format!("ok, {} files", std::fs::read_dir(&book_dir).map(|d| d.count()).unwrap_or(0)), Err(e) => format!("ERROR {e}") });
+            if audio.is_err() || size < 10_000 || book.is_err() {
+                failed.push(engine);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&out);
+        assert!(failed.is_empty(), "failed: {failed:?}");
     }
 
     /// With the real Windows voice: two speakers, one all left, one all right, come out in different channels.
