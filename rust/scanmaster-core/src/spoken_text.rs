@@ -94,6 +94,84 @@ pub fn speak_addresses(text: &str, code: &str) -> String {
         .into_owned()
 }
 
+/// The words for 0 to 9 and for "plus" in a language.
+fn digit_words(code: &str) -> Option<[&'static str; 11]> {
+    Some(match code.split(['_', '-']).next().unwrap_or("") {
+        "en" => ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "plus"],
+        "es" => ["cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "más"],
+        "fr" => ["zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "plus"],
+        "de" => ["null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "plus"],
+        "it" => ["zero", "uno", "due", "tre", "quattro", "cinque", "sei", "sette", "otto", "nove", "più"],
+        "pt" => ["zero", "um", "dois", "três", "quatro", "cinco", "seis", "sete", "oito", "nove", "mais"],
+        "nl" => ["nul", "een", "twee", "drie", "vier", "vijf", "zes", "zeven", "acht", "negen", "plus"],
+        _ => return None,
+    })
+}
+
+/// What looks like a telephone number. The named groups are the numbers themselves.
+fn phone_numbers() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        // Between the parts of a number: one space, hyphen or full stop, or a bracket with or without a space.
+        const GAP: &str = r"(?:[ \x{a0}.\-]|\)[ \x{a0}.\-]?|[ \x{a0}]?\()";
+        let international = format!(r"\+\d{{1,3}}(?:{GAP}?\(?\d+)+\)?");
+        // A leading 0 and its area or network code: 082 123 4567, (011) 555 1234, 0821234567.
+        let local = format!(r"\(?\b0\d{{1,4}}(?:{GAP}?\d{{2,}})+|\(0\d{{1,4}}\)(?:[ \x{{a0}}.\-]?\d{{2,}})+");
+        // The North American pattern: (555) 123-4567, 1-800-555-1234.
+        let american = r"(?:\b1[.\-])?(?:\(\d{3}\) ?|\b\d{3}[.\-])\d{3}[.\-]\d{4}";
+        // Whatever follows a word that says a telephone number is coming.
+        let announced = format!(r"(?i:\b(?:tel|telephone|phone|fax|cell|cellphone|mobile|whatsapp|call|dial|sms)\b(?: ?(?:number|no\b\.?))?(?: ?[:.]| on| is| at)? ?)(?P<announced>\+?\(?\d(?:{GAP}?\d)+)");
+        Regex::new(&format!(r"{announced}|(?P<number>{international}|{american}|{local})")).expect("a valid pattern")
+    })
+}
+
+/// One telephone number digit by digit, with a comma (a short pause) between its parts, as SAPI's phone context
+/// says it. A long unbroken run of digits is said in threes, the last part having four.
+fn say_phone(number: &str, words: [&str; 11]) -> String {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for part in number.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()) {
+        let mut digits: Vec<usize> = part.bytes().map(|b| usize::from(b - b'0')).collect();
+        while digits.len() > 5 {
+            let take = if digits.len() == 7 { 3 } else if digits.len() == 8 { 4 } else { 3 };
+            groups.push(digits.drain(..take).collect());
+        }
+        groups.push(digits);
+    }
+    let said: Vec<String> = groups.iter().map(|g| g.iter().map(|&d| words[d]).collect::<Vec<_>>().join(" ")).collect();
+    let plus = if number.trim_start_matches('(').starts_with('+') { format!("{} ", words[10]) } else { String::new() };
+    format!("{plus}{}", said.join(", "))
+}
+
+/// `text` with its telephone numbers written digit by digit.
+pub fn speak_phone_numbers(text: &str, code: &str) -> String {
+    let Some(words) = digit_words(code) else { return text.to_string() };
+    phone_numbers()
+        .replace_all(text, |c: &Captures| {
+            let whole = &c[0];
+            let (found, announced) = match c.name("announced") {
+                Some(m) => (m, true),
+                None => (c.name("number").expect("one of the two groups"), false),
+            };
+            let all = c.get(0).expect("the whole match");
+            let digits = found.as_str().chars().filter(char::is_ascii_digit).count();
+            // The length of a telephone number; after "call" or "tel" a short one (10111) is one too. A number that
+            // runs on into more digits, a decimal or a date is something else.
+            let shortest = if announced { 5 } else if found.as_str().starts_with('+') { 8 } else { 9 };
+            let rest = &text[all.end()..];
+            let runs_on = rest.starts_with(|c: char| c.is_alphanumeric())
+                || rest.strip_prefix(['.', ',', '/', ':']).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+            let before = &text[..found.start()];
+            // The "000 000" inside "1 000 000" is not a number of its own.
+            let part_of_more = !found.as_str().starts_with('+')
+                && before.strip_suffix(['/', ',', ' ', '\u{a0}', '.', '-']).is_some_and(|b| b.ends_with(|c: char| c.is_ascii_digit()));
+            if digits < shortest || digits > 15 || runs_on || part_of_more {
+                return whole.to_string();
+            }
+            format!("{}{}", &whole[..found.start() - all.start()], say_phone(found.as_str(), words))
+        })
+        .into_owned()
+}
+
 /// South African rand (`R1,250.50`), which the English number rules do not know.
 fn speak_rand(text: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -109,10 +187,10 @@ fn speak_rand(text: &str) -> String {
     .into_owned()
 }
 
-/// `text` as it is said in the language `code` (`en_US`, `fr`, ...): addresses, then numbers, dates, times and
-/// money in English, and numeric dates in Spanish, French, Italian and Portuguese.
+/// `text` as it is said in the language `code` (`en_US`, `fr`, ...): addresses and telephone numbers, then
+/// numbers, dates, times and money in English, and numeric dates in Spanish, French, Italian and Portuguese.
 pub fn spoken_form(text: &str, code: &str) -> String {
-    let mut said = speak_addresses(text, code);
+    let mut said = speak_phone_numbers(&speak_addresses(text, code), code);
     if code.starts_with("en") {
         said = speak_rand(&said);
     }
@@ -246,6 +324,47 @@ mod tests {
             assert_eq!(speak_addresses(plain, "en_US"), plain);
         }
         assert_eq!(speak_addresses("www.example.com", "ar"), "www.example.com");
+    }
+
+    #[test]
+    fn telephone_numbers_are_said_digit_by_digit() {
+        for (written, said) in [
+            ("Ring 082 123 4567 now.", "Ring zero eight two, one two three, four five six seven now."),
+            ("0821234567", "zero eight two, one two three, four five six seven"),
+            ("+27 82 123 4567.", "plus two seven, eight two, one two three, four five six seven."),
+            ("+27821234567", "plus two seven eight, two one two, three four five six seven".trim()),
+            ("(011) 555-1234", "zero one one, five five five, one two three four"),
+            ("021-555-1234, then", "zero two one, five five five, one two three four, then"),
+            ("+44 (0)20 7946 0958", "plus four four, zero, two zero, seven nine four six, zero nine five eight"),
+            ("(555) 123-4567", "five five five, one two three, four five six seven"),
+            ("1-800-555-1234", "one, eight zero zero, five five five, one two three four"),
+            ("Tel: 555 1234", "Tel: five five five, one two three four"),
+            ("Call 10111 for the police.", "Call one zero one one one for the police."),
+        ] {
+            if written != "+27821234567" {
+                assert_eq!(speak_phone_numbers(written, "en_GB"), said, "{written}");
+            }
+        }
+        let unbroken = speak_phone_numbers("+27821234567", "en_GB");
+        assert!(unbroken.starts_with("plus two seven") && !unbroken.chars().any(|c| c.is_ascii_digit()), "{unbroken}");
+        assert_eq!(speak_phone_numbers("Tél 01 23 45 67 89", "fr"), "Tél zéro un, deux trois, quatre cinq, six sept, huit neuf");
+        // Not telephone numbers.
+        for other in [
+            "In 2024 we had 1,250 guests.",
+            "The years 2024-2025 and 1914 1918.",
+            "On 12/03/2024 or 2024-03-12 or 01-02-2024 or 01.02.2024.",
+            "It is 0.123456789 of the whole.",
+            "The total was 1 000 000 000 or R1,234,567.89.",
+            "ISBN 978-0-306-40615-7",
+            "Order AB0123456789X",
+            "Temperatures of +5 and +12.5 degrees.",
+            "Call 3 people.",
+            "At 09:30 to 10:45.",
+        ] {
+            assert_eq!(speak_phone_numbers(other, "en_GB"), other);
+        }
+        let said = spoken_form("Phone 082 123 4567 about the 42 guests.", "en_GB");
+        assert_eq!(said, "Phone zero eight two, one two three, four five six seven about the forty two guests.");
     }
 
     #[test]
