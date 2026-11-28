@@ -28,10 +28,15 @@ fn addresses() -> &'static Regex {
     })
 }
 
-/// Letters said one at a time: `www` as "w w w".
+/// Letters said one at a time: `uk` as "u k".
 fn spelled(word: &str) -> String {
     word.chars().map(String::from).collect::<Vec<_>>().join(" ")
 }
+
+/// "www" in English, spelled so that LFM3 says "double u" three times without a
+/// break inside each one. "w w w" and "double u" both pause there; this spelling
+/// was picked by ear.
+const ENGLISH_WWW: &str = "dubbelyoo dubbelyoo dubbelyoo";
 
 /// One address as it is said.
 fn say_address(address: &str, words: [&str; 4], english: bool) -> String {
@@ -43,8 +48,10 @@ fn say_address(address: &str, words: [&str; 4], english: bool) -> String {
             return;
         }
         let lower = word.to_lowercase();
+        if english && lower == "www" {
+            out.push(ENGLISH_WWW.to_string());
         // Abbreviations nobody says as a word.
-        if matches!(lower.as_str(), "www" | "http" | "https" | "ftp" | "za" | "uk" | "au" | "nz" | "io") {
+        } else if matches!(lower.as_str(), "www" | "http" | "https" | "ftp" | "za" | "uk" | "au" | "nz" | "io") {
             out.push(spelled(&lower));
         } else {
             out.push(word.clone());
@@ -342,7 +349,7 @@ mod tests {
     fn web_and_email_addresses_are_said_symbol_by_symbol() {
         assert_eq!(
             speak_addresses("Visit https://www.example.com/path today.", "en_US"),
-            "Visit h t t p s colon slash slash w w w dot example dot com slash path today."
+            "Visit h t t p s colon slash slash dubbelyoo dubbelyoo dubbelyoo dot example dot com slash path today."
         );
         assert_eq!(speak_addresses("Write to john.doe@example.co.za.", "en_GB"), "Write to john dot doe at example dot co dot z a.");
         assert_eq!(speak_addresses("See my-site.org/a_b?x=1", "en_US"), "See my dash site dot org slash a underscore b question mark x equals 1");
@@ -352,6 +359,14 @@ mod tests {
             assert_eq!(speak_addresses(plain, "en_US"), plain);
         }
         assert_eq!(speak_addresses("www.example.com", "ar"), "www.example.com");
+    }
+
+    #[test]
+    fn a_dictionary_word_inside_a_web_address_is_kept() {
+        use crate::pronunciation::{Entry, Rules, GLOBAL};
+        let entry = Entry { scope: GLOBAL.into(), word: "packtpub".into(), replacement: "Packt Pub".into() };
+        let said = Rules::for_voice(&[entry], "sapi5", "x").apply("See www.packtpub.com today.");
+        assert_eq!(spoken_form(&said, "en_GB"), "See dubbelyoo dubbelyoo dubbelyoo dot Packt Pub dot com today.");
     }
 
     #[test]
@@ -419,7 +434,7 @@ mod tests {
         use crate::pronunciation::original_position;
         let text = "We had 42 guests at www.example.com on Friday.";
         let (said, edits) = spoken_form_mapped(text, "en_GB");
-        assert_eq!(said, "We had forty two guests at w w w dot example dot com on Friday.");
+        assert_eq!(said, "We had forty two guests at dubbelyoo dubbelyoo dubbelyoo dot example dot com on Friday.");
         for word in ["We", "had", "guests", "on", "Friday"] {
             assert_eq!(original_position(&edits, said.find(word).unwrap()), text.find(word).unwrap(), "{word}");
         }
