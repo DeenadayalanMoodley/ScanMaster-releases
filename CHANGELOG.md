@@ -5,6 +5,14 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.61.0] - 2026-11-30
+
+### Added
+
+- **A stopped audio export now carries on where it stopped.** The finished parts of Save as Audio, batch audio and talking books are kept until the export works. After a crash, a restart, an error (such as the drive being saved to going away) or Cancel, export the same document again with the same voice settings: only the rest is made. Before this, many hours of audio could be lost. The parts are kept on this computer, not on the USB drive of a portable copy, for up to 30 days.
+- A cancelled or failed export now says that the finished audio is kept.
+- Long exports record their progress in the log every 100 parts.
+
 ## [2.60.3] - 2026-11-28
 
 ### Fixed
