@@ -7822,11 +7822,11 @@ fn do_save_as_audio(hwnd: HWND) {
             Err(e) if e == "cancelled" => {
                 scanmaster_core::logging::log_warn("AudioExport", "Cancelled");
                 let kept = if is_folder && target.is_dir() { format!("\nFiles finished before that are in:\n{}", target.display()) } else { " No audio file was made.".to_string() };
-                dialogs::pdf_progress::FinishOutcome::Done(format!("The export was cancelled.{kept}"))
+                dialogs::pdf_progress::FinishOutcome::Done(format!("The export was cancelled.{kept}{}", audio_export_runner::kept_parts_note()))
             }
             Err(e) => {
                 scanmaster_core::logging::log_warn("AudioExport", &format!("Failed: {e}"));
-                dialogs::pdf_progress::FinishOutcome::Failed(e)
+                dialogs::pdf_progress::FinishOutcome::Failed(format!("{e}{}", audio_export_runner::kept_parts_note()))
             }
         };
         dialogs::pdf_progress::report_finished(progress_hwnd_raw, outcome);

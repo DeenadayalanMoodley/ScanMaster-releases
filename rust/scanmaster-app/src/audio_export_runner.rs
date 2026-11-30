@@ -46,6 +46,7 @@ use scanmaster_core::audio_export::{
     AudioChapter, AudioExportPriority, AudioFormat, AudioSplitMode,
 };
 use scanmaster_core::dom::{Block, Document};
+use scanmaster_core::export_parts::PartStore;
 
 /// Fixed rendering settings for one export/batch run - built from
 /// `dialogs::audio_export::AudioExportChoice`, kept as a separate,
@@ -167,6 +168,51 @@ struct RenderContext {
     stereo: bool,
     /// The cloud provider when the engine is one (Preferences > Cloud TTS).
     cloud: Option<scanmaster_core::cloud_tts::CloudProvider>,
+    /// Finished pieces, kept until the whole export works, so a stopped export
+    /// carries on (`None` if there is nowhere to keep them).
+    parts: Option<PartStore>,
+    /// Everything but the text that changes how a piece sounds.
+    sound: String,
+    /// This export's pieces, removed once it has worked.
+    part_keys: Mutex<Vec<String>>,
+    /// How many pieces came from an earlier export that stopped.
+    reused: AtomicUsize,
+}
+
+/// Raised when a change to ScanMaster makes pieces kept by an earlier version
+/// wrong to use.
+const PART_FORMAT: &str = "1";
+
+/// How long the pieces of a stopped export are kept for it to be carried on.
+const KEEP_PARTS_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
+
+/// Where finished pieces are kept: on this computer's own disk, even for a
+/// copy of ScanMaster run from a removable drive, which can go away.
+fn parts_folder() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join("sm_test_audio_parts");
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("ScanMaster")
+        .join("audio-parts")
+}
+
+/// How many pieces the last export took from an earlier one.
+#[cfg(test)]
+static PARTS_REUSED: AtomicUsize = AtomicUsize::new(0);
+
+/// How many finished pieces the last export that did not work left kept.
+pub(crate) static PARTS_KEPT: AtomicUsize = AtomicUsize::new(0);
+
+/// What to tell someone whose export stopped, if anything was kept.
+pub(crate) fn kept_parts_note() -> &'static str {
+    if PARTS_KEPT.load(Ordering::Relaxed) == 0 {
+        ""
+    } else {
+        "\n\nThe audio already made is kept for 30 days. To carry on from there, export the same document again with the same voice and speed."
+    }
 }
 
 impl RenderContext {
@@ -200,9 +246,78 @@ impl RenderContext {
         let profile_id = settings.profile_id;
         let stereo = profile_pan != 0.0 || styles.values().any(|s| s.pan != 0.0);
         let cloud = crate::cloud_tts::provider_for_engine(&settings.engine);
+        let parts = PartStore::new(parts_folder()).map_err(|e| scanmaster_core::logging::log_warn("AudioExport", &format!("Pieces cannot be kept for carrying on: {e}"))).ok();
+        if let Some(parts) = &parts {
+            parts.prune(KEEP_PARTS_FOR);
+        }
+        let mut pronunciations: Vec<String> = db.as_ref().and_then(|db| db.all_pronunciation_entries().ok()).unwrap_or_default().iter().map(|e| format!("{e:?}")).collect();
+        pronunciations.sort();
+        let sorted_styles: std::collections::BTreeMap<_, _> = styles.iter().collect();
+        let sound = format!(
+            "{PART_FORMAT}|{}|{:?}|{}|{}|{}|{profile_effects:?}|{pause_sentence_ms}|{pause_paragraph_ms}|{profile_pan}|{stereo}|{sorted_styles:?}|{pronunciations:?}|{cloud:?}",
+            settings.engine, settings.voice_id, settings.rate, settings.volume, settings.profile_id.is_some(),
+        );
+        PARTS_KEPT.store(0, Ordering::Relaxed);
         Self {
+            parts, sound, part_keys: Default::default(), reused: Default::default(),
             settings, home_dir, neural: Mutex::new(Default::default()), profile_id, styles, engine_voices,
             profile_effects, pause_sentence_ms, pause_paragraph_ms, profile_pan, stereo, cloud,
+        }
+    }
+
+    /// What a piece of audio is kept under: its words, who says each, and
+    /// how everything sounds.
+    fn part_key(&self, chapter: &AudioChapter) -> String {
+        let blocks: Vec<String> = chapter
+            .blocks
+            .iter()
+            .map(|b| format!("{:?}|{:?}|{:?}|{:?}", b.block_kind, b.style, block_text(b), self.char_segments(b)))
+            .collect();
+        let mut inputs = vec![self.sound.as_str()];
+        inputs.extend(blocks.iter().map(String::as_str));
+        scanmaster_core::export_parts::key(&inputs)
+    }
+
+    /// One part's audio at `temp_wav`: kept from an earlier export that
+    /// stopped, or rendered now and kept.
+    fn render_part(&self, chapter: &AudioChapter, temp_wav: PathBuf, cancel: &AtomicBool) -> Result<RenderedChapter, String> {
+        let key = self.parts.as_ref().map(|_| self.part_key(chapter));
+        if let (Some(parts), Some(key)) = (&self.parts, &key) {
+            self.part_keys.lock().unwrap().push(key.clone());
+            if let Some(info) = parts.fetch(key, &temp_wav) {
+                self.reused.fetch_add(1, Ordering::Relaxed);
+                return Ok(RenderedChapter { title: chapter.title.clone(), temp_wav, duration_secs: info.duration_secs, sample_rate: info.sample_rate });
+            }
+        }
+        let (samples, sample_rate, channels) = self.render_chapter(chapter, cancel)?;
+        let duration_secs = samples.len() as f64 / (sample_rate.max(1) as f64 * channels as f64);
+        // Not written over: it may be another name for a kept piece.
+        let _ = std::fs::remove_file(&temp_wav);
+        std::fs::write(&temp_wav, scanmaster_core::audio_export::write_wav_channels(&samples, sample_rate, channels)).map_err(|e| e.to_string())?;
+        if let (Some(parts), Some(key)) = (&self.parts, &key) {
+            if let Err(e) = parts.keep(key, &temp_wav) {
+                scanmaster_core::logging::log_warn("AudioExport", &format!("A piece could not be kept for carrying on: {e}"));
+            }
+        }
+        Ok(RenderedChapter { title: chapter.title.clone(), temp_wav, duration_secs, sample_rate })
+    }
+
+    /// The pieces go once the export has worked; otherwise they stay.
+    fn finish_parts(&self, worked: bool) {
+        let reused = self.reused.load(Ordering::Relaxed);
+        #[cfg(test)]
+        PARTS_REUSED.store(reused, Ordering::Relaxed);
+        if reused > 0 {
+            scanmaster_core::logging::log_info("AudioExport", &format!("{reused} part(s) came from an earlier export that stopped"));
+        }
+        let Some(parts) = &self.parts else { return };
+        let keys = self.part_keys.lock().unwrap();
+        if worked {
+            parts.forget(keys.iter());
+        } else {
+            let kept = keys.iter().filter(|k| parts.has(k)).count();
+            PARTS_KEPT.store(kept, Ordering::Relaxed);
+            scanmaster_core::logging::log_info("AudioExport", &format!("{kept} finished part(s) kept to carry on from"));
         }
     }
 
@@ -497,18 +612,17 @@ fn render_chapters_parallel(
                     let i = next_index.fetch_add(1, Ordering::Relaxed);
                     if i >= total { break; }
                     let chapter = &chapters[i];
-                    let result = ctx.render_chapter(chapter, cancel).and_then(|(samples, sample_rate, channels)| {
-                        let duration_secs = samples.len() as f64 / (sample_rate.max(1) as f64 * channels as f64);
-                        let temp_wav = temp_dir.join(format!("chapter_{i:04}.wav"));
-                        std::fs::write(&temp_wav, scanmaster_core::audio_export::write_wav_channels(&samples, sample_rate, channels)).map_err(|e| e.to_string())?;
-                        Ok(RenderedChapter { title: chapter.title.clone(), temp_wav, duration_secs, sample_rate })
-                    });
+                    let result = ctx.render_part(chapter, temp_dir.join(format!("chapter_{i:04}.wav")), cancel);
                     if result.is_err() {
                         failed.store(true, Ordering::Relaxed);
                     }
                     *results[i].lock().unwrap() = Some(result);
                     let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
                     on_progress(done as u32, total as u32);
+                    // A long export leaves a trail in the log.
+                    if done % 100 == 0 {
+                        scanmaster_core::logging::log_info("AudioExport", &format!("Rendered {done} of {total} parts"));
+                    }
                     unsafe { windows::Win32::System::Com::CoUninitialize(); }
                     // Re-initialize for this worker's next iteration - a
                     // plain std::thread::scope worker keeps running the
@@ -588,6 +702,7 @@ pub(crate) fn render_document_to_audio(
     if matches!(settings.split_mode, AudioSplitMode::SeparateFilesByHeading | AudioSplitMode::SeparateFilesByPageCount) {
         let result = write_files_as_they_finish(&ctx, &chapters, settings, &output, &doc.metadata.author, &temp_dir, cancel, on_progress);
         cleanup(&temp_dir);
+        ctx.finish_parts(result.is_ok());
         log_outcome(&result);
         return result;
     }
@@ -597,17 +712,11 @@ pub(crate) fn render_document_to_audio(
     // bar standing still until the very end - with an online voice (3-6 s a
     // paragraph) that was hours with nothing to show, and looked frozen.
     let (parts, owners) = split_into_parts(&chapters, PART_BLOCKS);
-    let rendered_parts = match render_chapters_parallel(&ctx, &parts, &temp_dir, cancel, on_progress) {
-        Ok(r) => r,
-        Err(e) => { cleanup(&temp_dir); return Err(e); }
-    };
-    let rendered = match join_parts(rendered_parts, &owners, &chapters, &temp_dir) {
-        Ok(r) => r,
-        Err(e) => { cleanup(&temp_dir); return Err(e); }
-    };
-
-    let result = write_output(&rendered, settings, &output, &doc.metadata.title, &doc.metadata.author);
+    let result = render_chapters_parallel(&ctx, &parts, &temp_dir, cancel, on_progress)
+        .and_then(|rendered| join_parts(rendered, &owners, &chapters, &temp_dir))
+        .and_then(|rendered| write_output(&rendered, settings, &output, &doc.metadata.title, &doc.metadata.author));
     cleanup(&temp_dir);
+    ctx.finish_parts(result.is_ok());
     log_outcome(&result);
     result
 }
@@ -991,13 +1100,13 @@ pub(crate) fn render_talking_book(
     let temp_dir = std::env::temp_dir().join(format!("scanmaster_talking_book_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp_dir);
     std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+    let ctx = RenderContext::new(settings.clone());
     let result = (|| -> Result<String, String> {
         scanmaster_core::logging::log_info(
             "AudioExport",
             &format!("Talking book ({}): engine {}, {} paragraph(s)", kind.name(), settings.engine, items.len()),
         );
         // Every paragraph rendered on its own (several at once).
-        let ctx = RenderContext::new(settings.clone());
         let parts: Vec<AudioChapter> = items.iter().map(|(_, _, b)| AudioChapter { title: String::new(), blocks: vec![b.clone()] }).collect();
         let rendered = render_chapters_parallel(&ctx, &parts, &temp_dir, cancel, on_progress)?;
         if cancel.load(Ordering::Relaxed) {
@@ -1136,6 +1245,7 @@ pub(crate) fn render_talking_book(
         })
     })();
     let _ = std::fs::remove_dir_all(&temp_dir);
+    ctx.finish_parts(result.is_ok());
     log_outcome(&result.as_ref().map(|_| ()).map_err(Clone::clone));
     result
 }
@@ -1438,6 +1548,80 @@ mod pan_tests {
         }
         let _ = std::fs::remove_dir_all(&out);
         assert!(failed.is_empty(), "failed: {failed:?}");
+    }
+
+    /// With a real Windows voice: an export stopped by Cancel, or by the output drive going at the last step,
+    /// carries on from the pieces kept and makes the same audio as one never stopped. With `SM_CRASH_RUN` set it
+    /// only exports into that folder (kill it part-way, then run it again to see it carry on).
+    ///   cargo test -p scanmaster-app --bins a_stopped_export -- --ignored --nocapture --test-threads=1
+    #[test]
+    #[ignore = "speaks with the Windows voice"]
+    fn a_stopped_export_carries_on_where_it_stopped() {
+        use scanmaster_core::audio_export::{AudioExportPriority, AudioFormat, AudioSplitMode};
+        let mut doc = Document::default();
+        doc.metadata.title = "Resume test".into();
+        doc.pages.push(Default::default());
+        for n in 0..36 {
+            let text = format!("This is paragraph {n} of the test of carrying on.");
+            doc.pages[0].blocks.push(Block { runs: vec![scanmaster_core::Run { text, ..Default::default() }], ..Default::default() });
+        }
+        let settings = AudioRenderSettings {
+            format: AudioFormat::Wav,
+            split_mode: AudioSplitMode::SingleFile,
+            heading_level: 1,
+            pages_per_file: 10,
+            engine: "sapi5".into(),
+            voice_id: std::env::var("SM_VOICE").ok(),
+            rate: 3,
+            volume: 100,
+            bitrate: "64k".into(),
+            priority: AudioExportPriority::VeryLow,
+            use_per_style: false,
+            profile_id: None,
+        };
+        let export = |to: &Path, cancel: &AtomicBool, after: u32| {
+            let on_progress = |done: u32, _: u32| {
+                println!("part {done}");
+                if done >= after {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            };
+            render_document_to_audio(&doc, &settings, AudioOutputTarget::SingleFile(to.to_path_buf()), cancel, &on_progress)
+        };
+        let kept = || std::fs::read_dir(parts_folder()).map(|d| d.count()).unwrap_or(0);
+        if let Ok(folder) = std::env::var("SM_CRASH_RUN") {
+            let before = kept();
+            let result = export(&Path::new(&folder).join("crash.wav"), &AtomicBool::new(false), u32::MAX);
+            println!("CRASH RUN: {before} piece(s) kept before, {} reused, {result:?}, {} kept after", PARTS_REUSED.load(Ordering::Relaxed), kept());
+            return;
+        }
+        let out = std::env::temp_dir().join(format!("sm_resume_{}", std::process::id()));
+        std::fs::create_dir_all(&out).unwrap();
+        let _ = std::fs::remove_dir_all(parts_folder());
+
+        // Never stopped: the audio to match.
+        export(&out.join("whole.wav"), &AtomicBool::new(false), u32::MAX).unwrap();
+        let whole = std::fs::read(out.join("whole.wav")).unwrap();
+        assert_eq!(kept(), 0, "nothing kept after an export that worked");
+
+        // Cancelled after five parts of twelve.
+        assert_eq!(export(&out.join("a.wav"), &AtomicBool::new(false), 5), Err("cancelled".to_string()));
+        let after_cancel = kept();
+        assert!((5..12).contains(&after_cancel), "{after_cancel}");
+        assert_eq!(PARTS_KEPT.load(Ordering::Relaxed), after_cancel);
+        assert!(!kept_parts_note().is_empty());
+
+        // All rendered, but the output cannot be written.
+        let gone = out.join("no such folder").join("b.wav");
+        assert!(export(&gone, &AtomicBool::new(false), u32::MAX).is_err());
+        assert_eq!(kept(), 12, "every piece kept");
+
+        // Carried on: the same audio, and the pieces are gone.
+        export(&out.join("c.wav"), &AtomicBool::new(false), u32::MAX).unwrap();
+        assert_eq!(PARTS_REUSED.load(Ordering::Relaxed), 12);
+        assert!(std::fs::read(out.join("c.wav")).unwrap() == whole, "the same audio as an export never stopped");
+        assert_eq!(kept(), 0);
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     /// With the real Windows voice: two speakers, one all left, one all right, come out in different channels.

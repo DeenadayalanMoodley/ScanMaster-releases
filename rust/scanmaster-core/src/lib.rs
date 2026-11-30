@@ -30,6 +30,7 @@ pub mod cloud_tts;
 pub mod daisy;
 pub mod download_verify;
 pub mod engine_options;
+pub mod export_parts;
 pub mod html;
 pub mod image_classes;
 pub mod kokoro;
