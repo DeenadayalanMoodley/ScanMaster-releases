@@ -92,6 +92,11 @@ try {
   Check 'saved with one header row' ((Rows (($html -split '</thead>')[0])) -eq 1 -and $html -match '</thead>') $html
   1..4 | ForEach-Object { Command 1101 }
   Check 'undone to the start: 2x2, then not inserting outside the table' ((Grid-Size) -eq '2x2') (Grid-Size)
+  Command 1343                    # cell, shift right: the full row needs one more column
+  Check 'cell shifted right: 2x3' ((Grid-Size) -eq '2x3') (Grid-Size)
+  Command 1101
+  Command 1344                    # a header cell is not shifted down
+  Check 'header cell not shifted down: 2x2' ((Grid-Size) -eq '2x2') (Grid-Size)
 } finally {
   if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
   Get-Process ScanMaster -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst*" } | Stop-Process -Force

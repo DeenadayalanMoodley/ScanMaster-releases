@@ -343,17 +343,32 @@ pub(crate) enum TableInsert {
     RowsBelow = 2,
     ColumnsLeft = 3,
     ColumnsRight = 4,
+    CellsRight = 5,
+    CellsDown = 6,
 }
 
 impl TableInsert {
-    /// What is said once `count` went in, with the cursor now in `cell`:
-    /// "Row inserted above. Age: blank, row 2, column 2. The table has 4 rows."
-    pub(crate) fn announcement(self, count: i32, cell: &TableCell) -> String {
+    /// What is said once `count` went in, with the cursor now in `cell`;
+    /// `before` is the table's (rows, columns) before it:
+    /// "Row inserted below. Age: blank, row 3, column 2. The table has 4 rows."
+    pub(crate) fn announcement(self, count: i32, cell: &TableCell, before: (i32, i32)) -> String {
+        if matches!(self, TableInsert::CellsRight | TableInsert::CellsDown) {
+            let what = if count == 1 { "Cell".to_string() } else { format!("{count} cells") };
+            let way = if self == TableInsert::CellsRight { "right" } else { "down" };
+            let grown = if cell.columns > before.1 {
+                format!(" A column was added at the end; the table has {} columns.", cell.columns)
+            } else if cell.rows > before.0 {
+                format!(" A row was added at the end; the table has {} rows.", cell.rows)
+            } else {
+                String::new()
+            };
+            return format!("{what} inserted, cells moved {way}. {}.{grown}", cell.describe());
+        }
         let (one, many, place, line, total) = match self {
             TableInsert::RowsAbove => ("Row", "rows", "above", "rows", cell.rows),
             TableInsert::RowsBelow => ("Row", "rows", "below", "rows", cell.rows),
             TableInsert::ColumnsLeft => ("Column", "columns", "to the left", "columns", cell.columns),
-            TableInsert::ColumnsRight => ("Column", "columns", "to the right", "columns", cell.columns),
+            _ => ("Column", "columns", "to the right", "columns", cell.columns),
         };
         let what = if count == 1 { one.to_string() } else { format!("{count} {many}") };
         let header = if matches!(self, TableInsert::RowsAbove | TableInsert::RowsBelow) && cell.row < cell.header_rows {
@@ -362,6 +377,16 @@ impl TableInsert {
             ""
         };
         format!("{what} inserted {place}.{header} {}. The table has {total} {line}.", cell.describe())
+    }
+
+    /// Why nothing went in (`count` from the editor is not above 0).
+    pub(crate) fn refusal(count: i32) -> &'static str {
+        match count {
+            -1 => "The document is read-only.",
+            -2 => "Merged cells are in the way. A cell can't be inserted here.",
+            -3 => "A header cell can't be moved down. Use Insert Rows Above or Below.",
+            _ => "Not in a table. Move the cursor into a table cell first.",
+        }
     }
 }
 
@@ -2236,11 +2261,11 @@ mod table_insert_tests {
     #[test]
     fn an_inserted_row_is_said_with_its_place_and_the_new_size() {
         assert_eq!(
-            TableInsert::RowsAbove.announcement(1, &cell(1, 1, 1, "Age")),
+            TableInsert::RowsAbove.announcement(1, &cell(1, 1, 1, "Age"), (3, 3)),
             "Row inserted above. Age: blank, row 2, column 2. The table has 4 rows."
         );
         assert_eq!(
-            TableInsert::RowsBelow.announcement(2, &cell(2, 0, 1, "Name")),
+            TableInsert::RowsBelow.announcement(2, &cell(2, 0, 1, "Name"), (2, 3)),
             "2 rows inserted below. Name: blank, row 3, column 1. The table has 4 rows."
         );
     }
@@ -2248,16 +2273,31 @@ mod table_insert_tests {
     #[test]
     fn a_new_header_row_says_so_and_columns_count_columns() {
         assert_eq!(
-            TableInsert::RowsAbove.announcement(1, &cell(0, 0, 2, "")),
+            TableInsert::RowsAbove.announcement(1, &cell(0, 0, 2, ""), (3, 3)),
             "Row inserted above. Header row. blank, row 1, column 1. The table has 4 rows."
         );
         assert_eq!(
-            TableInsert::ColumnsLeft.announcement(1, &cell(0, 1, 1, "")),
+            TableInsert::ColumnsLeft.announcement(1, &cell(0, 1, 1, ""), (4, 2)),
             "Column inserted to the left. blank, row 1, column 2. The table has 3 columns."
         );
         assert_eq!(
-            TableInsert::ColumnsRight.announcement(2, &cell(1, 2, 1, "")),
+            TableInsert::ColumnsRight.announcement(2, &cell(1, 2, 1, ""), (4, 1)),
             "2 columns inserted to the right. blank, row 2, column 3. The table has 3 columns."
         );
+    }
+
+    #[test]
+    fn inserted_cells_say_which_way_the_rest_went_and_what_grew() {
+        assert_eq!(
+            TableInsert::CellsRight.announcement(1, &cell(1, 0, 1, "Name"), (4, 2)),
+            "Cell inserted, cells moved right. Name: blank, row 2, column 1. A column was added at the end; the table has 3 columns."
+        );
+        assert_eq!(
+            TableInsert::CellsDown.announcement(2, &cell(1, 0, 1, "Name"), (4, 3)),
+            "2 cells inserted, cells moved down. Name: blank, row 2, column 1."
+        );
+        assert!(TableInsert::refusal(0).starts_with("Not in a table."));
+        assert!(TableInsert::refusal(-2).starts_with("Merged cells"));
+        assert!(TableInsert::refusal(-3).starts_with("A header cell"));
     }
 }

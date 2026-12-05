@@ -2289,6 +2289,46 @@ void copyCellLook(const QTextTableCell& from, QTextTableCell to)
     if (!look.isEmpty()) target.mergeBlockCharFormat(look);
 }
 
+bool cellIsEmpty(const QTextTableCell& cell)
+{
+    return cell.firstPosition() == cell.lastPosition();
+}
+
+void emptyCell(const QTextTableCell& cell)
+{
+    if (cellIsEmpty(cell)) return;
+    QTextCursor c = cell.firstCursorPosition();
+    c.setPosition(cell.lastPosition(), QTextCursor::KeepAnchor);
+    c.removeSelectedText();
+}
+
+// What is in `from` - text with its formatting and marks, pictures, shading -
+// put into `to` in place of what was there. `from` keeps its copy.
+void copyCellContents(const QTextTableCell& from, QTextTableCell to)
+{
+    emptyCell(to);
+    QTextCharFormat cellFormat = from.format();
+    cellFormat.clearProperty(QTextFormat::TableCellRowSpan);
+    cellFormat.clearProperty(QTextFormat::TableCellColumnSpan);
+    to.setFormat(cellFormat);
+
+    QTextCursor source = from.firstCursorPosition();
+    const QTextBlockFormat block = source.blockFormat();
+    const QTextCharFormat typing = source.blockCharFormat();
+    source.setPosition(from.lastPosition(), QTextCursor::KeepAnchor);
+    QTextCursor target = to.firstCursorPosition();
+    if (source.hasSelection()) target.insertFragment(source.selection());
+    // The first paragraph's own format doesn't come with a fragment.
+    QTextCursor first = to.firstCursorPosition();
+    first.setBlockFormat(block);
+    QTextCharFormat look = typing;
+    look.clearProperty(QTextFormat::ObjectType);
+    look.clearProperty(QTextFormat::ObjectIndex);
+    look.clearProperty(QTextFormat::TableCellRowSpan);
+    look.clearProperty(QTextFormat::TableCellColumnSpan);
+    if (cellIsEmpty(to) && !look.isEmpty()) first.mergeBlockCharFormat(look);
+}
+
 } // namespace
 
 // Insert rows above (1) / below (2) or columns left (3) / right (4) of the
@@ -2299,7 +2339,8 @@ void copyCellLook(const QTextTableCell& from, QTextTableCell to)
 // outside a table, -1 if read-only.
 int SmqhEditor::insertTableLines(int where)
 {
-    if (!m_edit || where < 1 || where > 4) return 0;
+    if (!m_edit || where < 1 || where > 6) return 0;
+    if (where > 4) return insertTableCells(where == 6);
     const QTextCursor c = m_edit->textCursor();
     QTextTable* table = c.currentTable();
     if (!table) return 0;
@@ -2375,19 +2416,113 @@ int SmqhEditor::insertTableLines(int where)
     if (target.isValid()) {
         m_edit->setTextCursor(target.firstCursorPosition());
         m_edit->ensureCursorVisible();
-        QTextDocument* doc = m_edit->document();
-        if (m_watchedDocument != doc) {
-            m_watchedDocument = doc;
-            m_tableSteps.clear();
-            // A new change throws away what could have been redone.
-            connect(doc, &QTextDocument::undoCommandAdded, this, [this]() {
-                m_tableSteps.removeIf([](const TableStep& step) { return step.undone; });
-            });
-        }
-        if (m_tableSteps.size() >= 100) m_tableSteps.removeFirst();
-        m_tableSteps.append({ doc->availableUndoSteps(), before, target.firstPosition() });
+        recordTableStep(before, target.firstPosition());
     }
     return count;
+}
+
+// Remembers the cursor on either side of the table change just made, for Undo
+// and Redo (see stepHistory).
+void SmqhEditor::recordTableStep(int before, int after)
+{
+    QTextDocument* doc = m_edit->document();
+    if (m_watchedDocument != doc) {
+        m_watchedDocument = doc;
+        m_tableSteps.clear();
+        // A new change throws away what could have been redone.
+        connect(doc, &QTextDocument::undoCommandAdded, this, [this]() {
+            m_tableSteps.removeIf([](const TableStep& step) { return step.undone; });
+        });
+    }
+    if (m_tableSteps.size() >= 100) m_tableSteps.removeFirst();
+    m_tableSteps.append({ doc->availableUndoSteps(), before, after });
+}
+
+// Empty cells where the selected cells (else the cursor's) are, as Word's
+// Insert Cells: what was there and after it moves right in its row, or down in
+// its column. A Qt table stays rectangular, so empty cells at the end are used
+// up, and columns (or rows) are added when those aren't enough.
+int SmqhEditor::insertTableCells(bool down)
+{
+    if (!m_edit) return 0;
+    const QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return 0;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return 0;
+    if (m_edit->isReadOnly()) return -1;
+    const int before = c.position();
+
+    int row = cell.row(), column = cell.column(), rows = 1, columns = 1;
+    int selRow = -1, selRows = 0, selColumn = -1, selColumns = 0;
+    c.selectedTableCells(&selRow, &selRows, &selColumn, &selColumns);
+    if (selRow >= 0 && selColumn >= 0 && selRows > 0 && selColumns > 0) {
+        row = selRow;
+        rows = selRows;
+        column = selColumn;
+        columns = selColumns;
+    }
+    if (down && row < qBound(0, table->format().headerRowCount(), table->rows())) return -3;
+
+    // A "line" is a column when shifting down and a row when shifting right;
+    // `along` counts the cells within it.
+    const int firstLine = down ? column : row;
+    const int lines = down ? columns : rows;
+    const int start = down ? row : column;
+    const int count = down ? rows : columns;
+    int length = down ? table->rows() : table->columns();
+    auto cellOf = [&](int line, int along) {
+        return down ? table->cellAt(along, line) : table->cellAt(line, along);
+    };
+    for (int line = firstLine; line < firstLine + lines; ++line) {
+        for (int along = start; along < length; ++along) {
+            const QTextTableCell one = cellOf(line, along);
+            if (!one.isValid() || one.rowSpan() > 1 || one.columnSpan() > 1) return -2;
+        }
+    }
+    // How many columns (rows) must be added: enough that the last `count`
+    // cells of every line affected are empty.
+    int grow = 0;
+    for (int line = firstLine; line < firstLine + lines; ++line) {
+        int spare = 0;
+        while (spare < count && length - 1 - spare >= start && cellIsEmpty(cellOf(line, length - 1 - spare)))
+            ++spare;
+        grow = qMax(grow, count - spare);
+    }
+
+    QTextCursor edit(m_edit->document());
+    edit.beginEditBlock();
+    if (grow > 0) {
+        if (down) table->appendRows(grow);
+        else table->appendColumns(grow);
+        const int others = down ? table->columns() : table->rows();
+        for (int line = 0; line < others; ++line) {
+            for (int along = length; along < length + grow; ++along) {
+                const QTextTableCell target = cellOf(line, along);
+                const QTextTableCell source = cellOf(line, length - 1);
+                // A header cell's bold is not for the body rows added below it.
+                if (target.isValid() && source.isValid()
+                    && !(down && length <= table->format().headerRowCount()))
+                    copyCellLook(source, target);
+            }
+        }
+        length += grow;
+    }
+    for (int line = firstLine; line < firstLine + lines; ++line) {
+        for (int along = length - 1; along >= start + count; --along)
+            copyCellContents(cellOf(line, along - count), cellOf(line, along));
+        for (int along = start; along < start + count && along < length; ++along)
+            emptyCell(cellOf(line, along));
+    }
+    edit.endEditBlock();
+
+    const QTextTableCell target = table->cellAt(row, column);
+    if (target.isValid()) {
+        m_edit->setTextCursor(target.firstCursorPosition());
+        m_edit->ensureCursorVisible();
+        recordTableStep(before, target.firstPosition());
+    }
+    return rows * columns;
 }
 
 // What the text at `position` looks like, as "key=value" lines: the

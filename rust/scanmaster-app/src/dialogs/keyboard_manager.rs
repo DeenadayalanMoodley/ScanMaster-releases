@@ -117,6 +117,8 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("insert.table_rows_below", "", "Insert table rows below", "Insert"),
     ("insert.table_columns_left", "", "Insert table columns to the left", "Insert"),
     ("insert.table_columns_right", "", "Insert table columns to the right", "Insert"),
+    ("insert.table_cells_right", "", "Insert table cell, shift cells right", "Insert"),
+    ("insert.table_cells_down", "", "Insert table cell, shift cells down", "Insert"),
     ("insert.datetime", "Alt+Shift+D", "Insert date/time", "Insert"),
     ("insert.bookmark", "", "Insert bookmark", "Insert"),
     ("insert.next_bookmark", "", "Next bookmark", "Insert"),

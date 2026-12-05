@@ -304,6 +304,8 @@ const ID_TABLE_ROWS_ABOVE: usize = 1339;
 const ID_TABLE_ROWS_BELOW: usize = 1340;
 const ID_TABLE_COLUMNS_LEFT: usize = 1341;
 const ID_TABLE_COLUMNS_RIGHT: usize = 1342;
+const ID_TABLE_CELLS_RIGHT: usize = 1343;
+const ID_TABLE_CELLS_DOWN: usize = 1344;
 
 // Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
 // REAL toggles (read current formatting via `get_selection_formatting`/
@@ -726,7 +728,8 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
         ID_INSERT_EQUATION | ID_INSERT_EXPLORE_EQUATION => ("Equations", |c| c.math),
         ID_INSERT_BOOKMARK_INSERT | ID_INSERT_BOOKMARK_NEXT | ID_INSERT_BOOKMARK_PREV | ID_INSERT_BOOKMARK_MANAGE => ("Bookmarks", |c| c.bookmarks),
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
-        ID_INSERT_TABLE | ID_TABLE_ROWS_ABOVE | ID_TABLE_ROWS_BELOW | ID_TABLE_COLUMNS_LEFT | ID_TABLE_COLUMNS_RIGHT => ("Tables", |c| c.tables),
+        ID_INSERT_TABLE | ID_TABLE_ROWS_ABOVE | ID_TABLE_ROWS_BELOW | ID_TABLE_COLUMNS_LEFT | ID_TABLE_COLUMNS_RIGHT
+        | ID_TABLE_CELLS_RIGHT | ID_TABLE_CELLS_DOWN => ("Tables", |c| c.tables),
         ID_INSERT_FOOTNOTE | ID_INSERT_ENDNOTE => ("Footnotes and endnotes", |c| c.notes),
         _ => return None,
     })
@@ -2276,7 +2279,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(insert_menu, ID_INSERT_PAGE_BREAK, "&Page Break");
         append_str(insert_menu, ID_INSERT_IMAGE, "&Image…");
         append_str(insert_menu, ID_INSERT_TABLE, "&Table…");
-        append_popup(insert_menu, table_lines_menu(), "Table Ro&ws and Columns");
+        append_popup(insert_menu, table_lines_menu(), "Table Ro&ws, Columns and Cells");
         append_str(insert_menu, ID_INSERT_FILE, "Fi&le…");
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_HYPERLINK, "&Hyperlink…\tCtrl+K");
@@ -2605,6 +2608,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("insert.table", ID_INSERT_TABLE), ("insert.datetime", ID_INSERT_DATETIME),
     ("insert.table_rows_above", ID_TABLE_ROWS_ABOVE), ("insert.table_rows_below", ID_TABLE_ROWS_BELOW),
     ("insert.table_columns_left", ID_TABLE_COLUMNS_LEFT), ("insert.table_columns_right", ID_TABLE_COLUMNS_RIGHT),
+    ("insert.table_cells_right", ID_TABLE_CELLS_RIGHT), ("insert.table_cells_down", ID_TABLE_CELLS_DOWN),
     ("insert.bookmark", ID_INSERT_BOOKMARK_INSERT),
     ("insert.next_bookmark", ID_INSERT_BOOKMARK_NEXT),
     ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
@@ -2796,8 +2800,8 @@ fn label_menu_shortcuts(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) {
     walk(menu, &chord_for);
 }
 
-/// Insert > Table Rows and Columns (also on the editor's context menu in a
-/// table).
+/// Insert > Table Rows, Columns and Cells (also on the editor's context menu
+/// in a table).
 fn table_lines_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
     unsafe {
         let menu = CreatePopupMenu_checked();
@@ -2805,6 +2809,9 @@ fn table_lines_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(menu, ID_TABLE_ROWS_BELOW, "Insert Rows &Below");
         append_str(menu, ID_TABLE_COLUMNS_LEFT, "Insert Columns to the &Left");
         append_str(menu, ID_TABLE_COLUMNS_RIGHT, "Insert Columns to the &Right");
+        append_sep(menu);
+        append_str(menu, ID_TABLE_CELLS_RIGHT, "Insert Cell, Shift Cells Ri&ght");
+        append_str(menu, ID_TABLE_CELLS_DOWN, "Insert Cell, Shift Cells &Down");
         menu
     }
 }
@@ -2865,7 +2872,7 @@ fn show_editor_context_menu(hwnd: HWND) {
         append_str(menu, ID_EDIT_SELECT_ALL, "Select A&ll");
         append_sep(menu);
         if in_table {
-            append_popup(menu, table_lines_menu(), "Ta&ble Rows and Columns");
+            append_popup(menu, table_lines_menu(), "Ta&ble Rows, Columns and Cells");
             append_sep(menu);
         }
         if on_equation {
@@ -6101,20 +6108,18 @@ fn do_insert_table(hwnd: HWND) {
     println!("[scanmaster-app] Insert > Table -> {rows}x{cols}");
 }
 
-/// Insert > Table Rows and Columns: into the table the cursor is in, saying
+/// Insert > Table Rows, Columns and Cells: into the table the cursor is in, saying
 /// what happened (or why nothing did).
 fn do_insert_table_lines(place: editor_backend::TableInsert) {
     let said = with_active_editor(|editor| {
+        let before = editor.table_cell_at(editor.selection().start).map_or((0, 0), |c| (c.rows, c.columns));
         let count = editor.insert_table_lines(place);
-        if count < 0 {
-            return "The document is read-only.".to_string();
-        }
-        if count == 0 {
-            return "Not in a table. Move the cursor into a table cell first.".to_string();
+        if count <= 0 {
+            return editor_backend::TableInsert::refusal(count).to_string();
         }
         editor.mark_dirty();
         match editor.table_cell_at(editor.selection().start) {
-            Some(cell) => place.announcement(count, &cell),
+            Some(cell) => place.announcement(count, &cell, before),
             None => "Inserted.".to_string(),
         }
     });
@@ -9746,6 +9751,8 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TABLE_ROWS_BELOW => do_insert_table_lines(editor_backend::TableInsert::RowsBelow),
         ID_TABLE_COLUMNS_LEFT => do_insert_table_lines(editor_backend::TableInsert::ColumnsLeft),
         ID_TABLE_COLUMNS_RIGHT => do_insert_table_lines(editor_backend::TableInsert::ColumnsRight),
+        ID_TABLE_CELLS_RIGHT => do_insert_table_lines(editor_backend::TableInsert::CellsRight),
+        ID_TABLE_CELLS_DOWN => do_insert_table_lines(editor_backend::TableInsert::CellsDown),
         ID_INSERT_FOOTNOTE => do_insert_note(hwnd, false),
         ID_INSERT_DATETIME => do_insert_datetime(),
 

@@ -37,7 +37,7 @@
 <li><a href="#character-styles-speakers-in-a-dialogue">Character styles — speakers in a dialogue</a></li>
 <li><a href="#lists">Lists</a></li>
 <li><a href="#tables">Tables</a><ul>
-<li><a href="#adding-rows-and-columns">Adding rows and columns</a></li>
+<li><a href="#adding-rows-and-columns">Adding rows, columns and cells</a></li>
 </ul></li>
 <li><a href="#footnotes-and-endnotes">Footnotes and endnotes</a></li>
 <li><a href="#colour-highlighting-and-case">Colour, highlighting, and case</a></li>
@@ -152,9 +152,9 @@ Character styles are kept when you save as a Scan Master document (.smdx), Word 
       said with its column header, row and column (&ldquo;Age: 31, row 2, column 2&rdquo;).
       <kbd>Tab</kbd> in the last cell adds a row.</li>
 </ol>
-<h3 id="adding-rows-and-columns">Adding rows and columns</h3>
-<p>Put the cursor in a table cell, then choose <strong>Insert &rsaquo; Table Rows and Columns</strong>
-(also on the context menu in a table, as <strong>Table Rows and Columns</strong>):</p>
+<h3 id="adding-rows-and-columns">Adding rows, columns and cells</h3>
+<p>Put the cursor in a table cell, then choose <strong>Insert &rsaquo; Table Rows, Columns and Cells</strong>
+(also on the context menu in a table, as <strong>Table Rows, Columns and Cells</strong>):</p>
 <ul>
   <li><strong>Insert Rows Above</strong> or <strong>Insert Rows Below</strong> the row the cursor is in.</li>
   <li><strong>Insert Columns to the Left</strong> or <strong>to the Right</strong> of the column the cursor
@@ -168,7 +168,15 @@ rows of the table, not like the header). A row put above the header row is a hea
 headers stay what they were; the message says &ldquo;Header row&rdquo;. <strong>Undo</strong> takes the whole
 insert back in one step and puts the cursor back where it was. With the cursor outside a table you hear &ldquo;Not in a table. Move the cursor into a
 table cell first.&rdquo;</p>
-<p>These four commands have no shortcut of their own; you can give them one in the
+<p><strong>Insert Cell, Shift Cells Right</strong> and <strong>Insert Cell, Shift Cells Down</strong> put an
+empty cell where the cursor is and move what was in that cell, and in the ones after it, one place right in
+the row or one place down in the column; the other rows or columns don't change. A table stays rectangular:
+an empty cell at the end of the row or column is used up, and otherwise a column (or row) is added at the end,
+which you are told (&ldquo;Cell inserted, cells moved right. Name: blank, row 2, column 1. A column was added at
+the end; the table has 3 columns.&rdquo;). With several cells selected, as many empty cells go in. Formatting,
+shading, pictures, comments and links move with their cell. A header row&rsquo;s cells can be shifted right
+but not down, and cells can&rsquo;t be inserted where merged cells are in the way; you are told if so.</p>
+<p>These commands have no shortcut of their own; you can give them one in the
 <a href="keyboard_manager.html">Keyboard Manager</a> (under Insert).</p>
 <p>Tables are real tables for your screen reader. With NVDA, moving into a table says its size, moving
 between cells says the row and column (and the column header). <kbd>Ctrl+Alt+arrow keys</kbd> move left,

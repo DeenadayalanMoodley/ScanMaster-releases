@@ -760,6 +760,60 @@ Second line of the sample.").ok();
             pump(&host, 2);
             report.check("two rows undo in one step", size() == (3, 2, 1), || format!("{:?}", size()));
 
+            // Cells: Name|Age / Ann|31 / Bob|42.
+            let row_text = |row: i32| (0..size().1).map(|c| text(row, c).unwrap_or_default()).collect::<Vec<_>>().join("|");
+            let all = || (0..size().0).map(row_text).collect::<Vec<_>>().join(" / ");
+            load();
+            let original = editor.structured_html();
+            put(1, 0);
+            let n = editor.insert_table_lines(5);
+            pump(&host, 2);
+            report.check("cell shifting right adds a column and moves only its row",
+                n == 1 && size() == (3, 3, 1) && all() == "Name|Age| / |Ann|31 / Bob|42|" && caret_cell() == (Some(1), Some(0)),
+                || format!("n={n} {:?} {} caret={:?}", size(), all(), caret_cell()));
+            let html = editor.structured_html();
+            report.check("formatting moves with the cell",
+                (html.contains("<i>Ann</i>") || html.contains("<em>Ann</em>")) && html.contains("text-align:right"), || html.clone());
+            editor.undo();
+            pump(&host, 2);
+            report.check("one undo takes the cell back, cursor in place", editor.structured_html() == original && caret_cell() == (Some(1), Some(0)),
+                || format!("caret={:?}\n{}", caret_cell(), editor.structured_html()));
+            editor.redo();
+            pump(&host, 2);
+            report.check("cell redo", all() == "Name|Age| / |Ann|31 / Bob|42|", || all());
+            // The row now has an empty first cell and no spare one at the end
+            // of row 2; the third row ends empty, so nothing is added there.
+            put(2, 1);
+            let n = editor.insert_table_lines(5);
+            pump(&host, 2);
+            report.check("an empty last cell is used up instead of adding a column",
+                n == 1 && size() == (3, 3, 1) && row_text(2) == "Bob||42", || format!("{:?} {}", size(), all()));
+
+            load();
+            put(1, 1);
+            let n = editor.insert_table_lines(6);
+            pump(&host, 2);
+            report.check("cell shifting down adds a row and moves only its column",
+                n == 1 && size() == (4, 2, 1) && all() == "Name|Age / Ann| / Bob|31 / |42" && caret_cell() == (Some(1), Some(1)),
+                || format!("n={n} {:?} {} caret={:?}", size(), all(), caret_cell()));
+            editor.undo();
+            pump(&host, 2);
+            report.check("shift down undoes in one step", editor.structured_html() == original, || editor.structured_html());
+
+            load();
+            put(0, 0);
+            let n = editor.insert_table_lines(6);
+            report.check("a header cell is not shifted down", n == -3 && editor.structured_html() == original, || format!("n={n}"));
+            editor.set_selection(0, 0);
+            report.check("cell insert outside a table does nothing", editor.insert_table_lines(5) == 0 && editor.structured_html() == original, || String::new());
+
+            load();
+            let (from, to) = (at(1, 0).unwrap_or(0), at(2, 0).unwrap_or(0));
+            editor.set_selection(from, to);
+            let n = editor.insert_table_lines(5);
+            pump(&host, 2);
+            report.check("two cells selected: both rows shift", n == 2 && all() == "Name|Age| / |Ann|31 / |Bob|42", || format!("n={n} {}", all()));
+
             load();
             put(1, 0);
             editor.set_read_only(true);

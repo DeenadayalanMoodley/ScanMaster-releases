@@ -161,7 +161,8 @@ public:
     QString tableCellInfo(int position) const;
     bool moveToCell(bool forward);
     bool moveCellDirection(int direction);
-    // `where`: 1 rows above, 2 rows below, 3 columns left, 4 columns right.
+    // `where`: 1 rows above, 2 rows below, 3 columns left, 4 columns right,
+    // 5 cells shifting right, 6 cells shifting down.
     int insertTableLines(int where);
     QString mathAt(int position) const;
     void insertMath(const QString& mathml, const QString& text);
@@ -223,6 +224,8 @@ private:
         bool undone = false;
     };
     QList<TableStep> m_tableSteps;
+    void recordTableStep(int before, int after);
+    int insertTableCells(bool down);
     QPointer<QTextDocument> m_watchedDocument;
     void stepHistory(bool redo);
     QPointer<QTextEdit> m_edit;
