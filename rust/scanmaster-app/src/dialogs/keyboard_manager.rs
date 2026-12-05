@@ -119,6 +119,16 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("insert.table_columns_right", "", "Insert table columns to the right", "Insert"),
     ("insert.table_cells_right", "", "Insert table cell, shift cells right", "Insert"),
     ("insert.table_cells_down", "", "Insert table cell, shift cells down", "Insert"),
+    // Table
+    ("table.select_cell", "", "Select table cell", "Table"),
+    ("table.select_row", "", "Select table row", "Table"),
+    ("table.select_column", "", "Select table column", "Table"),
+    ("table.select_table", "", "Select table", "Table"),
+    ("table.delete_cells_left", "", "Delete table cell, shift cells left", "Table"),
+    ("table.delete_cells_up", "", "Delete table cell, shift cells up", "Table"),
+    ("table.delete_rows", "", "Delete table rows", "Table"),
+    ("table.delete_columns", "", "Delete table columns", "Table"),
+    ("table.delete_table", "", "Delete table", "Table"),
     ("insert.datetime", "Alt+Shift+D", "Insert date/time", "Insert"),
     ("insert.bookmark", "", "Insert bookmark", "Insert"),
     ("insert.next_bookmark", "", "Next bookmark", "Insert"),
@@ -319,7 +329,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
 /// direct port of C#'s `MenuCategoryOrder`. Any category not listed here
 /// falls to the end, alphabetically among themselves.
 const CATEGORY_ORDER: &[&str] = &[
-    "File", "Edit", "View", "Insert", "Format", "Pages",
+    "File", "Edit", "View", "Insert", "Table", "Format", "Pages",
     "Scan", "Speech", "Tools", "Review", "Help",
 ];
 

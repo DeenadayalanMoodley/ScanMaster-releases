@@ -497,10 +497,10 @@ SMQH_API int32_t SMQH_CALL smqh_editor_move_cell(smqh_editor_t* editor, int32_t 
     return reinterpret_cast<SmqhEditor*>(editor)->moveCellDirection(direction) ? 1 : 0;
 }
 
-SMQH_API int32_t SMQH_CALL smqh_editor_insert_table_lines(smqh_editor_t* editor, int32_t where)
+SMQH_API int32_t SMQH_CALL smqh_editor_table_command(smqh_editor_t* editor, int32_t where)
 {
     if (!editor) return 0;
-    return reinterpret_cast<SmqhEditor*>(editor)->insertTableLines(where);
+    return reinterpret_cast<SmqhEditor*>(editor)->tableCommand(where);
 }
 
 SMQH_API int32_t SMQH_CALL smqh_editor_get_format_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity)

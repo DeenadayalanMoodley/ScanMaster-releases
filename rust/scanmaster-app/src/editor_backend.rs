@@ -208,7 +208,7 @@ impl EditorBackend for QtEditorRef {
     fn table_cell_at(&self, position: i32) -> Option<TableCell> { self.0.table_cell_at(position) }
     fn move_to_cell(&self, forward: bool) -> bool { self.0.move_to_cell(forward) }
     fn move_cell(&self, direction: i32) -> bool { self.0.move_cell(direction) }
-    fn insert_table_lines(&self, place: TableInsert) -> i32 { self.0.insert_table_lines(place) }
+    fn table_command(&self, place: TableCommand) -> i32 { self.0.table_command(place) }
     fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
     fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
     fn set_link(&self, url: Option<&str>) { self.0.set_link(url) }
@@ -338,55 +338,121 @@ impl TableCell {
 
 /// Where Insert > Table Rows and Columns puts them (the shim's numbers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TableInsert {
+pub(crate) enum TableCommand {
     RowsAbove = 1,
     RowsBelow = 2,
     ColumnsLeft = 3,
     ColumnsRight = 4,
     CellsRight = 5,
     CellsDown = 6,
+    SelectCell = 7,
+    SelectRow = 8,
+    SelectColumn = 9,
+    SelectTable = 10,
+    DeleteCellsLeft = 11,
+    DeleteCellsUp = 12,
+    DeleteRows = 13,
+    DeleteColumns = 14,
+    DeleteTable = 15,
 }
 
-impl TableInsert {
-    /// What is said once `count` went in, with the cursor now in `cell`;
-    /// `before` is the table's (rows, columns) before it:
-    /// "Row inserted below. Age: blank, row 3, column 2. The table has 4 rows."
-    pub(crate) fn announcement(self, count: i32, cell: &TableCell, before: (i32, i32)) -> String {
-        if matches!(self, TableInsert::CellsRight | TableInsert::CellsDown) {
-            let what = if count == 1 { "Cell".to_string() } else { format!("{count} cells") };
-            let way = if self == TableInsert::CellsRight { "right" } else { "down" };
-            let grown = if cell.columns > before.1 {
-                format!(" A column was added at the end; the table has {} columns.", cell.columns)
-            } else if cell.rows > before.0 {
-                format!(" A row was added at the end; the table has {} rows.", cell.rows)
-            } else {
-                String::new()
-            };
-            return format!("{what} inserted, cells moved {way}. {}.{grown}", cell.describe());
-        }
-        let (one, many, place, line, total) = match self {
-            TableInsert::RowsAbove => ("Row", "rows", "above", "rows", cell.rows),
-            TableInsert::RowsBelow => ("Row", "rows", "below", "rows", cell.rows),
-            TableInsert::ColumnsLeft => ("Column", "columns", "to the left", "columns", cell.columns),
-            _ => ("Column", "columns", "to the right", "columns", cell.columns),
-        };
-        let what = if count == 1 { one.to_string() } else { format!("{count} {many}") };
-        let header = if matches!(self, TableInsert::RowsAbove | TableInsert::RowsBelow) && cell.row < cell.header_rows {
-            if count == 1 { " Header row." } else { " Header rows." }
-        } else {
-            ""
-        };
-        format!("{what} inserted {place}.{header} {}. The table has {total} {line}.", cell.describe())
+impl TableCommand {
+    /// Whether it changes the document (selecting doesn't).
+    pub(crate) fn changes_the_table(self) -> bool {
+        !matches!(self, TableCommand::SelectCell | TableCommand::SelectRow | TableCommand::SelectColumn | TableCommand::SelectTable)
     }
 
-    /// Why nothing went in (`count` from the editor is not above 0).
-    pub(crate) fn refusal(count: i32) -> &'static str {
-        match count {
+    /// What is said once it is done. `result` is what the editor returned,
+    /// `before` the cell the cursor was in, `now` the one it is in (the first
+    /// selected one; None once the table is gone):
+    /// "Row inserted below. Age: blank, row 3, column 2. The table has 4 rows."
+    pub(crate) fn announcement(self, result: i32, before: &TableCell, now: Option<&TableCell>) -> String {
+        use TableCommand::*;
+        if result == -5 || self == DeleteTable {
+            return "Table deleted.".to_string();
+        }
+        let Some(cell) = now else { return "Done.".to_string() };
+        let number = |one: &str, many: &str| if result == 1 { one.to_string() } else { format!("{result} {many}") };
+        let text = |c: &TableCell| if c.text.trim().is_empty() { "blank".to_string() } else { c.text.trim().to_string() };
+        let many = |n: i32, what: &str| if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") };
+        let size = format!("{}, {}", many(cell.rows, "row"), many(cell.columns, "column"));
+        match self {
+            SelectCell => format!("Cell selected: {}.", cell.describe()),
+            SelectRow => {
+                let rows = result / cell.columns.max(1);
+                if rows > 1 {
+                    format!("{rows} rows selected, rows {} to {}.", cell.row + 1, cell.row + rows)
+                } else {
+                    format!("Row {} selected.", cell.row + 1)
+                }
+            }
+            SelectColumn => {
+                let columns = result / cell.rows.max(1);
+                if columns > 1 {
+                    format!("{columns} columns selected, columns {} to {}.", cell.column + 1, cell.column + columns)
+                } else if cell.header_rows > 0 {
+                    // The first selected cell is the top one: in a header row
+                    // its text is the column's name.
+                    format!("Column {}, {}, selected.", cell.column + 1, text(cell))
+                } else {
+                    format!("Column {} selected.", cell.column + 1)
+                }
+            }
+            SelectTable => format!("Table selected: {size}."),
+            DeleteCellsLeft | DeleteCellsUp => {
+                let way = if self == DeleteCellsLeft { "left" } else { "up" };
+                format!("{} deleted, cells moved {way}. {}.", number("Cell", "cells"), cell.describe())
+            }
+            DeleteRows => {
+                let header = if cell.header_rows < before.header_rows { " A header row was deleted." } else { "" };
+                format!("{} deleted.{header} {}. The table has {}.", number("Row", "rows"), cell.describe(), many(cell.rows, "row"))
+            }
+            DeleteColumns => format!("{} deleted. {}. The table has {}.", number("Column", "columns"), cell.describe(), many(cell.columns, "column")),
+            CellsRight | CellsDown => {
+                let way = if self == CellsRight { "right" } else { "down" };
+                let grown = if cell.columns > before.columns {
+                    format!(" A column was added at the end; the table has {} columns.", cell.columns)
+                } else if cell.rows > before.rows {
+                    format!(" A row was added at the end; the table has {} rows.", cell.rows)
+                } else {
+                    String::new()
+                };
+                format!("{} inserted, cells moved {way}. {}.{grown}", number("Cell", "cells"), cell.describe())
+            }
+            RowsAbove | RowsBelow | ColumnsLeft | ColumnsRight => {
+                let (one, plural, place, line, total) = match self {
+                    RowsAbove => ("Row", "rows", "above", "row", cell.rows),
+                    RowsBelow => ("Row", "rows", "below", "row", cell.rows),
+                    ColumnsLeft => ("Column", "columns", "to the left", "column", cell.columns),
+                    _ => ("Column", "columns", "to the right", "column", cell.columns),
+                };
+                let header = if matches!(self, RowsAbove | RowsBelow) && cell.row < cell.header_rows {
+                    if result == 1 { " Header row." } else { " Header rows." }
+                } else {
+                    ""
+                };
+                format!("{} inserted {place}.{header} {}. The table has {}.", number(one, plural), cell.describe(), many(total, line))
+            }
+            DeleteTable => unreachable!(),
+        }
+    }
+
+    /// Why nothing was done (`result` from the editor is not above 0).
+    pub(crate) fn refusal(self, result: i32) -> &'static str {
+        use TableCommand::*;
+        match result {
             -1 => "The document is read-only.",
+            -2 if self.is_cell_delete() => "Merged cells are in the way. A cell can't be deleted here.",
             -2 => "Merged cells are in the way. A cell can't be inserted here.",
+            -3 if self == DeleteCellsUp => "A header cell can't be deleted by moving cells up. Use Delete Rows.",
             -3 => "A header cell can't be moved down. Use Insert Rows Above or Below.",
+            -4 => "The cell is blank, so there is nothing to select.",
             _ => "Not in a table. Move the cursor into a table cell first.",
         }
+    }
+
+    fn is_cell_delete(self) -> bool {
+        matches!(self, TableCommand::DeleteCellsLeft | TableCommand::DeleteCellsUp)
     }
 }
 
@@ -1518,7 +1584,7 @@ pub trait EditorBackend {
     fn move_cell(&self, _direction: i32) -> bool { false }
     /// Inserts rows or columns into the table at the cursor, as one undo
     /// step. How many went in; 0 outside a table, -1 if read-only.
-    fn insert_table_lines(&self, _place: TableInsert) -> i32 { 0 }
+    fn table_command(&self, _place: TableCommand) -> i32 { 0 }
     /// Every equation (text carrying MathML): (start, end). Only the Qt
     /// editor keeps equations.
     fn math_ranges(&self) -> Vec<(i32, i32)> { Vec::new() }
@@ -1808,7 +1874,7 @@ impl EditorBackend for QtEditor {
     fn table_cell_at(&self, position: i32) -> Option<TableCell> { TableCell::parse(&self.inner.table_cell_at(position)) }
     fn move_to_cell(&self, forward: bool) -> bool { self.inner.move_to_cell(forward) }
     fn move_cell(&self, direction: i32) -> bool { self.inner.move_cell(direction) }
-    fn insert_table_lines(&self, place: TableInsert) -> i32 { self.inner.insert_table_lines(place as i32) }
+    fn table_command(&self, place: TableCommand) -> i32 { self.inner.table_command(place as i32) }
     fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
     fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
     fn set_link(&self, url: Option<&str>) { self.inner.set_link(url); }
@@ -2251,21 +2317,26 @@ mod delete_tests {
 }
 
 #[cfg(test)]
-mod table_insert_tests {
-    use super::{TableCell, TableInsert};
+mod table_command_tests {
+    use super::{TableCell, TableCommand};
 
     fn cell(row: i32, column: i32, header_rows: i32, header: &str) -> TableCell {
         TableCell { row, column, rows: 4, columns: 3, header_rows, header: header.to_string(), text: String::new() }
     }
 
+    fn said(command: TableCommand, result: i32, now: TableCell) -> String {
+        let before = TableCell { rows: 4, columns: 3, header_rows: 1, ..now.clone() };
+        command.announcement(result, &before, Some(&now))
+    }
+
     #[test]
     fn an_inserted_row_is_said_with_its_place_and_the_new_size() {
         assert_eq!(
-            TableInsert::RowsAbove.announcement(1, &cell(1, 1, 1, "Age"), (3, 3)),
+            said(TableCommand::RowsAbove, 1, cell(1, 1, 1, "Age")),
             "Row inserted above. Age: blank, row 2, column 2. The table has 4 rows."
         );
         assert_eq!(
-            TableInsert::RowsBelow.announcement(2, &cell(2, 0, 1, "Name"), (2, 3)),
+            said(TableCommand::RowsBelow, 2, cell(2, 0, 1, "Name")),
             "2 rows inserted below. Name: blank, row 3, column 1. The table has 4 rows."
         );
     }
@@ -2273,31 +2344,52 @@ mod table_insert_tests {
     #[test]
     fn a_new_header_row_says_so_and_columns_count_columns() {
         assert_eq!(
-            TableInsert::RowsAbove.announcement(1, &cell(0, 0, 2, ""), (3, 3)),
+            said(TableCommand::RowsAbove, 1, cell(0, 0, 2, "")),
             "Row inserted above. Header row. blank, row 1, column 1. The table has 4 rows."
         );
         assert_eq!(
-            TableInsert::ColumnsLeft.announcement(1, &cell(0, 1, 1, ""), (4, 2)),
+            said(TableCommand::ColumnsLeft, 1, cell(0, 1, 1, "")),
             "Column inserted to the left. blank, row 1, column 2. The table has 3 columns."
-        );
-        assert_eq!(
-            TableInsert::ColumnsRight.announcement(2, &cell(1, 2, 1, ""), (4, 1)),
-            "2 columns inserted to the right. blank, row 2, column 3. The table has 3 columns."
         );
     }
 
     #[test]
     fn inserted_cells_say_which_way_the_rest_went_and_what_grew() {
+        let now = cell(1, 0, 1, "Name");
+        let before = TableCell { columns: 2, ..now.clone() };
         assert_eq!(
-            TableInsert::CellsRight.announcement(1, &cell(1, 0, 1, "Name"), (4, 2)),
+            TableCommand::CellsRight.announcement(1, &before, Some(&now)),
             "Cell inserted, cells moved right. Name: blank, row 2, column 1. A column was added at the end; the table has 3 columns."
         );
+        assert_eq!(said(TableCommand::CellsDown, 2, now), "2 cells inserted, cells moved down. Name: blank, row 2, column 1.");
+    }
+
+    #[test]
+    fn selections_say_what_is_selected() {
+        let top = TableCell { text: "Age".to_string(), ..cell(0, 1, 1, "") };
+        assert_eq!(said(TableCommand::SelectColumn, 4, top), "Column 2, Age, selected.");
+        assert_eq!(said(TableCommand::SelectRow, 3, cell(2, 0, 1, "Name")), "Row 3 selected.");
+        assert_eq!(said(TableCommand::SelectRow, 6, cell(1, 0, 1, "Name")), "2 rows selected, rows 2 to 3.");
+        assert_eq!(said(TableCommand::SelectTable, 12, cell(0, 0, 1, "")), "Table selected: 4 rows, 3 columns.");
+        assert!(!TableCommand::SelectTable.changes_the_table() && TableCommand::DeleteTable.changes_the_table());
+    }
+
+    #[test]
+    fn deletions_say_what_went_and_where_the_cursor_is() {
         assert_eq!(
-            TableInsert::CellsDown.announcement(2, &cell(1, 0, 1, "Name"), (4, 3)),
-            "2 cells inserted, cells moved down. Name: blank, row 2, column 1."
+            said(TableCommand::DeleteRows, 1, cell(0, 0, 0, "")),
+            "Row deleted. A header row was deleted. blank, row 1, column 1. The table has 4 rows."
         );
-        assert!(TableInsert::refusal(0).starts_with("Not in a table."));
-        assert!(TableInsert::refusal(-2).starts_with("Merged cells"));
-        assert!(TableInsert::refusal(-3).starts_with("A header cell"));
+        assert_eq!(
+            said(TableCommand::DeleteColumns, 2, cell(1, 0, 1, "Name")),
+            "2 columns deleted. Name: blank, row 2, column 1. The table has 3 columns."
+        );
+        assert_eq!(said(TableCommand::DeleteCellsUp, 1, cell(1, 0, 1, "Name")), "Cell deleted, cells moved up. Name: blank, row 2, column 1.");
+        let one = TableCell { columns: 1, ..cell(1, 0, 1, "Name") };
+        assert!(said(TableCommand::DeleteColumns, 1, one).ends_with("The table has 1 column."));
+        assert_eq!(TableCommand::DeleteRows.announcement(-5, &cell(1, 0, 1, ""), None), "Table deleted.");
+        assert!(TableCommand::DeleteRows.refusal(0).starts_with("Not in a table."));
+        assert!(TableCommand::DeleteCellsLeft.refusal(-2).ends_with("can't be deleted here."));
+        assert!(TableCommand::DeleteCellsUp.refusal(-3).ends_with("Use Delete Rows."));
     }
 }

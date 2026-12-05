@@ -306,6 +306,16 @@ const ID_TABLE_COLUMNS_LEFT: usize = 1341;
 const ID_TABLE_COLUMNS_RIGHT: usize = 1342;
 const ID_TABLE_CELLS_RIGHT: usize = 1343;
 const ID_TABLE_CELLS_DOWN: usize = 1344;
+// 1345..=1353 in TableCommand order (SelectCell .. DeleteTable).
+const ID_TABLE_SELECT_CELL: usize = 1345;
+const ID_TABLE_SELECT_ROW: usize = 1346;
+const ID_TABLE_SELECT_COLUMN: usize = 1347;
+const ID_TABLE_SELECT_TABLE: usize = 1348;
+const ID_TABLE_DELETE_CELLS_LEFT: usize = 1349;
+const ID_TABLE_DELETE_CELLS_UP: usize = 1350;
+const ID_TABLE_DELETE_ROWS: usize = 1351;
+const ID_TABLE_DELETE_COLUMNS: usize = 1352;
+const ID_TABLE_DELETE_TABLE: usize = 1353;
 
 // Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
 // REAL toggles (read current formatting via `get_selection_formatting`/
@@ -729,7 +739,8 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
         ID_INSERT_BOOKMARK_INSERT | ID_INSERT_BOOKMARK_NEXT | ID_INSERT_BOOKMARK_PREV | ID_INSERT_BOOKMARK_MANAGE => ("Bookmarks", |c| c.bookmarks),
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
         ID_INSERT_TABLE | ID_TABLE_ROWS_ABOVE | ID_TABLE_ROWS_BELOW | ID_TABLE_COLUMNS_LEFT | ID_TABLE_COLUMNS_RIGHT
-        | ID_TABLE_CELLS_RIGHT | ID_TABLE_CELLS_DOWN => ("Tables", |c| c.tables),
+        | ID_TABLE_CELLS_RIGHT | ID_TABLE_CELLS_DOWN
+        | ID_TABLE_SELECT_CELL..=ID_TABLE_DELETE_TABLE => ("Tables", |c| c.tables),
         ID_INSERT_FOOTNOTE | ID_INSERT_ENDNOTE => ("Footnotes and endnotes", |c| c.notes),
         _ => return None,
     })
@@ -2124,6 +2135,14 @@ unsafe fn append_str(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, id: u
     }
 }
 
+unsafe fn insert_str_first(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, id: usize, label: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{InsertMenuW, MF_BYPOSITION, MF_STRING};
+    let w = to_wide(label);
+    unsafe {
+        let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_STRING, id, PCWSTR(w.as_ptr()));
+    }
+}
+
 unsafe fn append_sep(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) {
     use windows::Win32::UI::WindowsAndMessaging::{AppendMenuW, MF_SEPARATOR};
     unsafe {
@@ -2534,6 +2553,9 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_popup(menu_bar, edit_menu, "&Edit");
         append_popup(menu_bar, view_menu, "&View");
         append_popup(menu_bar, insert_menu, "&Insert");
+        let table_menu_bar = table_menu();
+        insert_str_first(table_menu_bar, ID_INSERT_TABLE, "Insert &Table…");
+        append_popup(menu_bar, table_menu_bar, "Ta&ble");
         append_popup(menu_bar, format_menu, "F&ormat");
         append_popup(menu_bar, pages_menu, "&Pages");
         append_popup(menu_bar, speech_menu, "Spee&ch");
@@ -2609,6 +2631,11 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("insert.table_rows_above", ID_TABLE_ROWS_ABOVE), ("insert.table_rows_below", ID_TABLE_ROWS_BELOW),
     ("insert.table_columns_left", ID_TABLE_COLUMNS_LEFT), ("insert.table_columns_right", ID_TABLE_COLUMNS_RIGHT),
     ("insert.table_cells_right", ID_TABLE_CELLS_RIGHT), ("insert.table_cells_down", ID_TABLE_CELLS_DOWN),
+    ("table.select_cell", ID_TABLE_SELECT_CELL), ("table.select_row", ID_TABLE_SELECT_ROW),
+    ("table.select_column", ID_TABLE_SELECT_COLUMN), ("table.select_table", ID_TABLE_SELECT_TABLE),
+    ("table.delete_cells_left", ID_TABLE_DELETE_CELLS_LEFT), ("table.delete_cells_up", ID_TABLE_DELETE_CELLS_UP),
+    ("table.delete_rows", ID_TABLE_DELETE_ROWS), ("table.delete_columns", ID_TABLE_DELETE_COLUMNS),
+    ("table.delete_table", ID_TABLE_DELETE_TABLE),
     ("insert.bookmark", ID_INSERT_BOOKMARK_INSERT),
     ("insert.next_bookmark", ID_INSERT_BOOKMARK_NEXT),
     ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
@@ -2816,6 +2843,29 @@ fn table_lines_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
     }
 }
 
+/// The Table menu: Insert, Select and Delete (the menu bar's also starts with
+/// Insert Table; the editor's context menu has it as a submenu in a table).
+fn table_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
+    unsafe {
+        let menu = CreatePopupMenu_checked();
+        append_popup(menu, table_lines_menu(), "&Insert");
+        let select = CreatePopupMenu_checked();
+        append_str(select, ID_TABLE_SELECT_CELL, "Select &Cell");
+        append_str(select, ID_TABLE_SELECT_ROW, "Select &Row");
+        append_str(select, ID_TABLE_SELECT_COLUMN, "Select Co&lumn");
+        append_str(select, ID_TABLE_SELECT_TABLE, "Select &Table");
+        append_popup(menu, select, "&Select");
+        let delete = CreatePopupMenu_checked();
+        append_str(delete, ID_TABLE_DELETE_CELLS_LEFT, "Delete Cell, Shift Cells &Left");
+        append_str(delete, ID_TABLE_DELETE_CELLS_UP, "Delete Cell, Shift Cells &Up");
+        append_str(delete, ID_TABLE_DELETE_ROWS, "Delete &Rows");
+        append_str(delete, ID_TABLE_DELETE_COLUMNS, "Delete &Columns");
+        append_str(delete, ID_TABLE_DELETE_TABLE, "Delete &Table");
+        append_popup(menu, delete, "&Delete");
+        menu
+    }
+}
+
 /// The editor's context menu (right-click, the Applications key or
 /// Shift+F10): the Qt editor reports the request and where, and this shows
 /// ScanMaster's commands there - editing, describing images, dictionary and
@@ -2872,7 +2922,7 @@ fn show_editor_context_menu(hwnd: HWND) {
         append_str(menu, ID_EDIT_SELECT_ALL, "Select A&ll");
         append_sep(menu);
         if in_table {
-            append_popup(menu, table_lines_menu(), "Ta&ble Rows, Columns and Cells");
+            append_popup(menu, table_menu(), "Ta&ble");
             append_sep(menu);
         }
         if on_equation {
@@ -6108,23 +6158,24 @@ fn do_insert_table(hwnd: HWND) {
     println!("[scanmaster-app] Insert > Table -> {rows}x{cols}");
 }
 
-/// Insert > Table Rows, Columns and Cells: into the table the cursor is in, saying
-/// what happened (or why nothing did).
-fn do_insert_table_lines(place: editor_backend::TableInsert) {
+/// The Table menu's commands: on the table the cursor is in, saying what
+/// happened (or why nothing did).
+fn do_table_command(command: editor_backend::TableCommand) {
     let said = with_active_editor(|editor| {
-        let before = editor.table_cell_at(editor.selection().start).map_or((0, 0), |c| (c.rows, c.columns));
-        let count = editor.insert_table_lines(place);
-        if count <= 0 {
-            return editor_backend::TableInsert::refusal(count).to_string();
+        let before = editor.table_cell_at(editor.selection().start);
+        let result = editor.table_command(command);
+        // -5: the whole table was deleted.
+        let Some(before) = before.filter(|_| result > 0 || result == -5) else {
+            return command.refusal(result).to_string();
+        };
+        if command.changes_the_table() {
+            editor.mark_dirty();
         }
-        editor.mark_dirty();
-        match editor.table_cell_at(editor.selection().start) {
-            Some(cell) => place.announcement(count, &cell, before),
-            None => "Inserted.".to_string(),
-        }
+        let now = editor.table_cell_at(editor.selection().start);
+        command.announcement(result, &before, now.as_ref())
     });
     let Some(said) = said else { return };
-    scanmaster_core::logging::log_info("Tables", &format!("{place:?}: {said}"));
+    scanmaster_core::logging::log_info("Tables", &format!("{command:?}: {said}"));
     announce_for_screen_reader(said);
 }
 
@@ -9747,12 +9798,21 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         ID_INSERT_IMAGE => do_insert_image(hwnd),
         ID_INSERT_TABLE => do_insert_table(hwnd),
-        ID_TABLE_ROWS_ABOVE => do_insert_table_lines(editor_backend::TableInsert::RowsAbove),
-        ID_TABLE_ROWS_BELOW => do_insert_table_lines(editor_backend::TableInsert::RowsBelow),
-        ID_TABLE_COLUMNS_LEFT => do_insert_table_lines(editor_backend::TableInsert::ColumnsLeft),
-        ID_TABLE_COLUMNS_RIGHT => do_insert_table_lines(editor_backend::TableInsert::ColumnsRight),
-        ID_TABLE_CELLS_RIGHT => do_insert_table_lines(editor_backend::TableInsert::CellsRight),
-        ID_TABLE_CELLS_DOWN => do_insert_table_lines(editor_backend::TableInsert::CellsDown),
+        ID_TABLE_ROWS_ABOVE => do_table_command(editor_backend::TableCommand::RowsAbove),
+        ID_TABLE_ROWS_BELOW => do_table_command(editor_backend::TableCommand::RowsBelow),
+        ID_TABLE_COLUMNS_LEFT => do_table_command(editor_backend::TableCommand::ColumnsLeft),
+        ID_TABLE_COLUMNS_RIGHT => do_table_command(editor_backend::TableCommand::ColumnsRight),
+        ID_TABLE_CELLS_RIGHT => do_table_command(editor_backend::TableCommand::CellsRight),
+        ID_TABLE_CELLS_DOWN => do_table_command(editor_backend::TableCommand::CellsDown),
+        ID_TABLE_SELECT_CELL => do_table_command(editor_backend::TableCommand::SelectCell),
+        ID_TABLE_SELECT_ROW => do_table_command(editor_backend::TableCommand::SelectRow),
+        ID_TABLE_SELECT_COLUMN => do_table_command(editor_backend::TableCommand::SelectColumn),
+        ID_TABLE_SELECT_TABLE => do_table_command(editor_backend::TableCommand::SelectTable),
+        ID_TABLE_DELETE_CELLS_LEFT => do_table_command(editor_backend::TableCommand::DeleteCellsLeft),
+        ID_TABLE_DELETE_CELLS_UP => do_table_command(editor_backend::TableCommand::DeleteCellsUp),
+        ID_TABLE_DELETE_ROWS => do_table_command(editor_backend::TableCommand::DeleteRows),
+        ID_TABLE_DELETE_COLUMNS => do_table_command(editor_backend::TableCommand::DeleteColumns),
+        ID_TABLE_DELETE_TABLE => do_table_command(editor_backend::TableCommand::DeleteTable),
         ID_INSERT_FOOTNOTE => do_insert_note(hwnd, false),
         ID_INSERT_DATETIME => do_insert_datetime(),
 

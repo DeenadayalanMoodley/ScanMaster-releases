@@ -5,6 +5,15 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.63.0] - 2026-12-06
+
+### Added
+
+- **A Table menu** (Alt+B), between Insert and Format, with Insert Table and the Insert, Select and Delete submenus. The context menu in a table has them too.
+- **Select in a table:** Select Cell, Select Row, Select Column and Select Table. You are told what is selected.
+- **Delete from a table:** Delete Rows, Delete Columns, Delete Cell shifting cells left or up, and Delete Table. You are told what went and where the cursor is, and Undo brings it back in one step with the cursor where it was.
+- All of these can be given shortcuts in the Keyboard Manager, under Table.
+
 ## [2.62.0] - 2026-12-06
 
 ### Added

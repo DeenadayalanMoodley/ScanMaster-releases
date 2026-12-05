@@ -421,7 +421,16 @@ SMQH_API int32_t SMQH_CALL smqh_editor_move_cell(smqh_editor_t* editor, int32_t 
 // the first new cell. Returns the number inserted, 0 outside a table, -1 if
 // the editor is read-only, -2 if merged cells are in the way, -3 for shifting
 // a header row's cells down.
-SMQH_API int32_t SMQH_CALL smqh_editor_insert_table_lines(smqh_editor_t* editor, int32_t where);
+//
+// Selecting: the cursor's cell (7), row (8), column (9) or table (10) - or all
+// the rows or columns the selection covers. Returns the number of cells
+// selected; -4 for a lone blank cell, which holds nothing to select.
+//
+// Deleting, also one undo step: the selected (or cursor's) cells, moving what
+// follows left (11) or up (12) and leaving blank cells at the end; rows (13);
+// columns (14); the table (15). Returns the number of cells, rows or columns
+// removed, or -5 when the whole table went.
+SMQH_API int32_t SMQH_CALL smqh_editor_table_command(smqh_editor_t* editor, int32_t where);
 SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);

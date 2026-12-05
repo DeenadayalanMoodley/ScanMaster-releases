@@ -98,6 +98,18 @@ try {
   Command 1101
   Command 1344                    # a header cell is not shifted down
   Check 'header cell not shifted down: 2x2' ((Grid-Size) -eq '2x2') (Grid-Size)
+  # The cursor is in the header row's first cell. 1346 select row, 1348 select table, 1347 select column;
+  # 1352 delete columns, 1351 delete rows, 1353 delete table, 1101 undo.
+  Command 1346; Command 1347; Command 1348
+  Check 'selecting leaves the table 2x2' ((Grid-Size) -eq '2x2') (Grid-Size)
+  Command 1345; Command 1352      # select the cell, delete its column
+  Check 'column deleted: 2x1' ((Grid-Size) -eq '2x1') (Grid-Size)
+  Command 1101; Command 1351      # undo, delete the row
+  Check 'row deleted: 1x2' ((Grid-Size) -eq '1x2') (Grid-Size)
+  Command 1101; Command 1353      # undo, delete the table
+  Check 'table deleted' ((Grid-Size) -eq '(not in a table)') (Grid-Size)
+  Command 1101
+  Check 'Undo brings the table back with the cursor in it: 2x2' ((Grid-Size) -eq '2x2') (Grid-Size)
 } finally {
   if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
   Get-Process ScanMaster -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst*" } | Stop-Process -Force

@@ -38,6 +38,9 @@
 <li><a href="#lists">Lists</a></li>
 <li><a href="#tables">Tables</a><ul>
 <li><a href="#adding-rows-and-columns">Adding rows, columns and cells</a></li>
+<li><a href="#the-table-menu">The Table menu</a></li>
+<li><a href="#selecting-cells-rows-columns-and-the-table">Selecting cells, rows, columns and the table</a></li>
+<li><a href="#deleting-cells-rows-columns-and-the-table">Deleting cells, rows, columns and the table</a></li>
 </ul></li>
 <li><a href="#footnotes-and-endnotes">Footnotes and endnotes</a></li>
 <li><a href="#colour-highlighting-and-case">Colour, highlighting, and case</a></li>
@@ -178,6 +181,37 @@ shading, pictures, comments and links move with their cell. A header row&rsquo;s
 but not down, and cells can&rsquo;t be inserted where merged cells are in the way; you are told if so.</p>
 <p>These commands have no shortcut of their own; you can give them one in the
 <a href="keyboard_manager.html">Keyboard Manager</a> (under Insert).</p>
+<h3 id="the-table-menu">The Table menu</h3>
+<p>The <strong>Table</strong> menu (<kbd>Alt+B</kbd>) holds <strong>Insert Table</strong> and the
+<strong>Insert</strong>, <strong>Select</strong> and <strong>Delete</strong> submenus. In a table, the context
+menu has the same three submenus under <strong>Table</strong>. None of the commands has a shortcut of its own;
+you can give them one in the <a href="keyboard_manager.html">Keyboard Manager</a> (under Table).</p>
+
+<h3 id="selecting-cells-rows-columns-and-the-table">Selecting cells, rows, columns and the table</h3>
+<p>With the cursor in a table, choose from <strong>Table &rsaquo; Select</strong>:
+<strong>Select Cell</strong>, <strong>Select Row</strong>, <strong>Select Column</strong> or
+<strong>Select Table</strong>. If cells are already selected, Select Row and Select Column take every row or
+column they cover. You are told what is selected (&ldquo;Column 2, Age, selected.&rdquo;). A selected row,
+column or table can be copied, formatted, or used by the other table commands. <kbd>Delete</kbd> on it empties
+the cells and keeps the table&rsquo;s shape. Screen readers read a selected column as running text, which can
+take in cells of the other columns; the selection itself is only that column. A blank cell on its own has
+nothing to select, and you are told so.</p>
+
+<h3 id="deleting-cells-rows-columns-and-the-table">Deleting cells, rows, columns and the table</h3>
+<p>Choose from <strong>Table &rsaquo; Delete</strong>:</p>
+<ul>
+  <li><strong>Delete Rows</strong> or <strong>Delete Columns</strong>: the row or column the cursor is in, or
+      every one the selected cells cover. Deleting all of them deletes the table. You are told if a header row
+      went.</li>
+  <li><strong>Delete Cell, Shift Cells Left</strong> or <strong>Shift Cells Up</strong>: removes what is in the
+      cell (or the selected cells) and moves the rest of the row left, or of the column up. The table keeps its
+      shape, so blank cells are left at the end. Header cells can&rsquo;t be deleted by moving cells up, and
+      cells can&rsquo;t be deleted where merged cells are in the way.</li>
+  <li><strong>Delete Table</strong>: the whole table.</li>
+</ul>
+<p>After a deletion you hear what went and where the cursor now is, for example &ldquo;Row deleted. Name: Bob,
+row 2, column 1. The table has 2 rows.&rdquo; <strong>Undo</strong> brings it all back in one step.</p>
+
 <p>Tables are real tables for your screen reader. With NVDA, moving into a table says its size, moving
 between cells says the row and column (and the column header). <kbd>Ctrl+Alt+arrow keys</kbd> move left,
 right, up and down by cell and say the cell (&ldquo;Edge of table&rdquo; at an edge), as NVDA&rsquo;s table

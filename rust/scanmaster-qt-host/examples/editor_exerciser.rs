@@ -666,7 +666,7 @@ Second line of the sample.").ok();
             load();
             report.check("table loads as 3x2 with a header row", size() == (3, 2, 1), || format!("{:?}", size()));
             editor.set_selection(0, 0);
-            report.check("insert outside a table does nothing", editor.insert_table_lines(1) == 0 && size() == (3, 2, 1), || format!("{:?}", size()));
+            report.check("insert outside a table does nothing", editor.table_command(1) == 0 && size() == (3, 2, 1), || format!("{:?}", size()));
 
             let original = editor.structured_html();
             for (place, row, column, want_size, want_caret, name) in [
@@ -681,7 +681,7 @@ Second line of the sample.").ok();
             ] {
                 load();
                 put(row, column);
-                let n = editor.insert_table_lines(place);
+                let n = editor.table_command(place);
                 pump(&host, 2);
                 report.check(&format!("{name}: size and cursor"), n == 1 && size() == want_size && caret_cell() == (Some(want_caret.0), Some(want_caret.1)),
                     || format!("n={n} size={:?} caret={:?}", size(), caret_cell()));
@@ -703,8 +703,8 @@ Second line of the sample.").ok();
             // two inserts and some typing in the history.
             load();
             put(1, 1);
-            editor.insert_table_lines(2);
-            editor.insert_table_lines(4);
+            editor.table_command(2);
+            editor.table_command(4);
             editor.insert_at_caret("z");
             pump(&host, 2);
             editor.undo();
@@ -726,7 +726,7 @@ Second line of the sample.").ok();
             // a new header row stays a header row in what is saved.
             load();
             put(1, 0);
-            editor.insert_table_lines(2);
+            editor.table_command(2);
             editor.insert_at_caret("Cat");
             pump(&host, 2);
             let html = editor.structured_html();
@@ -737,7 +737,7 @@ Second line of the sample.").ok();
 
             load();
             put(0, 0);
-            editor.insert_table_lines(1);
+            editor.table_command(1);
             editor.insert_at_caret("Title");
             pump(&host, 2);
             let html = editor.structured_html();
@@ -753,7 +753,7 @@ Second line of the sample.").ok();
             load();
             let (from, to) = (at(1, 0).unwrap_or(0), at(2, 1).unwrap_or(0));
             editor.set_selection(from, to);
-            let n = editor.insert_table_lines(2);
+            let n = editor.table_command(2);
             pump(&host, 2);
             report.check("two rows selected inserts two below", n == 2 && size() == (5, 2, 1) && text(3, 0).as_deref() == Some("") && text(1, 0).as_deref() == Some("Ann"), || format!("n={n} size={:?}", size()));
             editor.undo();
@@ -766,7 +766,7 @@ Second line of the sample.").ok();
             load();
             let original = editor.structured_html();
             put(1, 0);
-            let n = editor.insert_table_lines(5);
+            let n = editor.table_command(5);
             pump(&host, 2);
             report.check("cell shifting right adds a column and moves only its row",
                 n == 1 && size() == (3, 3, 1) && all() == "Name|Age| / |Ann|31 / Bob|42|" && caret_cell() == (Some(1), Some(0)),
@@ -784,14 +784,14 @@ Second line of the sample.").ok();
             // The row now has an empty first cell and no spare one at the end
             // of row 2; the third row ends empty, so nothing is added there.
             put(2, 1);
-            let n = editor.insert_table_lines(5);
+            let n = editor.table_command(5);
             pump(&host, 2);
             report.check("an empty last cell is used up instead of adding a column",
                 n == 1 && size() == (3, 3, 1) && row_text(2) == "Bob||42", || format!("{:?} {}", size(), all()));
 
             load();
             put(1, 1);
-            let n = editor.insert_table_lines(6);
+            let n = editor.table_command(6);
             pump(&host, 2);
             report.check("cell shifting down adds a row and moves only its column",
                 n == 1 && size() == (4, 2, 1) && all() == "Name|Age / Ann| / Bob|31 / |42" && caret_cell() == (Some(1), Some(1)),
@@ -802,22 +802,118 @@ Second line of the sample.").ok();
 
             load();
             put(0, 0);
-            let n = editor.insert_table_lines(6);
+            let n = editor.table_command(6);
             report.check("a header cell is not shifted down", n == -3 && editor.structured_html() == original, || format!("n={n}"));
             editor.set_selection(0, 0);
-            report.check("cell insert outside a table does nothing", editor.insert_table_lines(5) == 0 && editor.structured_html() == original, || String::new());
+            report.check("cell insert outside a table does nothing", editor.table_command(5) == 0 && editor.structured_html() == original, || String::new());
 
             load();
             let (from, to) = (at(1, 0).unwrap_or(0), at(2, 0).unwrap_or(0));
             editor.set_selection(from, to);
-            let n = editor.insert_table_lines(5);
+            let n = editor.table_command(5);
             pump(&host, 2);
             report.check("two cells selected: both rows shift", n == 2 && all() == "Name|Age| / |Ann|31 / |Bob|42", || format!("n={n} {}", all()));
+
+            // Selecting. Cells: Name|Age / Ann|31 / Bob|42.
+            let selected = || {
+                let (from, to) = editor.selection();
+                editor.text_range(from, to).split_whitespace().collect::<Vec<_>>().join(" ")
+            };
+            for (what, row, column, cells, want, name) in [
+                (7, 1, 0, 1, "Ann", "select cell"),
+                (8, 1, 1, 2, "Ann 31", "select row"),
+                (9, 1, 1, 3, "Age 31 Bob 42", "select column"),
+                (10, 2, 1, 6, "Name Age Ann 31 Bob 42", "select table"),
+            ] {
+                load();
+                put(row, column);
+                let n = editor.table_command(what);
+                pump(&host, 2);
+                report.check(name, n == cells && selected().starts_with(want.split(' ').next().unwrap_or("")) && selected().ends_with(want.rsplit(' ').next().unwrap_or("")),
+                    || format!("n={n} selected={:?}", selected()));
+            }
+            // A selected column, then a command: it acts on that column.
+            load();
+            put(1, 0);
+            editor.table_command(9);
+            let n = editor.table_command(14);
+            pump(&host, 2);
+            report.check("delete the selected column", n == 1 && size() == (3, 1, 1) && all() == "Age / 31 / 42", || format!("n={n} {}", all()));
+            load();
+            let original = editor.structured_html();
+            editor.set_selection(0, 0);
+            report.check("select and delete outside a table do nothing",
+                editor.table_command(8) == 0 && editor.table_command(13) == 0 && editor.table_command(15) == 0 && editor.structured_html() == original, || String::new());
+
+            for (what, row, column, result, want, want_size, want_caret, name) in [
+                (13, 1, 1, 1, "Name|Age / Bob|42", (2, 2, 1), (1, 1), "delete row"),
+                (13, 2, 0, 1, "Name|Age / Ann|31", (2, 2, 1), (1, 0), "delete last row"),
+                (13, 0, 0, 1, "Ann|31 / Bob|42", (2, 2, 0), (0, 0), "delete header row"),
+                (14, 1, 0, 1, "Age / 31 / 42", (3, 1, 1), (1, 0), "delete column"),
+                (14, 2, 1, 1, "Name / Ann / Bob", (3, 1, 1), (2, 0), "delete last column"),
+                (11, 1, 0, 1, "Name|Age / 31| / Bob|42", (3, 2, 1), (1, 0), "delete cell, shift left"),
+                (12, 1, 1, 1, "Name|Age / Ann|42 / Bob|", (3, 2, 1), (1, 1), "delete cell, shift up"),
+            ] {
+                load();
+                put(row, column);
+                let n = editor.table_command(what);
+                pump(&host, 2);
+                report.check(name, n == result && size() == want_size && all() == want && caret_cell() == (Some(want_caret.0), Some(want_caret.1)),
+                    || format!("n={n} {:?} {} caret={:?}", size(), all(), caret_cell()));
+                editor.undo();
+                pump(&host, 2);
+                report.check(&format!("{name}: one undo, cursor in place"), editor.structured_html() == original && caret_cell() == (Some(row), Some(column)),
+                    || format!("caret={:?}\n{}", caret_cell(), editor.structured_html()));
+                editor.redo();
+                pump(&host, 2);
+                report.check(&format!("{name}: redo"), size() == want_size && all() == want, || format!("{:?} {}", size(), all()));
+            }
+
+            load();
+            put(0, 1);
+            report.check("a header cell is not deleted by moving cells up", editor.table_command(12) == -3 && editor.structured_html() == original, || String::new());
+
+            load();
+            put(1, 1);
+            let n = editor.table_command(15);
+            pump(&host, 2);
+            let gone = editor.plain_text();
+            report.check("delete table", n == -5 && at(0, 0).is_none() && gone.contains("before") && gone.contains("after") && !gone.contains("Ann"), || format!("n={n} {gone:?}"));
+            editor.undo();
+            pump(&host, 2);
+            report.check("delete table: one undo brings it back, cursor in place", editor.structured_html() == original && caret_cell() == (Some(1), Some(1)),
+                || format!("caret={:?}\n{}", caret_cell(), editor.structured_html()));
+            editor.redo();
+            pump(&host, 2);
+            report.check("delete table: redo", at(0, 0).is_none(), || editor.plain_text());
+
+            load();
+            let (from, to) = (at(0, 0).unwrap_or(0), at(2, 0).unwrap_or(0));
+            editor.set_selection(from, to);
+            let n = editor.table_command(13);
+            report.check("deleting every row deletes the table", n == -5 && at(0, 0).is_none(), || format!("n={n}"));
+
+            // What the Delete key does on a selected row (Qt's own).
+            load();
+            put(1, 0);
+            editor.table_command(8);
+            editor.delete_action(0);
+            pump(&host, 2);
+            println!("  [probe] Delete on a selected row: {:?} {}", size(), all());
+            editor.undo();
+            pump(&host, 2);
+            println!("  [probe] after undo: {:?} {} caret={:?} selection={:?}", size(), all(), caret_cell(), editor.selection());
+            load();
+            put(0, 0);
+            editor.table_command(8);
+            editor.delete_action(0);
+            pump(&host, 2);
+            println!("  [probe] Delete on the selected header row: {:?} {}", size(), all());
 
             load();
             put(1, 0);
             editor.set_read_only(true);
-            let n = editor.insert_table_lines(1);
+            let n = editor.table_command(1);
             editor.set_read_only(false);
             report.check("read-only refuses", n == -1 && size() == (3, 2, 1), || format!("n={n}"));
         }

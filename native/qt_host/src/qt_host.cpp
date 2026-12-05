@@ -2337,9 +2337,11 @@ void copyCellContents(const QTextTableCell& from, QTextTableCell to)
 // the column headers stay what they were. The cursor ends in the first new
 // cell, in the column (or row) it was in. Returns how many were inserted, 0
 // outside a table, -1 if read-only.
-int SmqhEditor::insertTableLines(int where)
+int SmqhEditor::tableCommand(int where)
 {
-    if (!m_edit || where < 1 || where > 6) return 0;
+    if (!m_edit || where < 1 || where > 15) return 0;
+    if (where >= 11) return deleteInTable(where);
+    if (where >= 7) return selectInTable(where);
     if (where > 4) return insertTableCells(where == 6);
     const QTextCursor c = m_edit->textCursor();
     QTextTable* table = c.currentTable();
@@ -2523,6 +2525,142 @@ int SmqhEditor::insertTableCells(bool down)
         recordTableStep(before, target.firstPosition());
     }
     return rows * columns;
+}
+
+namespace {
+
+// The rows and columns the selected cells cover, else those of the cell at
+// `c` (more than one of each only for a merged cell).
+struct CellBlock {
+    int row, rows, column, columns;
+};
+
+CellBlock cellBlock(const QTextCursor& c, const QTextTableCell& cell)
+{
+    CellBlock block { cell.row(), cell.rowSpan(), cell.column(), cell.columnSpan() };
+    int row = -1, rows = 0, column = -1, columns = 0;
+    c.selectedTableCells(&row, &rows, &column, &columns);
+    if (row >= 0 && column >= 0 && rows > 0 && columns > 0) block = { row, rows, column, columns };
+    return block;
+}
+
+} // namespace
+
+// Selects the cursor's cell (7), row (8), column (9) or table (10), or every
+// row or column the selected cells cover. Returns how many cells that is; -4
+// for one blank cell, which has nothing to select.
+int SmqhEditor::selectInTable(int what)
+{
+    const QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return 0;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return 0;
+    CellBlock b = cellBlock(c, cell);
+    if (what == 7) b = { cell.row(), 1, cell.column(), 1 };
+    if (what == 9 || what == 10) { b.row = 0; b.rows = table->rows(); }
+    if (what == 8 || what == 10) { b.column = 0; b.columns = table->columns(); }
+    const QTextTableCell from = table->cellAt(b.row, b.column);
+    const QTextTableCell to = table->cellAt(b.row + b.rows - 1, b.column + b.columns - 1);
+    if (!from.isValid() || !to.isValid()) return 0;
+    const bool one = from.firstPosition() == to.firstPosition();
+    if (one && from.firstPosition() == from.lastPosition()) return -4;
+    QTextCursor selection(m_edit->document());
+    selection.setPosition(from.firstPosition());
+    // Across cells Qt selects the whole rectangle; within one, its text.
+    selection.setPosition(one ? from.lastPosition() : to.firstPosition(), QTextCursor::KeepAnchor);
+    m_edit->setTextCursor(selection);
+    m_edit->ensureCursorVisible();
+    return one ? 1 : b.rows * b.columns;
+}
+
+// Deletes cells shifting left (11) or up (12), rows (13), columns (14) or the
+// table (15), in one undo step. Header rows deleted are no longer counted.
+int SmqhEditor::deleteInTable(int what)
+{
+    const QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return 0;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return 0;
+    if (m_edit->isReadOnly()) return -1;
+    const int before = c.position();
+    const CellBlock b = cellBlock(c, cell);
+    const int cursorRow = cell.row(), cursorColumn = cell.column();
+    const int headers = qBound(0, table->format().headerRowCount(), table->rows());
+    const int tableStart = table->firstPosition() - 1;
+
+    if ((what == 13 && b.rows >= table->rows()) || (what == 14 && b.columns >= table->columns())) what = 15;
+
+    // Cells move within their line: a row going left, a column going up.
+    const bool up = what == 12;
+    const int firstLine = up ? b.column : b.row;
+    const int lines = up ? b.columns : b.rows;
+    const int start = up ? b.row : b.column;
+    const int length = up ? table->rows() : table->columns();
+    const int count = qMin(up ? b.rows : b.columns, length - start);
+    auto cellOf = [&](int line, int along) {
+        return up ? table->cellAt(along, line) : table->cellAt(line, along);
+    };
+    if (what <= 12) {
+        if (up && b.row < headers) return -3;
+        for (int line = firstLine; line < firstLine + lines; ++line) {
+            for (int along = start; along < length; ++along) {
+                const QTextTableCell one = cellOf(line, along);
+                if (!one.isValid() || one.rowSpan() > 1 || one.columnSpan() > 1) return -2;
+            }
+        }
+    }
+
+    QTextCursor edit(m_edit->document());
+    edit.beginEditBlock();
+    int result = 0;
+    if (what <= 12) {
+        for (int line = firstLine; line < firstLine + lines; ++line) {
+            for (int along = start; along + count < length; ++along)
+                copyCellContents(cellOf(line, along + count), cellOf(line, along));
+            for (int along = length - count; along < length; ++along)
+                emptyCell(cellOf(line, along));
+        }
+        result = b.rows * b.columns;
+    } else if (what == 13) {
+        table->removeRows(b.row, b.rows);
+        const int headersGone = qMax(0, qMin(headers, b.row + b.rows) - b.row);
+        if (headersGone > 0) {
+            QTextTableFormat format = table->format();
+            format.setHeaderRowCount(headers - headersGone);
+            table->setFormat(format);
+        }
+        result = b.rows;
+    } else if (what == 14) {
+        table->removeColumns(b.column, b.columns);
+        QTextTableFormat format = table->format();
+        auto widths = format.columnWidthConstraints();
+        if (widths.size() > table->columns()) {
+            for (int i = 0; i < b.columns && b.column < widths.size(); ++i) widths.removeAt(b.column);
+            format.setColumnWidthConstraints(widths);
+            table->setFormat(format);
+        }
+        result = b.columns;
+    } else {
+        table->removeRows(0, table->rows()); // all rows: the table goes
+        table = nullptr;
+        result = -5;
+    }
+    edit.endEditBlock();
+
+    int after = tableStart;
+    if (table) {
+        const QTextTableCell target = table->cellAt(qMin(cursorRow, table->rows() - 1),
+                                                    qMin(cursorColumn, table->columns() - 1));
+        if (target.isValid()) after = target.firstPosition();
+    }
+    QTextCursor cursor(m_edit->document());
+    cursor.setPosition(qBound(0, after, m_edit->document()->characterCount() - 1));
+    m_edit->setTextCursor(cursor);
+    m_edit->ensureCursorVisible();
+    recordTableStep(before, cursor.position());
+    return result;
 }
 
 // What the text at `position` looks like, as "key=value" lines: the
