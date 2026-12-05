@@ -67,6 +67,7 @@ try {
   }
   if (-not $child) { throw 'no app window' }
   $main = $child.MainWindowHandle
+  [TB]::ShowWindow($main, 6) | Out-Null   # minimise first: that hands the keyboard to another window
   [TB]::ShowWindow($main, 0) | Out-Null
   Start-Sleep -Seconds 8
   $editor = [IntPtr]::Zero
