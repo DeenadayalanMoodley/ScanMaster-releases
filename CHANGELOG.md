@@ -5,6 +5,12 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.62.0] - 2026-12-06
+
+### Added
+
+- **Insert rows and columns in a table.** Insert > Table Rows and Columns (also on the context menu in a table): Insert Rows Above, Insert Rows Below, Insert Columns to the Left and Insert Columns to the Right. With several cells selected, as many go in. The cursor moves to the first new cell and your screen reader is told what happened and the new size; outside a table it says so. New cells look like their neighbours, a row put above the header row is a header row too, and Undo takes it back in one step, leaving the cursor where it was. Shortcuts can be given in the Keyboard Manager.
+
 ## [2.61.0] - 2026-11-30
 
 ### Added

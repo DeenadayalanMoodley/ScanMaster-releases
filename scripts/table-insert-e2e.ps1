@@ -1,0 +1,102 @@
+<#
+.SYNOPSIS
+    Checks Insert > Table Rows and Columns in the built application.
+.DESCRIPTION
+    Runs an isolated copy of dist\ScanMaster-rust on a small web page with a table, runs the menu commands
+    (posted WM_COMMAND to the copy's own window, no global keyboard or mouse input), saves, and checks the
+    saved table, the grid size UI Automation reports, and what was said (from the log).
+#>
+param([string]$Dist = 'D:\Projects\ScanMaster\dist\ScanMaster-rust')
+$ErrorActionPreference = 'Stop'
+$dst = Join-Path $env:TEMP 'sm-table-e2e'
+if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
+New-Item -ItemType Directory $dst | Out-Null
+Copy-Item "$Dist\app" "$dst\app" -Recurse
+Set-Content "$dst\portable.marker" 'portable'
+$doc = Join-Path $dst 'table.html'
+Set-Content $doc '<html><body><table><thead><tr><th>Name</th><th>Age</th></tr></thead><tbody><tr><td>Ann</td><td>31</td></tr></tbody></table><p>after</p></body></html>' -Encoding utf8
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public class TB {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr p, EnumProc c, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
+  public static List<IntPtr> Kids(IntPtr parent) { var l = new List<IntPtr>(); EnumChildWindows(parent, (h, x) => { l.Add(h); return true; }, IntPtr.Zero); return l; }
+  public static string Cls(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, 256); return s.ToString(); }
+}
+'@
+$script:failed = 0
+function Check([string]$name, [bool]$ok, [string]$detail = '') {
+  if ($ok) { Write-Host "[ok]   $name" } else { $script:failed++; Write-Host "[fail] $name $detail" }
+}
+function Command([int]$id) { [TB]::PostMessage($main, 0x0111, [IntPtr]$id, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 1200 }
+function Key([int]$vk) {
+  [TB]::PostMessage($editor, 0x0100, [IntPtr]$vk, [IntPtr]1) | Out-Null
+  [TB]::PostMessage($editor, 0x0101, [IntPtr]$vk, [IntPtr]0xC0000001L) | Out-Null
+  Start-Sleep -Milliseconds 800
+}
+# "rows x columns" of the table the cursor is in, as UI Automation (so a screen reader) sees it.
+function Grid-Size {
+  $element = [System.Windows.Automation.AutomationElement]::FromHandle($editor)
+  $pattern = $element.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+  $e = $pattern.GetSelection()[0].GetEnclosingElement()
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  while ($e) {
+    $grid = $null
+    if ($e.TryGetCurrentPattern([System.Windows.Automation.GridPattern]::Pattern, [ref]$grid)) { return "$($grid.Current.RowCount)x$($grid.Current.ColumnCount)" }
+    $e = $walker.GetParent($e)
+  }
+  return '(not in a table)'
+}
+function Saved { Command 1013; Start-Sleep -Seconds 1; return (Get-Content $doc -Raw) }
+function Rows([string]$html) { return ([regex]::Matches($html, '<tr[\s>]')).Count }
+function Cells([string]$html) { return ([regex]::Matches($html, '<t[dh][\s>]')).Count }
+
+$proc = Start-Process "$dst\app\ScanMaster.exe" -ArgumentList "`"$doc`"" -PassThru
+try {
+  # Hidden as soon as it appears, so that nothing typed meanwhile reaches the test copy.
+  for ($i = 0; $i -lt 200; $i++) {
+    $early = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+    $child = Get-Process ScanMaster -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($child) { break }
+    Start-Sleep -Milliseconds 100
+  }
+  if (-not $child) { throw 'no app window' }
+  $main = $child.MainWindowHandle
+  [TB]::ShowWindow($main, 0) | Out-Null
+  Start-Sleep -Seconds 8
+  $editor = [IntPtr]::Zero
+  foreach ($k in [TB]::Kids($main)) { if ([TB]::Cls($k) -like 'Qt6*QWindowIcon') { $editor = $k; break } }
+  if ($editor -eq [IntPtr]::Zero) { throw 'no editor window' }
+
+  Command 1340                    # outside the table: says so, inserts nothing
+  Key 0x27                        # Right: from the empty line above into the table
+  Check 'cursor in a table that is still 2x2' ((Grid-Size) -eq '2x2') (Grid-Size)
+  Command 1340                    # rows below
+  Check 'row below: 3x2' ((Grid-Size) -eq '3x2') (Grid-Size)
+  Command 1342                    # columns right
+  Check 'column right: 3x3' ((Grid-Size) -eq '3x3') (Grid-Size)
+  Command 1101                    # Undo
+  Check 'one undo takes the column back' ((Grid-Size) -eq '3x2') (Grid-Size)
+  Check 'Undo leaves the cursor in the table' ((Grid-Size) -ne '(not in a table)')
+  Command 1339                    # rows above (cursor back in the new body row)
+  Command 1341                    # columns left
+  Check 'row above and column left: 4x3' ((Grid-Size) -eq '4x3') (Grid-Size)
+
+  $html = Saved
+  Check 'saved with 4 rows and 12 cells' ((Rows $html) -eq 4 -and (Cells $html) -eq 12) $html
+  Check 'saved with one header row' ((Rows (($html -split '</thead>')[0])) -eq 1 -and $html -match '</thead>') $html
+  1..4 | ForEach-Object { Command 1101 }
+  Check 'undone to the start: 2x2, then not inserting outside the table' ((Grid-Size) -eq '2x2') (Grid-Size)
+} finally {
+  if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+  Get-Process ScanMaster -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst*" } | Stop-Process -Force
+}
+$log = Get-ChildItem $dst -Recurse -Filter scanmaster.log | Select-Object -First 1
+if ($log) { Get-Content $log.FullName | Select-String 'Tables' | ForEach-Object { Write-Host ('  log: ' + $_.Line) } }
+Write-Host "failed: $script:failed"
+exit $script:failed

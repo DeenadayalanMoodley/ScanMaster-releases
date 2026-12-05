@@ -413,6 +413,11 @@ SMQH_API int32_t SMQH_CALL smqh_editor_move_to_cell(smqh_editor_t* editor, int32
 // Ctrl+Alt+arrow in a table: to the cell left (1), right (2), above (3) or
 // below (4). 1 if it moved, 0 at the table's edge.
 SMQH_API int32_t SMQH_CALL smqh_editor_move_cell(smqh_editor_t* editor, int32_t direction);
+// Inserts into the table at the cursor, as one undo step: rows above (1) or
+// below (2), columns to the left (3) or right (4) - as many as the rows or
+// columns selected, else one. The cursor ends in the first new cell. Returns
+// the number inserted, 0 outside a table, -1 if the editor is read-only.
+SMQH_API int32_t SMQH_CALL smqh_editor_insert_table_lines(smqh_editor_t* editor, int32_t where);
 SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);

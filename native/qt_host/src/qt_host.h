@@ -161,6 +161,8 @@ public:
     QString tableCellInfo(int position) const;
     bool moveToCell(bool forward);
     bool moveCellDirection(int direction);
+    // `where`: 1 rows above, 2 rows below, 3 columns left, 4 columns right.
+    int insertTableLines(int where);
     QString mathAt(int position) const;
     void insertMath(const QString& mathml, const QString& text);
     bool canUndo() const;
@@ -212,6 +214,17 @@ private:
     QTextOption m_loadOption;
     QTextDocument* m_loadedDoc = nullptr;
 
+    // A table insert in the undo history: where the history stood after the
+    // last time it was done or undone, and the cursor on either side of it.
+    struct TableStep {
+        int steps;
+        int before;
+        int after;
+        bool undone = false;
+    };
+    QList<TableStep> m_tableSteps;
+    QPointer<QTextDocument> m_watchedDocument;
+    void stepHistory(bool redo);
     QPointer<QTextEdit> m_edit;
     std::unique_ptr<QTextDocument> m_printDoc;
     std::unique_ptr<QImage> m_printDevice;

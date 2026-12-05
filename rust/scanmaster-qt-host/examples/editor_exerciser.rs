@@ -629,6 +629,144 @@ Second line of the sample.").ok();
             report.check("a shrunk (preview) page has grey, not coloured, text edges", coloured == 0, || format!("coloured pixels: {coloured}"));
             editor.print_end();
         }
+        // --- table rows and columns ---
+        {
+            // Where cell (row, column) starts.
+            let at = |row: i32, column: i32| {
+                (0..editor.document_length()).find(|p| {
+                    let cell = editor.table_cell_at(*p);
+                    let mut f = cell.split('\t');
+                    f.next() == Some(row.to_string().as_str()) && f.next() == Some(column.to_string().as_str())
+                })
+            };
+            // (rows, columns, header rows) of the table.
+            let size = || {
+                let Some(p) = at(0, 0) else { return (0, 0, 0) };
+                let cell = editor.table_cell_at(p);
+                let f: Vec<i32> = cell.split('\t').skip(2).take(3).filter_map(|v| v.parse().ok()).collect();
+                (f[0], f[1], f[2])
+            };
+            let text = |row: i32, column: i32| at(row, column).map(|p| editor.table_cell_at(p).split('\t').nth(6).unwrap_or("").to_string());
+            let caret_cell = || {
+                let cell = editor.table_cell_at(editor.selection().0);
+                let mut f = cell.split('\t').filter_map(|v| v.parse::<i32>().ok());
+                (f.next(), f.next())
+            };
+            // The table alone (loading plain HTML pads the text around it).
+            let table_of = |html: &str| html.split("<table").nth(1).and_then(|t| t.split("</table>").next()).map(str::to_string);
+            let load = || {
+                editor.load_html_document("<p>before</p><table border=\"1\"><thead><tr><td><b>Name</b></td><td><b>Age</b></td></tr></thead><tbody><tr><td align=\"right\"><i>Ann</i></td><td>31</td></tr><tr><td>Bob</td><td>42</td></tr></tbody></table><p>after</p>", &[]).ok();
+                pump(&host, 3);
+            };
+            let put = |row: i32, column: i32| {
+                let p = at(row, column).unwrap_or(0);
+                editor.set_selection(p, p);
+            };
+
+            load();
+            report.check("table loads as 3x2 with a header row", size() == (3, 2, 1), || format!("{:?}", size()));
+            editor.set_selection(0, 0);
+            report.check("insert outside a table does nothing", editor.insert_table_lines(1) == 0 && size() == (3, 2, 1), || format!("{:?}", size()));
+
+            let original = editor.structured_html();
+            for (place, row, column, want_size, want_caret, name) in [
+                (1, 1, 1, (4, 2, 1), (1, 1), "row above"),
+                (2, 1, 1, (4, 2, 1), (2, 1), "row below"),
+                (2, 2, 0, (4, 2, 1), (3, 0), "row below the last"),
+                (1, 0, 0, (4, 2, 2), (0, 0), "row above the header"),
+                (2, 0, 1, (4, 2, 1), (1, 1), "row below the header"),
+                (3, 1, 0, (3, 3, 1), (1, 0), "column left of the first"),
+                (3, 1, 1, (3, 3, 1), (1, 1), "column left"),
+                (4, 2, 1, (3, 3, 1), (2, 2), "column right of the last"),
+            ] {
+                load();
+                put(row, column);
+                let n = editor.insert_table_lines(place);
+                pump(&host, 2);
+                report.check(&format!("{name}: size and cursor"), n == 1 && size() == want_size && caret_cell() == (Some(want_caret.0), Some(want_caret.1)),
+                    || format!("n={n} size={:?} caret={:?}", size(), caret_cell()));
+                report.check(&format!("{name}: new cell is empty"), text(want_caret.0, want_caret.1).as_deref() == Some(""), || format!("{:?}", text(want_caret.0, want_caret.1)));
+                editor.undo();
+                pump(&host, 2);
+                report.check(&format!("{name}: one undo puts it back"), size() == (3, 2, 1) && editor.structured_html() == original,
+                    || format!("size={:?}
+{}", size(), editor.structured_html()));
+                report.check(&format!("{name}: undo leaves the cursor where it was"), caret_cell() == (Some(row), Some(column)),
+                    || format!("caret={:?} at {:?} of {}", caret_cell(), editor.selection(), editor.document_length()));
+                editor.redo();
+                pump(&host, 2);
+                report.check(&format!("{name}: redo"), size() == want_size && caret_cell() == (Some(want_caret.0), Some(want_caret.1)),
+                    || format!("size={:?} caret={:?}", size(), caret_cell()));
+            }
+
+            // Undo, redo and undo again: the cursor follows each time, with
+            // two inserts and some typing in the history.
+            load();
+            put(1, 1);
+            editor.insert_table_lines(2);
+            editor.insert_table_lines(4);
+            editor.insert_at_caret("z");
+            pump(&host, 2);
+            editor.undo();
+            editor.undo();
+            pump(&host, 2);
+            report.check("undo past typing to the first insert's cell", size() == (4, 2, 1) && caret_cell() == (Some(2), Some(1)), || format!("size={:?} caret={:?}", size(), caret_cell()));
+            editor.undo();
+            pump(&host, 2);
+            report.check("undo the first insert too", size() == (3, 2, 1) && caret_cell() == (Some(1), Some(1)), || format!("size={:?} caret={:?}", size(), caret_cell()));
+            editor.redo();
+            editor.redo();
+            pump(&host, 2);
+            report.check("redo both inserts", size() == (4, 3, 1) && caret_cell() == (Some(2), Some(2)), || format!("size={:?} caret={:?}", size(), caret_cell()));
+            editor.undo();
+            pump(&host, 2);
+            report.check("undo again after redo", size() == (4, 2, 1) && caret_cell() == (Some(2), Some(1)), || format!("size={:?} caret={:?}", size(), caret_cell()));
+
+            // Formatting: a new row typed into looks like its neighbour, and
+            // a new header row stays a header row in what is saved.
+            load();
+            put(1, 0);
+            editor.insert_table_lines(2);
+            editor.insert_at_caret("Cat");
+            pump(&host, 2);
+            let html = editor.structured_html();
+            report.check("typing in a new row takes the neighbour's italic and alignment",
+                html.contains("<i>Cat</i>") || html.contains("<em>Cat</em>"), || html.clone());
+            report.check("saved table keeps one header row and four rows",
+                html.matches("<tr>").count() == 4 && html.split("</thead>").next().is_some_and(|h| h.matches("<tr>").count() == 1), || html.clone());
+
+            load();
+            put(0, 0);
+            editor.insert_table_lines(1);
+            editor.insert_at_caret("Title");
+            pump(&host, 2);
+            let html = editor.structured_html();
+            report.check("row above the header is saved in the header, bold",
+                html.split("</thead>").next().is_some_and(|h| h.matches("<tr>").count() == 2 && (h.contains("<b>Title</b>") || h.contains("<strong>Title</strong>"))), || html.clone());
+            // Saved, loaded and saved again: the same table.
+            editor.load_html_document(&html, &[]).ok();
+            pump(&host, 3);
+            report.check("saved table reopens the same", size() == (4, 2, 2) && table_of(&editor.structured_html()) == table_of(&html),|| format!("size={:?}
+{}", size(), editor.structured_html()));
+
+            // Two rows selected: two go in.
+            load();
+            let (from, to) = (at(1, 0).unwrap_or(0), at(2, 1).unwrap_or(0));
+            editor.set_selection(from, to);
+            let n = editor.insert_table_lines(2);
+            pump(&host, 2);
+            report.check("two rows selected inserts two below", n == 2 && size() == (5, 2, 1) && text(3, 0).as_deref() == Some("") && text(1, 0).as_deref() == Some("Ann"), || format!("n={n} size={:?}", size()));
+            editor.undo();
+            pump(&host, 2);
+            report.check("two rows undo in one step", size() == (3, 2, 1), || format!("{:?}", size()));
+
+            load();
+            put(1, 0);
+            editor.set_read_only(true);
+            let n = editor.insert_table_lines(1);
+            editor.set_read_only(false);
+            report.check("read-only refuses", n == -1 && size() == (3, 2, 1), || format!("n={n}"));
+        }
         STATE.with(|st| { *st.borrow_mut() = None; });
         drop(editor);
         let _ = DestroyWindow(host_hwnd);

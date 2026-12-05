@@ -1690,8 +1690,33 @@ void SmqhEditor::markClean()
     if (m_edit && m_edit->document()) m_edit->document()->setModified(false);
 }
 
-void SmqhEditor::undo()       { if (m_edit) m_edit->undo(); }
-void SmqhEditor::redo()       { if (m_edit) m_edit->redo(); }
+// Qt leaves the cursor at the top of the document when it undoes or redoes a
+// change to a table's shape, so those steps put it back themselves.
+void SmqhEditor::undo()       { stepHistory(false); }
+void SmqhEditor::redo()       { stepHistory(true); }
+
+void SmqhEditor::stepHistory(bool redo)
+{
+    if (!m_edit) return;
+    QTextDocument* doc = m_edit->document();
+    int found = -1;
+    for (int i = m_tableSteps.size() - 1; i >= 0 && found < 0; --i) {
+        const TableStep& step = m_tableSteps.at(i);
+        if (m_watchedDocument == doc && step.undone == redo && step.steps == doc->availableUndoSteps())
+            found = i;
+    }
+    if (redo) m_edit->redo();
+    else m_edit->undo();
+    if (found < 0) return;
+    TableStep& step = m_tableSteps[found];
+    QTextCursor c(doc);
+    c.setPosition(qBound(0, redo ? step.after : step.before, doc->characterCount() - 1));
+    m_edit->setTextCursor(c);
+    m_edit->ensureCursorVisible();
+    // Where the history stands now, so that the way back is recognised too.
+    step.undone = !redo;
+    step.steps = doc->availableUndoSteps();
+}
 void SmqhEditor::cut()        { if (m_edit) m_edit->cut(); }
 
 // Edit > Delete and its relatives (menus, context menu, Keyboard Manager):
@@ -2222,6 +2247,147 @@ bool SmqhEditor::moveCellDirection(int direction)
     if (!target.isValid()) return false;
     m_edit->setTextCursor(target.firstCursorPosition());
     return true;
+}
+
+namespace {
+
+// Gives a new table cell the look of its neighbour `from`: the cell's shading
+// and padding, its alignment and direction, and the font typing in it will
+// use. Links, comments, equations and other marks are not carried over.
+void copyCellLook(const QTextTableCell& from, QTextTableCell to)
+{
+    QTextCharFormat cellFormat = from.format();
+    cellFormat.clearProperty(QTextFormat::TableCellRowSpan);
+    cellFormat.clearProperty(QTextFormat::TableCellColumnSpan);
+    to.setFormat(cellFormat);
+
+    const QTextBlock source = from.firstCursorPosition().block();
+    QTextCursor target = to.firstCursorPosition();
+    const QTextBlockFormat sourceBlock = source.blockFormat();
+    QTextBlockFormat block = target.blockFormat();
+    if (sourceBlock.hasProperty(QTextFormat::BlockAlignment)) block.setAlignment(sourceBlock.alignment());
+    if (sourceBlock.hasProperty(QTextFormat::LayoutDirection)) block.setLayoutDirection(sourceBlock.layoutDirection());
+    target.setBlockFormat(block);
+
+    const auto first = source.begin();
+    const QTextCharFormat text = !first.atEnd() && first.fragment().isValid() ? first.fragment().charFormat()
+                                                                             : source.charFormat();
+    if (text.isAnchor() || text.isImageFormat()) return;
+    bool marked = false;
+    const auto properties = text.properties();
+    for (auto it = properties.constBegin(); it != properties.constEnd(); ++it)
+        if (it.key() >= QTextFormat::UserProperty) marked = true;
+    QTextCharFormat look;
+    for (const int property : { int(QTextFormat::FontFamilies), int(QTextFormat::FontPointSize),
+                                int(QTextFormat::FontPixelSize), int(QTextFormat::FontSizeAdjustment),
+                                int(QTextFormat::FontWeight), int(QTextFormat::FontItalic),
+                                int(QTextFormat::ForegroundBrush) }) {
+        // A character style (a mark) brings its own colour and slant.
+        if (marked && (property == QTextFormat::ForegroundBrush || property == QTextFormat::FontItalic)) continue;
+        if (text.hasProperty(property)) look.setProperty(property, text.property(property));
+    }
+    if (!look.isEmpty()) target.mergeBlockCharFormat(look);
+}
+
+} // namespace
+
+// Insert rows above (1) / below (2) or columns left (3) / right (4) of the
+// cursor's cell, or of the selected cells and as many as they cover, in one
+// undo step. Rows put above or between header rows are header rows too, so
+// the column headers stay what they were. The cursor ends in the first new
+// cell, in the column (or row) it was in. Returns how many were inserted, 0
+// outside a table, -1 if read-only.
+int SmqhEditor::insertTableLines(int where)
+{
+    if (!m_edit || where < 1 || where > 4) return 0;
+    const QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return 0;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return 0;
+    if (m_edit->isReadOnly()) return -1;
+    const int before = c.position(); // c itself moves with the insert
+
+    const bool rows = where <= 2;
+    const bool after = where == 2 || where == 4;
+    const int row = cell.row(), column = cell.column();
+    int start = rows ? row : column;
+    int span = rows ? cell.rowSpan() : cell.columnSpan();
+    int count = 1;
+    int selRow = -1, selRows = 0, selColumn = -1, selColumns = 0;
+    c.selectedTableCells(&selRow, &selRows, &selColumn, &selColumns);
+    if (selRow >= 0 && selColumn >= 0 && selRows > 0 && selColumns > 0) {
+        start = rows ? selRow : selColumn;
+        span = count = rows ? selRows : selColumns;
+    }
+    const int at = after ? start + span : start;
+    const int headers = qBound(0, table->format().headerRowCount(), table->rows());
+    const bool newHeader = rows && headers > 0 && at < headers;
+
+    QTextCursor edit(m_edit->document());
+    edit.beginEditBlock();
+    if (rows) {
+        if (at >= table->rows()) table->appendRows(count);
+        else table->insertRows(at, count);
+    } else {
+        if (at >= table->columns()) table->appendColumns(count);
+        else table->insertColumns(at, count);
+    }
+
+    QTextTableFormat format = table->format();
+    bool formatChanged = false;
+    if (rows) {
+        const int wanted = newHeader ? headers + count : headers;
+        if (format.headerRowCount() != wanted) {
+            format.setHeaderRowCount(wanted);
+            formatChanged = true;
+        }
+    } else {
+        auto widths = format.columnWidthConstraints();
+        if (!widths.isEmpty() && widths.size() < table->columns()) {
+            for (int i = 0; i < count; ++i) widths.insert(qMin<qsizetype>(at, widths.size()), QTextLength());
+            format.setColumnWidthConstraints(widths);
+            formatChanged = true;
+        }
+    }
+    if (formatChanged) table->setFormat(format);
+
+    // The line the new ones take their look from: the one they were put next
+    // to - but a body row below the header takes the first body row's (or
+    // nothing, when there is none).
+    int reference = after ? at - 1 : at + count;
+    if (rows && !newHeader && reference < headers) reference = at + count;
+    const int lines = rows ? table->columns() : table->rows();
+    if (reference >= 0 && reference < (rows ? table->rows() : table->columns())) {
+        for (int line = at; line < at + count; ++line) {
+            for (int i = 0; i < lines; ++i) {
+                const int r = rows ? line : i, col = rows ? i : line;
+                const QTextTableCell target = table->cellAt(r, col);
+                if (!target.isValid() || target.row() != r || target.column() != col) continue; // merged
+                const QTextTableCell source = rows ? table->cellAt(reference, i) : table->cellAt(i, reference);
+                if (source.isValid()) copyCellLook(source, target);
+            }
+        }
+    }
+    const QTextTableCell target = rows ? table->cellAt(at, column) : table->cellAt(row, at);
+    edit.endEditBlock();
+
+    if (target.isValid()) {
+        m_edit->setTextCursor(target.firstCursorPosition());
+        m_edit->ensureCursorVisible();
+        QTextDocument* doc = m_edit->document();
+        if (m_watchedDocument != doc) {
+            m_watchedDocument = doc;
+            m_tableSteps.clear();
+            // A new change throws away what could have been redone.
+            connect(doc, &QTextDocument::undoCommandAdded, this, [this]() {
+                m_tableSteps.removeIf([](const TableStep& step) { return step.undone; });
+            });
+        }
+        if (m_tableSteps.size() >= 100) m_tableSteps.removeFirst();
+        m_tableSteps.append({ doc->availableUndoSteps(), before, target.firstPosition() });
+    }
+    return count;
 }
 
 // What the text at `position` looks like, as "key=value" lines: the

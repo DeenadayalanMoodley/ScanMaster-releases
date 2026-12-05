@@ -300,6 +300,10 @@ const ID_LINK_CUT: usize = 1335;
 const ID_LINK_COPY: usize = 1336;
 const ID_LINK_DELETE: usize = 1337;
 const ID_INSERT_HYPERLINKS_LIST: usize = 1338;
+const ID_TABLE_ROWS_ABOVE: usize = 1339;
+const ID_TABLE_ROWS_BELOW: usize = 1340;
+const ID_TABLE_COLUMNS_LEFT: usize = 1341;
+const ID_TABLE_COLUMNS_RIGHT: usize = 1342;
 
 // Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
 // REAL toggles (read current formatting via `get_selection_formatting`/
@@ -722,7 +726,7 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
         ID_INSERT_EQUATION | ID_INSERT_EXPLORE_EQUATION => ("Equations", |c| c.math),
         ID_INSERT_BOOKMARK_INSERT | ID_INSERT_BOOKMARK_NEXT | ID_INSERT_BOOKMARK_PREV | ID_INSERT_BOOKMARK_MANAGE => ("Bookmarks", |c| c.bookmarks),
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
-        ID_INSERT_TABLE => ("Tables", |c| c.tables),
+        ID_INSERT_TABLE | ID_TABLE_ROWS_ABOVE | ID_TABLE_ROWS_BELOW | ID_TABLE_COLUMNS_LEFT | ID_TABLE_COLUMNS_RIGHT => ("Tables", |c| c.tables),
         ID_INSERT_FOOTNOTE | ID_INSERT_ENDNOTE => ("Footnotes and endnotes", |c| c.notes),
         _ => return None,
     })
@@ -2272,6 +2276,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(insert_menu, ID_INSERT_PAGE_BREAK, "&Page Break");
         append_str(insert_menu, ID_INSERT_IMAGE, "&Image…");
         append_str(insert_menu, ID_INSERT_TABLE, "&Table…");
+        append_popup(insert_menu, table_lines_menu(), "Table Ro&ws and Columns");
         append_str(insert_menu, ID_INSERT_FILE, "Fi&le…");
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_HYPERLINK, "&Hyperlink…\tCtrl+K");
@@ -2598,6 +2603,8 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
 
     ("insert.page_break", ID_INSERT_PAGE_BREAK), ("insert.file", ID_INSERT_FILE), ("insert.image", ID_INSERT_IMAGE),
     ("insert.table", ID_INSERT_TABLE), ("insert.datetime", ID_INSERT_DATETIME),
+    ("insert.table_rows_above", ID_TABLE_ROWS_ABOVE), ("insert.table_rows_below", ID_TABLE_ROWS_BELOW),
+    ("insert.table_columns_left", ID_TABLE_COLUMNS_LEFT), ("insert.table_columns_right", ID_TABLE_COLUMNS_RIGHT),
     ("insert.bookmark", ID_INSERT_BOOKMARK_INSERT),
     ("insert.next_bookmark", ID_INSERT_BOOKMARK_NEXT),
     ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
@@ -2789,6 +2796,19 @@ fn label_menu_shortcuts(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) {
     walk(menu, &chord_for);
 }
 
+/// Insert > Table Rows and Columns (also on the editor's context menu in a
+/// table).
+fn table_lines_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
+    unsafe {
+        let menu = CreatePopupMenu_checked();
+        append_str(menu, ID_TABLE_ROWS_ABOVE, "Insert Rows &Above");
+        append_str(menu, ID_TABLE_ROWS_BELOW, "Insert Rows &Below");
+        append_str(menu, ID_TABLE_COLUMNS_LEFT, "Insert Columns to the &Left");
+        append_str(menu, ID_TABLE_COLUMNS_RIGHT, "Insert Columns to the &Right");
+        menu
+    }
+}
+
 /// The editor's context menu (right-click, the Applications key or
 /// Shift+F10): the Qt editor reports the request and where, and this shows
 /// ScanMaster's commands there - editing, describing images, dictionary and
@@ -2814,11 +2834,11 @@ fn show_editor_context_menu(hwnd: HWND) {
         DestroyMenu, EnableMenuItem, PostMessageW, TrackPopupMenu, MF_BYCOMMAND, MF_GRAYED, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_COMMAND,
     };
     let Some((x, y)) = with_active_editor(|e| e.context_menu_point()).flatten() else { return };
-    let (has_image, has_selection, on_equation, on_link) = with_active_editor(|e| {
+    let (has_image, has_selection, on_equation, on_link, in_table) = with_active_editor(|e| {
         let s = e.selection();
-        (e.image_at(s.start).is_some(), s.end > s.start, e.math_at(s.start).is_some(), hyperlinks::at_caret(e).is_some())
+        (e.image_at(s.start).is_some(), s.end > s.start, e.math_at(s.start).is_some(), hyperlinks::at_caret(e).is_some(), e.table_cell_at(s.start).is_some())
     })
-    .unwrap_or((false, false, false, false));
+    .unwrap_or((false, false, false, false, false));
     unsafe {
         let menu = CreatePopupMenu_checked();
         // On a hyperlink: its own commands first.
@@ -2844,6 +2864,10 @@ fn show_editor_context_menu(hwnd: HWND) {
         append_sep(menu);
         append_str(menu, ID_EDIT_SELECT_ALL, "Select A&ll");
         append_sep(menu);
+        if in_table {
+            append_popup(menu, table_lines_menu(), "Ta&ble Rows and Columns");
+            append_sep(menu);
+        }
         if on_equation {
             append_str(menu, ID_INSERT_EQUATION, "Edit E&quation…");
             append_str(menu, ID_INSERT_EXPLORE_EQUATION, "E&xplore Equation");
@@ -6075,6 +6099,28 @@ fn do_insert_table(hwnd: HWND) {
         }
     });
     println!("[scanmaster-app] Insert > Table -> {rows}x{cols}");
+}
+
+/// Insert > Table Rows and Columns: into the table the cursor is in, saying
+/// what happened (or why nothing did).
+fn do_insert_table_lines(place: editor_backend::TableInsert) {
+    let said = with_active_editor(|editor| {
+        let count = editor.insert_table_lines(place);
+        if count < 0 {
+            return "The document is read-only.".to_string();
+        }
+        if count == 0 {
+            return "Not in a table. Move the cursor into a table cell first.".to_string();
+        }
+        editor.mark_dirty();
+        match editor.table_cell_at(editor.selection().start) {
+            Some(cell) => place.announcement(count, &cell),
+            None => "Inserted.".to_string(),
+        }
+    });
+    let Some(said) = said else { return };
+    scanmaster_core::logging::log_info("Tables", &format!("{place:?}: {said}"));
+    announce_for_screen_reader(said);
 }
 
 /// Insert > Date and Time - inserts the current date/time as text.
@@ -9696,6 +9742,10 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         ID_INSERT_IMAGE => do_insert_image(hwnd),
         ID_INSERT_TABLE => do_insert_table(hwnd),
+        ID_TABLE_ROWS_ABOVE => do_insert_table_lines(editor_backend::TableInsert::RowsAbove),
+        ID_TABLE_ROWS_BELOW => do_insert_table_lines(editor_backend::TableInsert::RowsBelow),
+        ID_TABLE_COLUMNS_LEFT => do_insert_table_lines(editor_backend::TableInsert::ColumnsLeft),
+        ID_TABLE_COLUMNS_RIGHT => do_insert_table_lines(editor_backend::TableInsert::ColumnsRight),
         ID_INSERT_FOOTNOTE => do_insert_note(hwnd, false),
         ID_INSERT_DATETIME => do_insert_datetime(),
 

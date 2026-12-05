@@ -208,6 +208,7 @@ impl EditorBackend for QtEditorRef {
     fn table_cell_at(&self, position: i32) -> Option<TableCell> { self.0.table_cell_at(position) }
     fn move_to_cell(&self, forward: bool) -> bool { self.0.move_to_cell(forward) }
     fn move_cell(&self, direction: i32) -> bool { self.0.move_cell(direction) }
+    fn insert_table_lines(&self, place: TableInsert) -> i32 { self.0.insert_table_lines(place) }
     fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
     fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
     fn set_link(&self, url: Option<&str>) { self.0.set_link(url) }
@@ -332,6 +333,35 @@ impl TableCell {
         let header = self.header.trim();
         let what = if header.is_empty() { text.to_string() } else { format!("{header}: {text}") };
         format!("{what}, row {}, column {}", self.row + 1, self.column + 1)
+    }
+}
+
+/// Where Insert > Table Rows and Columns puts them (the shim's numbers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TableInsert {
+    RowsAbove = 1,
+    RowsBelow = 2,
+    ColumnsLeft = 3,
+    ColumnsRight = 4,
+}
+
+impl TableInsert {
+    /// What is said once `count` went in, with the cursor now in `cell`:
+    /// "Row inserted above. Age: blank, row 2, column 2. The table has 4 rows."
+    pub(crate) fn announcement(self, count: i32, cell: &TableCell) -> String {
+        let (one, many, place, line, total) = match self {
+            TableInsert::RowsAbove => ("Row", "rows", "above", "rows", cell.rows),
+            TableInsert::RowsBelow => ("Row", "rows", "below", "rows", cell.rows),
+            TableInsert::ColumnsLeft => ("Column", "columns", "to the left", "columns", cell.columns),
+            TableInsert::ColumnsRight => ("Column", "columns", "to the right", "columns", cell.columns),
+        };
+        let what = if count == 1 { one.to_string() } else { format!("{count} {many}") };
+        let header = if matches!(self, TableInsert::RowsAbove | TableInsert::RowsBelow) && cell.row < cell.header_rows {
+            if count == 1 { " Header row." } else { " Header rows." }
+        } else {
+            ""
+        };
+        format!("{what} inserted {place}.{header} {}. The table has {total} {line}.", cell.describe())
     }
 }
 
@@ -1461,6 +1491,9 @@ pub trait EditorBackend {
     /// Ctrl+Alt+arrow in a table: to the cell left (1), right (2), above
     /// (3) or below (4). False at the edge.
     fn move_cell(&self, _direction: i32) -> bool { false }
+    /// Inserts rows or columns into the table at the cursor, as one undo
+    /// step. How many went in; 0 outside a table, -1 if read-only.
+    fn insert_table_lines(&self, _place: TableInsert) -> i32 { 0 }
     /// Every equation (text carrying MathML): (start, end). Only the Qt
     /// editor keeps equations.
     fn math_ranges(&self) -> Vec<(i32, i32)> { Vec::new() }
@@ -1750,6 +1783,7 @@ impl EditorBackend for QtEditor {
     fn table_cell_at(&self, position: i32) -> Option<TableCell> { TableCell::parse(&self.inner.table_cell_at(position)) }
     fn move_to_cell(&self, forward: bool) -> bool { self.inner.move_to_cell(forward) }
     fn move_cell(&self, direction: i32) -> bool { self.inner.move_cell(direction) }
+    fn insert_table_lines(&self, place: TableInsert) -> i32 { self.inner.insert_table_lines(place as i32) }
     fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
     fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
     fn set_link(&self, url: Option<&str>) { self.inner.set_link(url); }
@@ -2188,5 +2222,42 @@ mod delete_tests {
         assert_eq!(char_len_forward(&u("\r\nx")), 2);
         assert_eq!(char_len_backward(&u("a😀")), 2);
         assert_eq!(word_len_backward(&u("don't")), 5);
+    }
+}
+
+#[cfg(test)]
+mod table_insert_tests {
+    use super::{TableCell, TableInsert};
+
+    fn cell(row: i32, column: i32, header_rows: i32, header: &str) -> TableCell {
+        TableCell { row, column, rows: 4, columns: 3, header_rows, header: header.to_string(), text: String::new() }
+    }
+
+    #[test]
+    fn an_inserted_row_is_said_with_its_place_and_the_new_size() {
+        assert_eq!(
+            TableInsert::RowsAbove.announcement(1, &cell(1, 1, 1, "Age")),
+            "Row inserted above. Age: blank, row 2, column 2. The table has 4 rows."
+        );
+        assert_eq!(
+            TableInsert::RowsBelow.announcement(2, &cell(2, 0, 1, "Name")),
+            "2 rows inserted below. Name: blank, row 3, column 1. The table has 4 rows."
+        );
+    }
+
+    #[test]
+    fn a_new_header_row_says_so_and_columns_count_columns() {
+        assert_eq!(
+            TableInsert::RowsAbove.announcement(1, &cell(0, 0, 2, "")),
+            "Row inserted above. Header row. blank, row 1, column 1. The table has 4 rows."
+        );
+        assert_eq!(
+            TableInsert::ColumnsLeft.announcement(1, &cell(0, 1, 1, "")),
+            "Column inserted to the left. blank, row 1, column 2. The table has 3 columns."
+        );
+        assert_eq!(
+            TableInsert::ColumnsRight.announcement(2, &cell(1, 2, 1, "")),
+            "2 columns inserted to the right. blank, row 2, column 3. The table has 3 columns."
+        );
     }
 }

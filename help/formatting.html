@@ -36,7 +36,9 @@
 <li><a href="#headings-and-styles">Headings and styles</a></li>
 <li><a href="#character-styles-speakers-in-a-dialogue">Character styles — speakers in a dialogue</a></li>
 <li><a href="#lists">Lists</a></li>
-<li><a href="#tables">Tables</a></li>
+<li><a href="#tables">Tables</a><ul>
+<li><a href="#adding-rows-and-columns">Adding rows and columns</a></li>
+</ul></li>
 <li><a href="#footnotes-and-endnotes">Footnotes and endnotes</a></li>
 <li><a href="#colour-highlighting-and-case">Colour, highlighting, and case</a></li>
 <li><a href="#detect-languages-with-ai">Detect languages with AI</a></li>
@@ -150,6 +152,24 @@ Character styles are kept when you save as a Scan Master document (.smdx), Word 
       said with its column header, row and column (&ldquo;Age: 31, row 2, column 2&rdquo;).
       <kbd>Tab</kbd> in the last cell adds a row.</li>
 </ol>
+<h3 id="adding-rows-and-columns">Adding rows and columns</h3>
+<p>Put the cursor in a table cell, then choose <strong>Insert &rsaquo; Table Rows and Columns</strong>
+(also on the context menu in a table, as <strong>Table Rows and Columns</strong>):</p>
+<ul>
+  <li><strong>Insert Rows Above</strong> or <strong>Insert Rows Below</strong> the row the cursor is in.</li>
+  <li><strong>Insert Columns to the Left</strong> or <strong>to the Right</strong> of the column the cursor
+      is in.</li>
+</ul>
+<p>One row or column goes in; with text selected across several cells, as many go in as the rows or columns
+selected. The cursor moves into the first new cell, ready to type, and you are told what happened, for example
+&ldquo;Row inserted below. Age: blank, row 3, column 2. The table has 4 rows.&rdquo; New cells take the
+alignment, font and shading of the row or column next to them (a new row under the header looks like the
+rows of the table, not like the header). A row put above the header row is a header row too, so the column
+headers stay what they were; the message says &ldquo;Header row&rdquo;. <strong>Undo</strong> takes the whole
+insert back in one step and puts the cursor back where it was. With the cursor outside a table you hear &ldquo;Not in a table. Move the cursor into a
+table cell first.&rdquo;</p>
+<p>These four commands have no shortcut of their own; you can give them one in the
+<a href="keyboard_manager.html">Keyboard Manager</a> (under Insert).</p>
 <p>Tables are real tables for your screen reader. With NVDA, moving into a table says its size, moving
 between cells says the row and column (and the column header). <kbd>Ctrl+Alt+arrow keys</kbd> move left,
 right, up and down by cell and say the cell (&ldquo;Edge of table&rdquo; at an edge), as NVDA&rsquo;s table
