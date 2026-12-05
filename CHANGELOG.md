@@ -5,6 +5,13 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.62.0] - 2026-12-06
+
+### Added
+
+- **Insert cells in a table.** Insert Cell, Shift Cells Right and Insert Cell, Shift Cells Down, in the same menu: an empty cell at the cursor, with what was there moved along its row or down its column; a column or row is added at the end only if needed, and you are told.
+- **Insert rows and columns in a table.** Insert > Table Rows, Columns and Cells (also on the context menu in a table): Insert Rows Above, Insert Rows Below, Insert Columns to the Left and Insert Columns to the Right. With several cells selected, as many go in. The cursor moves to the first new cell and your screen reader is told what happened and the new size; outside a table it says so. New cells look like their neighbours, a row put above the header row is a header row too, and Undo takes it back in one step, leaving the cursor where it was. Shortcuts can be given in the Keyboard Manager.
+
 ## [2.61.0] - 2026-11-30
 
 ### Added
