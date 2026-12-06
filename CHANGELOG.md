@@ -5,6 +5,23 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.64.0] - 2026-12-06
+
+### Added
+
+- **Merge Cells and Split Cells** in the Table menu. Merge joins the selected cells (select them with Shift and the arrow keys, or Select Row or Select Column); what they held becomes one paragraph each in the merged cell. Split asks how many columns and rows; on a merged cell it offers its own size, which undoes the merge. Merged cells are saved and reopened in documents, Word (.docx) and HTML files.
+- **Cell Alignment:** the nine Word positions (top, middle, bottom, each left, center or right) for the cell or the selected cells. The position up and down is saved in documents, Word and HTML files.
+- **Header Row On or Off**, to turn the first rows into the column headers a screen reader says, or back.
+- **Sort** the rows below the header by a column, ascending or descending, as text or as numbers (currency signs, thousands commas, percent signs and brackets for negatives are understood).
+- **Move Row Up** and **Move Row Down**, keeping the cursor in its column.
+- **Formula:** the sum of the numbers above or to the left, put in the cell, as Word's =SUM(ABOVE) and =SUM(LEFT).
+- **Convert Table to Text** (tabs, paragraphs, commas or semicolons) and **Convert Text to Table** (the same separators, or paragraph marks with a number of columns).
+- All of these tell you what happened or why they could not, undo in one step with the cursor kept in place, and can be given shortcuts in the Keyboard Manager, under Table.
+
+### Not yet
+
+- Column widths, row heights, AutoFit, borders and shading, table alignment and styles, and drawing a table are not in yet: the document does not save them.
+
 ## [2.63.0] - 2026-12-06
 
 ### Added

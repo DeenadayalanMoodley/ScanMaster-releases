@@ -41,6 +41,10 @@
 <li><a href="#the-table-menu">The Table menu</a></li>
 <li><a href="#selecting-cells-rows-columns-and-the-table">Selecting cells, rows, columns and the table</a></li>
 <li><a href="#deleting-cells-rows-columns-and-the-table">Deleting cells, rows, columns and the table</a></li>
+<li><a href="#merging-and-splitting-cells">Merging and splitting cells</a></li>
+<li><a href="#cell-alignment-and-header-rows">Cell alignment and header rows</a></li>
+<li><a href="#sorting-moving-rows-and-sums">Sorting, moving rows and sums</a></li>
+<li><a href="#converting-between-tables-and-text">Converting between tables and text</a></li>
 </ul></li>
 <li><a href="#footnotes-and-endnotes">Footnotes and endnotes</a></li>
 <li><a href="#colour-highlighting-and-case">Colour, highlighting, and case</a></li>
@@ -182,9 +186,10 @@ but not down, and cells can&rsquo;t be inserted where merged cells are in the wa
 <p>These commands have no shortcut of their own; you can give them one in the
 <a href="keyboard_manager.html">Keyboard Manager</a> (under Insert).</p>
 <h3 id="the-table-menu">The Table menu</h3>
-<p>The <strong>Table</strong> menu (<kbd>Alt+B</kbd>) holds <strong>Insert Table</strong> and the
-<strong>Insert</strong>, <strong>Select</strong> and <strong>Delete</strong> submenus. In a table, the context
-menu has the same three submenus under <strong>Table</strong>. None of the commands has a shortcut of its own;
+<p>The <strong>Table</strong> menu (<kbd>Alt+B</kbd>) holds <strong>Insert Table</strong>, the
+<strong>Insert</strong>, <strong>Select</strong> and <strong>Delete</strong> submenus, and the commands for
+merging, splitting, aligning, sorting and converting described below. In a table, the context
+menu has all of them under <strong>Table</strong>. None of the commands has a shortcut of its own;
 you can give them one in the <a href="keyboard_manager.html">Keyboard Manager</a> (under Table).</p>
 
 <h3 id="selecting-cells-rows-columns-and-the-table">Selecting cells, rows, columns and the table</h3>
@@ -211,6 +216,46 @@ nothing to select, and you are told so.</p>
 </ul>
 <p>After a deletion you hear what went and where the cursor now is, for example &ldquo;Row deleted. Name: Bob,
 row 2, column 1. The table has 2 rows.&rdquo; <strong>Undo</strong> brings it all back in one step.</p>
+
+<h3 id="merging-and-splitting-cells">Merging and splitting cells</h3>
+<p><strong>Table &rsaquo; Merge Cells</strong> joins the selected cells into one. Select them with
+<kbd>Shift</kbd> and the arrow keys, or with Select Row or Select Column. What the cells held goes into the
+merged cell, one paragraph each, in reading order. Cells in the header rows and in the body can&rsquo;t be merged
+together. <strong>Table &rsaquo; Split Cells&hellip;</strong> asks for a number of columns and rows. In a merged
+cell it offers the cell&rsquo;s own size, which undoes the merge and leaves the text in the first cell; in an
+ordinary cell it offers two columns and one row, and the other rows widen to match, as in Word. Both undo in one
+step. Merged cells are saved and reopened in the document, in Word (.docx) and HTML files. Sorting and moving
+rows, and inserting or deleting cells, are not possible where merged cells are in the way, and you are told so.</p>
+
+<h3 id="cell-alignment-and-header-rows">Cell alignment and header rows</h3>
+<p><strong>Table &rsaquo; Cell Alignment</strong> has the nine positions Word has: top, middle or bottom, each
+left, center or right. They apply to the cell the cursor is in or to every selected cell, and you hear how many
+cells were aligned. Left, center and right set the paragraphs in the cell, as the paragraph commands do; the
+position up and down is kept in the document, in Word and HTML files. <strong>Table &rsaquo; Header Row On or
+Off</strong> turns the table&rsquo;s first row into the header row (the column headers a screen reader says), or
+turns it off again; with the first rows selected, that many rows become header rows.</p>
+
+<h3 id="sorting-moving-rows-and-sums">Sorting, moving rows and sums</h3>
+<ul>
+  <li><strong>Table &rsaquo; Sort&hellip;</strong> sorts the rows below the header row by a column, ascending or
+      descending, as text or as numbers. Numbers may have a currency sign, thousands commas, a percent sign or
+      brackets for a negative; cells that aren&rsquo;t numbers go last. If the first row is a header, turn Header
+      Row on first so it stays where it is.</li>
+  <li><strong>Move Row Up</strong> and <strong>Move Row Down</strong> swap the row (or the selected rows) with the
+      one above or below, keeping the cursor in the same column; you hear the row it is now. A row can&rsquo;t move
+      into or out of the header rows.</li>
+  <li><strong>Formula &rsaquo; Sum of Cells Above</strong> or <strong>to the Left</strong> puts the total of the
+      numbers above (or to the left) in the cell, as Word&rsquo;s =SUM(ABOVE) and =SUM(LEFT), stopping at the first blank
+      cell. It is plain text: it doesn&rsquo;t change if the numbers do.</li>
+</ul>
+
+<h3 id="converting-between-tables-and-text">Converting between tables and text</h3>
+<p><strong>Table &rsaquo; Convert Table to Text&hellip;</strong> replaces the table with its text, a line for each
+row with the cells separated by tabs, commas or semicolons, or one paragraph for each cell. Undo brings the table
+back. <strong>Table &rsaquo; Convert Text to Table&hellip;</strong> turns the selected paragraphs into a table: choose
+what separates the cells (tabs, commas or semicolons, one row for each paragraph) or paragraph marks, in which case
+you say how many columns there are and each paragraph is a cell. Character formatting in the text is not carried
+into the new cells.</p>
 
 <p>Tables are real tables for your screen reader. With NVDA, moving into a table says its size, moving
 between cells says the row and column (and the column header). <kbd>Ctrl+Alt+arrow keys</kbd> move left,

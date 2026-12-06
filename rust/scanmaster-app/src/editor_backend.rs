@@ -209,6 +209,7 @@ impl EditorBackend for QtEditorRef {
     fn move_to_cell(&self, forward: bool) -> bool { self.0.move_to_cell(forward) }
     fn move_cell(&self, direction: i32) -> bool { self.0.move_cell(direction) }
     fn table_command(&self, place: TableCommand) -> i32 { self.0.table_command(place) }
+    fn table_action(&self, place: TableCommand, a: i32, b: i32) -> i32 { self.0.table_action(place, a, b) }
     fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
     fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
     fn set_link(&self, url: Option<&str>) { self.0.set_link(url) }
@@ -315,16 +316,21 @@ pub(crate) struct TableCell {
     pub header_rows: i32,
     pub header: String,
     pub text: String,
+    /// How many columns and rows the cell covers (more than 1 when merged).
+    pub column_span: i32,
+    pub row_span: i32,
 }
 
 impl TableCell {
     pub(crate) fn parse(s: &str) -> Option<Self> {
-        let mut p = s.splitn(7, '\t');
+        let mut p = s.splitn(9, '\t');
         let mut num = || p.next()?.trim().parse::<i32>().ok();
         let (row, column, rows, columns, header_rows) = (num()?, num()?, num()?, num()?, num()?);
         let header = p.next().unwrap_or("").to_string();
         let text = p.next().unwrap_or("").to_string();
-        Some(TableCell { row, column, rows, columns, header_rows, header, text })
+        let column_span = p.next().and_then(|v| v.trim().parse().ok()).unwrap_or(1);
+        let row_span = p.next().and_then(|v| v.trim().parse().ok()).unwrap_or(1);
+        Some(TableCell { row, column, rows, columns, header_rows, header, text, column_span, row_span })
     }
 
     /// What is said on moving to it: "Age: 31, row 2, column 2".
@@ -354,12 +360,54 @@ pub(crate) enum TableCommand {
     DeleteRows = 13,
     DeleteColumns = 14,
     DeleteTable = 15,
+    Merge = 16,
+    Split = 17,
+    AlignTopLeft = 18,
+    AlignTopCenter = 19,
+    AlignTopRight = 20,
+    AlignMiddleLeft = 21,
+    AlignMiddleCenter = 22,
+    AlignMiddleRight = 23,
+    AlignBottomLeft = 24,
+    AlignBottomCenter = 25,
+    AlignBottomRight = 26,
+    HeaderRow = 27,
+    ToText = 28,
+    FromText = 29,
+    Sort = 30,
+    MoveRowUp = 31,
+    MoveRowDown = 32,
+    SumAbove = 33,
+    SumLeft = 34,
 }
 
 impl TableCommand {
+    /// The command with the shim's number `n`.
+    pub(crate) fn from_number(n: i32) -> Option<Self> {
+        use TableCommand::*;
+        const ALL: [TableCommand; 34] = [
+            RowsAbove, RowsBelow, ColumnsLeft, ColumnsRight, CellsRight, CellsDown, SelectCell, SelectRow, SelectColumn, SelectTable,
+            DeleteCellsLeft, DeleteCellsUp, DeleteRows, DeleteColumns, DeleteTable, Merge, Split, AlignTopLeft, AlignTopCenter,
+            AlignTopRight, AlignMiddleLeft, AlignMiddleCenter, AlignMiddleRight, AlignBottomLeft, AlignBottomCenter, AlignBottomRight,
+            HeaderRow, ToText, FromText, Sort, MoveRowUp, MoveRowDown, SumAbove, SumLeft,
+        ];
+        ALL.get((n - 1) as usize).copied().filter(|_| n >= 1)
+    }
+
     /// Whether it changes the document (selecting doesn't).
     pub(crate) fn changes_the_table(self) -> bool {
         !matches!(self, TableCommand::SelectCell | TableCommand::SelectRow | TableCommand::SelectColumn | TableCommand::SelectTable)
+    }
+
+    /// The alignment commands: ("top", "left") and so on.
+    fn alignment(self) -> Option<(&'static str, &'static str)> {
+        let n = self as i32;
+        if !(18..=26).contains(&n) {
+            return None;
+        }
+        let vertical = ["top", "middle", "bottom"][((n - 18) / 3) as usize];
+        let horizontal = ["left", "center", "right"][((n - 18) % 3) as usize];
+        Some((vertical, horizontal))
     }
 
     /// What is said once it is done. `result` is what the editor returned,
@@ -367,11 +415,60 @@ impl TableCommand {
     /// selected one; None once the table is gone):
     /// "Row inserted below. Age: blank, row 3, column 2. The table has 4 rows."
     pub(crate) fn announcement(self, result: i32, before: &TableCell, now: Option<&TableCell>) -> String {
+        self.announcement_with(result, before, now, 0, 0)
+    }
+
+    /// The same for the commands that were given numbers (`a`, `b` as sent to
+    /// the editor).
+    pub(crate) fn announcement_with(self, result: i32, before: &TableCell, now: Option<&TableCell>, a: i32, b: i32) -> String {
         use TableCommand::*;
         if result == -5 || self == DeleteTable {
             return "Table deleted.".to_string();
         }
+        if self == ToText {
+            let how = ["separated by tabs", "one to a paragraph", "separated by commas", "separated by semicolons"][a.clamp(0, 3) as usize];
+            return format!("Table converted to text. The {result} cells are {how}.");
+        }
         let Some(cell) = now else { return "Done.".to_string() };
+        let many_n = |n: i32, what: &str| if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") };
+        match self {
+            Merge => return format!("{} merged into one. {}.", many_n(result, "cell"), cell.describe()),
+            Split => {
+                return format!(
+                    "Cell split into {}. {}. The table has {}, {}.",
+                    many_n(result, "cell"),
+                    cell.describe(),
+                    many_n(cell.rows, "row"),
+                    many_n(cell.columns, "column")
+                )
+            }
+            HeaderRow => {
+                return if result > 0 {
+                    format!("Header row on: the first {} {} the column headers.", many_n(result, "row"), if result == 1 { "is" } else { "are" })
+                } else {
+                    "Header row off.".to_string()
+                }
+            }
+            FromText => return format!("Text converted to a table: {}, {}.", many_n(cell.rows, "row"), many_n(cell.columns, "column")),
+            Sort => {
+                let column = if a < 0 { before.column } else { a };
+                let how = if b & 1 != 0 { "descending" } else { "ascending" };
+                let kind = if b & 2 != 0 { "as numbers" } else { "as text" };
+                return format!("{} sorted by column {}, {how}, {kind}. {}.", many_n(result, "row"), column + 1, cell.describe());
+            }
+            MoveRowUp | MoveRowDown => {
+                let way = if self == MoveRowUp { "up" } else { "down" };
+                return format!("{} moved {way}. {}. Row {} of {}.", many_n(result, "row"), cell.describe(), cell.row + 1, cell.rows);
+            }
+            SumAbove | SumLeft => {
+                let way = if self == SumAbove { "above" } else { "to the left" };
+                return format!("Sum {} inserted, adding {} {way}.", cell.text.trim(), many_n(result, "number"));
+            }
+            _ => {}
+        }
+        if let Some((vertical, horizontal)) = self.alignment() {
+            return format!("{} aligned {vertical} {horizontal}.", many_n(result, "cell"));
+        }
         let number = |one: &str, many: &str| if result == 1 { one.to_string() } else { format!("{result} {many}") };
         let text = |c: &TableCell| if c.text.trim().is_empty() { "blank".to_string() } else { c.text.trim().to_string() };
         let many = |n: i32, what: &str| if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") };
@@ -433,20 +530,33 @@ impl TableCommand {
                 };
                 format!("{} inserted {place}.{header} {}. The table has {}.", number(one, plural), cell.describe(), many(total, line))
             }
-            DeleteTable => unreachable!(),
+            _ => unreachable!(),
         }
     }
 
     /// Why nothing was done (`result` from the editor is not above 0).
     pub(crate) fn refusal(self, result: i32) -> &'static str {
         use TableCommand::*;
-        match result {
-            -1 => "The document is read-only.",
-            -2 if self.is_cell_delete() => "Merged cells are in the way. A cell can't be deleted here.",
-            -2 => "Merged cells are in the way. A cell can't be inserted here.",
-            -3 if self == DeleteCellsUp => "A header cell can't be deleted by moving cells up. Use Delete Rows.",
-            -3 => "A header cell can't be moved down. Use Insert Rows Above or Below.",
-            -4 => "The cell is blank, so there is nothing to select.",
+        match (self, result) {
+            (_, -1) => "The document is read-only.",
+            (Merge, -8) => "Select two or more cells to merge first: Shift with the arrow keys, or Select Row or Select Column on the Table menu.",
+            (Merge, -3) => "Cells in the header rows and in the body can't be merged together.",
+            (Split, -11) => "The cell isn't merged. Choose how many columns or rows to split it into.",
+            (FromText, -9) => "Select the text to convert to a table first.",
+            (FromText, -10) => "That text is already in a table.",
+            (Sort, -12) => "There are no rows to sort. Only the rows below the header row are sorted.",
+            (Sort, -2) => "Merged cells are in the way. A table with merged cells can't be sorted.",
+            (MoveRowUp | MoveRowDown, -2) => "Merged cells are in the way. Those rows can't be moved.",
+            (MoveRowUp, -14) => "The row is already the first.",
+            (MoveRowDown, -14) => "The row is already the last.",
+            (MoveRowUp | MoveRowDown, -3) => "A row can't move into or out of the header rows. Turn the header row off first.",
+            (SumAbove, -7) => "There are no numbers above to add.",
+            (SumLeft, -7) => "There are no numbers to the left to add.",
+            (_, -2) if self.is_cell_delete() => "Merged cells are in the way. A cell can't be deleted here.",
+            (_, -2) => "Merged cells are in the way. A cell can't be inserted here.",
+            (DeleteCellsUp, -3) => "A header cell can't be deleted by moving cells up. Use Delete Rows.",
+            (_, -3) => "A header cell can't be moved down. Use Insert Rows Above or Below.",
+            (_, -4) => "The cell is blank, so there is nothing to select.",
             _ => "Not in a table. Move the cursor into a table cell first.",
         }
     }
@@ -662,7 +772,7 @@ pub(crate) fn build_html_chunks<'a>(
         // own path: `block_html` would see no runs and drop the whole table
         // (which silently lost every table from Markdown/HTML/EPUB/cloud OCR
         // imports on the way into the editor).
-        fn table_html(rows: &[Vec<Vec<Block>>], header_rows: i32, out: &mut String) {
+        fn table_html(block: &Block, rows: &[Vec<Vec<Block>>], header_rows: i32, out: &mut String) {
             out.push_str("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">");
             // Header rows go in <thead>, which Qt keeps as the table's
             // header row count (screen readers' column headers).
@@ -671,15 +781,31 @@ pub(crate) fn build_html_chunks<'a>(
                 if i == 0 && headers > 0 { out.push_str("<thead>"); }
                 if i == headers && headers > 0 { out.push_str("</thead><tbody>"); }
                 out.push_str("<tr>");
-                for cell in row {
-                    out.push_str("<td>");
-                    let mut first = true;
+                for (j, cell) in row.iter().enumerate() {
+                    out.push_str("<td");
+                    let p = block.cell_props(i, j);
+                    if p.col_span > 1 { out.push_str(&format!(" colspan=\"{}\"", p.col_span)); }
+                    if p.row_span > 1 { out.push_str(&format!(" rowspan=\"{}\"", p.row_span)); }
+                    if matches!(p.valign.as_str(), "middle" | "bottom") { out.push_str(&format!(" valign=\"{}\"", p.valign)); }
+                    out.push('>');
+                    // Each paragraph stays a paragraph (a <div>, which Qt gives no
+                    // margins) so its alignment survives; one plain paragraph is
+                    // just its text.
+                    let mut paragraphs: Vec<(String, &str)> = Vec::new();
                     for b in cell {
                         let mut inner = String::new();
                         if runs_html(&b.runs, &mut inner) {
-                            if !first { out.push_str("<br>"); }
-                            out.push_str(&inner);
-                            first = false;
+                            paragraphs.push((inner, b.alignment.as_str()));
+                        }
+                    }
+                    let plain = paragraphs.len() == 1 && !matches!(paragraphs[0].1, "center" | "right" | "justify");
+                    for (inner, alignment) in &paragraphs {
+                        if plain {
+                            out.push_str(inner);
+                        } else if matches!(*alignment, "center" | "right" | "justify") {
+                            out.push_str(&format!("<div style=\"text-align:{alignment}\">{inner}</div>"));
+                        } else {
+                            out.push_str(&format!("<div>{inner}</div>"));
                         }
                     }
                     out.push_str("</td>");
@@ -715,7 +841,7 @@ pub(crate) fn build_html_chunks<'a>(
         }
         fn block_html(block: &Block, page_dir: Option<&str>, out: &mut String, names: &mut Vec<String>) {
             if let (BlockType::Table, Some(rows)) = (&block.block_kind, &block.table_rows) {
-                if !rows.is_empty() { table_html(rows, block.table_header_rows, out); }
+                if !rows.is_empty() { table_html(block, rows, block.table_header_rows, out); }
                 return;
             }
             let mut inner = String::new();
@@ -1585,6 +1711,7 @@ pub trait EditorBackend {
     /// Inserts rows or columns into the table at the cursor, as one undo
     /// step. How many went in; 0 outside a table, -1 if read-only.
     fn table_command(&self, _place: TableCommand) -> i32 { 0 }
+    fn table_action(&self, _place: TableCommand, _a: i32, _b: i32) -> i32 { 0 }
     /// Every equation (text carrying MathML): (start, end). Only the Qt
     /// editor keeps equations.
     fn math_ranges(&self) -> Vec<(i32, i32)> { Vec::new() }
@@ -1875,6 +2002,7 @@ impl EditorBackend for QtEditor {
     fn move_to_cell(&self, forward: bool) -> bool { self.inner.move_to_cell(forward) }
     fn move_cell(&self, direction: i32) -> bool { self.inner.move_cell(direction) }
     fn table_command(&self, place: TableCommand) -> i32 { self.inner.table_command(place as i32) }
+    fn table_action(&self, place: TableCommand, a: i32, b: i32) -> i32 { self.inner.table_action(place as i32, a, b) }
     fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
     fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
     fn set_link(&self, url: Option<&str>) { self.inner.set_link(url); }
@@ -2227,7 +2355,7 @@ mod html_chunk_tests {
         let html = chunks.concat();
         assert!(html.contains("<p>Before</p><table"), "{html}");
         assert!(html.contains("<tr><td><b>vi</b></td><td><b>Emacs</b></td></tr>"), "{html}");
-        assert!(html.contains("<td>CTRL-p<br>&lt;prev&gt;</td>"), "{html}");
+        assert!(html.contains("<td><div>CTRL-p</div><div>&lt;prev&gt;</div></td>"), "{html}");
         assert!(html.contains("</table><p>After</p>"), "{html}");
     }
 }
@@ -2321,7 +2449,7 @@ mod table_command_tests {
     use super::{TableCell, TableCommand};
 
     fn cell(row: i32, column: i32, header_rows: i32, header: &str) -> TableCell {
-        TableCell { row, column, rows: 4, columns: 3, header_rows, header: header.to_string(), text: String::new() }
+        TableCell { row, column, rows: 4, columns: 3, header_rows, header: header.to_string(), text: String::new(), column_span: 1, row_span: 1 }
     }
 
     fn said(command: TableCommand, result: i32, now: TableCell) -> String {
@@ -2391,5 +2519,66 @@ mod table_command_tests {
         assert!(TableCommand::DeleteRows.refusal(0).starts_with("Not in a table."));
         assert!(TableCommand::DeleteCellsLeft.refusal(-2).ends_with("can't be deleted here."));
         assert!(TableCommand::DeleteCellsUp.refusal(-3).ends_with("Use Delete Rows."));
+    }
+
+    #[test]
+    fn merging_splitting_and_aligning_are_said() {
+        assert_eq!(said(TableCommand::Merge, 2, cell(1, 0, 1, "Name")), "2 cells merged into one. Name: blank, row 2, column 1.");
+        assert_eq!(
+            said(TableCommand::Split, 2, cell(1, 0, 1, "Name")),
+            "Cell split into 2 cells. Name: blank, row 2, column 1. The table has 4 rows, 3 columns."
+        );
+        assert_eq!(said(TableCommand::AlignMiddleCenter, 1, cell(1, 0, 1, "")), "1 cell aligned middle center.");
+        assert_eq!(said(TableCommand::AlignBottomRight, 4, cell(1, 0, 1, "")), "4 cells aligned bottom right.");
+        assert_eq!(said(TableCommand::HeaderRow, 1, cell(1, 0, 1, "")), "Header row on: the first 1 row is the column headers.");
+        assert_eq!(said(TableCommand::HeaderRow, -6, cell(1, 0, 0, "")), "Header row off.");
+    }
+
+    #[test]
+    fn conversions_sorting_moving_and_sums_are_said() {
+        let before = cell(1, 0, 1, "Name");
+        let now = TableCell { text: "42".to_string(), ..cell(2, 1, 1, "Age") };
+        assert_eq!(TableCommand::ToText.announcement_with(6, &before, None, 2, 0), "Table converted to text. The 6 cells are separated by commas.");
+        assert_eq!(TableCommand::FromText.announcement_with(6, &before, Some(&now), 0, 2), "Text converted to a table: 4 rows, 3 columns.");
+        assert_eq!(
+            TableCommand::Sort.announcement_with(3, &before, Some(&now), -1, 3),
+            "3 rows sorted by column 1, descending, as numbers. Age: 42, row 3, column 2."
+        );
+        assert_eq!(
+            TableCommand::MoveRowDown.announcement_with(1, &before, Some(&now), 0, 0),
+            "1 row moved down. Age: 42, row 3, column 2. Row 3 of 4."
+        );
+        assert_eq!(TableCommand::SumAbove.announcement_with(2, &before, Some(&now), 0, 0), "Sum 42 inserted, adding 2 numbers above.");
+        assert_eq!(TableCommand::SumLeft.announcement_with(1, &before, Some(&now), 0, 0), "Sum 42 inserted, adding 1 number to the left.");
+    }
+
+    #[test]
+    fn the_newer_refusals_say_what_to_do() {
+        assert!(TableCommand::Merge.refusal(-8).starts_with("Select two or more cells"));
+        assert!(TableCommand::Split.refusal(-11).contains("isn't merged"));
+        assert!(TableCommand::FromText.refusal(-9).starts_with("Select the text"));
+        assert!(TableCommand::Sort.refusal(-2).contains("merged cells"));
+        assert!(TableCommand::MoveRowUp.refusal(-14).contains("first"));
+        assert!(TableCommand::MoveRowDown.refusal(-14).contains("last"));
+        assert!(TableCommand::MoveRowDown.refusal(-3).contains("header"));
+        assert!(TableCommand::SumAbove.refusal(-7).contains("above"));
+        assert!(TableCommand::Sort.refusal(0).starts_with("Not in a table."));
+    }
+
+    #[test]
+    fn commands_are_found_by_their_number() {
+        for n in 1..=34 {
+            assert_eq!(TableCommand::from_number(n).map(|c| c as i32), Some(n));
+        }
+        assert_eq!(TableCommand::from_number(0), None);
+        assert_eq!(TableCommand::from_number(35), None);
+    }
+
+    #[test]
+    fn a_cell_tells_how_far_it_spans() {
+        let c = TableCell::parse("1	0	3	2	1	Name	Ann	2	3").unwrap();
+        assert_eq!((c.column_span, c.row_span), (2, 3));
+        let old = TableCell::parse("1	0	3	2	1	Name	Ann").unwrap();
+        assert_eq!((old.column_span, old.row_span), (1, 1));
     }
 }

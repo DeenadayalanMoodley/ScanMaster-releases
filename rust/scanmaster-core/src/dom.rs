@@ -144,6 +144,36 @@ pub enum BlockType {
 // Block - paragraph-level element
 // ---------------------------------------------------------------------------
 
+/// What sets one table cell apart: how many columns and rows it covers
+/// (merged cells) and where its text sits up and down (`"top"`, `"middle"`,
+/// `"bottom"`; empty is the default, top).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CellProps {
+    pub col_span: i32,
+    pub row_span: i32,
+    pub valign: String,
+}
+
+impl Default for CellProps {
+    fn default() -> Self {
+        Self { col_span: 1, row_span: 1, valign: String::new() }
+    }
+}
+
+impl CellProps {
+    pub fn is_plain(&self) -> bool {
+        self.col_span <= 1 && self.row_span <= 1 && self.valign.is_empty()
+    }
+}
+
+impl Block {
+    /// The extras of the cell at `row`, `cell` (plain if there are none).
+    pub fn cell_props(&self, row: usize, cell: usize) -> CellProps {
+        self.table_cells.as_ref().and_then(|r| r.get(row)).and_then(|r| r.get(cell)).cloned().unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Block {
@@ -190,6 +220,13 @@ pub struct Block {
     #[serde(default)]
     pub table_header_rows: i32,
 
+    /// Merged cells and vertical alignment: `table_cells[row][cell]` goes with
+    /// `table_rows[row][cell]`. A merged cell is listed once, in the row and
+    /// column it starts in; the cells it covers are not in `table_rows` at all.
+    /// `None` (the usual case) means every cell is plain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_cells: Option<Vec<Vec<CellProps>>>,
+
     /// `"page" | "section" | "column"` (block_kind == Break).
     pub break_type: String,
 
@@ -220,6 +257,7 @@ impl Default for Block {
             image_height: None,
             table_rows: None,
             table_header_rows: 0,
+            table_cells: None,
             break_type: "page".to_string(),
             runs: Vec::new(),
         }

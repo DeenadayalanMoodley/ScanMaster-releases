@@ -27,6 +27,9 @@
 #include <QTextTable>
 #include <QAccessible>
 #include <QHash>
+#include <QCollator>
+#include <algorithm>
+#include <vector>
 #include <QTextListFormat>
 #include <QUrl>
 #include <QVariant>
@@ -2337,9 +2340,10 @@ void copyCellContents(const QTextTableCell& from, QTextTableCell to)
 // the column headers stay what they were. The cursor ends in the first new
 // cell, in the column (or row) it was in. Returns how many were inserted, 0
 // outside a table, -1 if read-only.
-int SmqhEditor::tableCommand(int where)
+int SmqhEditor::tableCommand(int where, int a, int b)
 {
-    if (!m_edit || where < 1 || where > 15) return 0;
+    if (!m_edit || where < 1 || where > 34) return 0;
+    if (where >= 16) return tableAction(where, a, b);
     if (where >= 11) return deleteInTable(where);
     if (where >= 7) return selectInTable(where);
     if (where > 4) return insertTableCells(where == 6);
@@ -2661,6 +2665,471 @@ int SmqhEditor::deleteInTable(int what)
     m_edit->ensureCursorVisible();
     recordTableStep(before, cursor.position());
     return result;
+}
+
+namespace {
+
+QString plainCellText(const QTextTableCell& tc)
+{
+    QTextCursor sel = tc.firstCursorPosition();
+    sel.setPosition(tc.lastCursorPosition().position(), QTextCursor::KeepAnchor);
+    return sel.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char(' ')).simplified();
+}
+
+// A number as people write one in a table: "1,250.50", "$3", "(4)", "12%".
+bool parseTableNumber(QString text, double* value, int* decimals)
+{
+    text = text.trimmed();
+    if (text.isEmpty()) return false;
+    bool negative = text.startsWith(QLatin1Char('(')) && text.endsWith(QLatin1Char(')'));
+    for (const QChar ch : { QChar('('), QChar(')'), QChar('$'), QChar(0x20AC), QChar(0x00A3), QChar(0x00A5),
+                            QChar('%'), QChar(','), QChar(' '), QChar(0x00A0) })
+        text.remove(ch);
+    bool ok = false;
+    double number = text.toDouble(&ok);
+    if (!ok) return false;
+    *value = negative ? -number : number;
+    const int dot = text.indexOf(QLatin1Char('.'));
+    *decimals = dot < 0 ? 0 : text.size() - dot - 1;
+    return true;
+}
+
+// A cell's content with its look, to put back in another cell (sorting and
+// moving rows).
+struct CellSnap {
+    QTextDocumentFragment fragment;
+    QTextBlockFormat block;
+    QTextCharFormat typing;
+    QTextCharFormat cell;
+};
+
+CellSnap snapCell(const QTextTableCell& cell)
+{
+    CellSnap s;
+    QTextCursor source = cell.firstCursorPosition();
+    s.block = source.blockFormat();
+    s.typing = source.blockCharFormat();
+    source.setPosition(cell.lastPosition(), QTextCursor::KeepAnchor);
+    if (source.hasSelection()) s.fragment = source.selection();
+    s.cell = cell.format();
+    s.cell.clearProperty(QTextFormat::TableCellRowSpan);
+    s.cell.clearProperty(QTextFormat::TableCellColumnSpan);
+    return s;
+}
+
+void putCell(const CellSnap& s, QTextTableCell to)
+{
+    emptyCell(to);
+    to.setFormat(s.cell);
+    QTextCursor target = to.firstCursorPosition();
+    if (!s.fragment.isEmpty()) target.insertFragment(s.fragment);
+    QTextCursor first = to.firstCursorPosition();
+    first.setBlockFormat(s.block);
+    QTextCharFormat look = s.typing;
+    look.clearProperty(QTextFormat::ObjectType);
+    look.clearProperty(QTextFormat::ObjectIndex);
+    look.clearProperty(QTextFormat::TableCellRowSpan);
+    look.clearProperty(QTextFormat::TableCellColumnSpan);
+    if (cellIsEmpty(to) && !look.isEmpty()) first.mergeBlockCharFormat(look);
+}
+
+bool anyMerged(QTextTable* table, int firstRow, int lastRow)
+{
+    for (int r = firstRow; r <= lastRow; ++r)
+        for (int c = 0; c < table->columns(); ++c) {
+            const QTextTableCell one = table->cellAt(r, c);
+            if (!one.isValid() || one.rowSpan() > 1 || one.columnSpan() > 1) return true;
+        }
+    return false;
+}
+
+} // namespace
+
+// The commands that take the cells' look or contents further than adding or
+// removing them (see tableCommand's numbers).
+int SmqhEditor::tableAction(int what, int a, int b)
+{
+    if (m_edit->isReadOnly()) return -1;
+    QTextDocument* doc = m_edit->document();
+    QTextCursor c = m_edit->textCursor();
+
+    // Text to a table starts outside one.
+    if (what == 29) {
+        if (!c.hasSelection()) return -9;
+        QTextCursor probe(doc);
+        probe.setPosition(c.selectionStart());
+        QTextCursor probeEnd(doc);
+        probeEnd.setPosition(c.selectionEnd());
+        if (probe.currentTable() || probeEnd.currentTable()) return -10;
+        const int before = c.position();
+        QTextBlock first = doc->findBlock(c.selectionStart());
+        QTextBlock last = doc->findBlock(c.selectionEnd());
+        if (last != first && c.selectionEnd() == last.position()) last = last.previous();
+        QList<QStringList> lines;
+        for (QTextBlock block = first; block.isValid() && block.position() <= last.position(); block = block.next())
+            lines.append(QStringList(block.text()));
+        QList<QStringList> rows;
+        if (a == 1) {
+            const int columns = qMax(1, b);
+            for (int i = 0; i < lines.size(); i += columns) {
+                QStringList row;
+                for (int j = 0; j < columns; ++j) row.append(i + j < lines.size() ? lines[i + j].first() : QString());
+                rows.append(row);
+            }
+        } else {
+            const QChar separator = a == 2 ? QChar(',') : a == 3 ? QChar(';') : QChar('\t');
+            for (const QStringList& line : lines) rows.append(line.first().split(separator));
+        }
+        int columns = 1;
+        for (const QStringList& row : rows) columns = qMax(columns, int(row.size()));
+        if (rows.isEmpty()) return -9;
+
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        QTextCursor at(doc);
+        at.setPosition(first.position());
+        const bool followed = last.next().isValid();
+        at.setPosition(last.position() + last.length() - (followed ? 0 : 1), QTextCursor::KeepAnchor);
+        at.removeSelectedText();
+        if (!followed) {
+            if (QTextList* list = at.currentList()) list->remove(at.block());
+            at.setBlockFormat(QTextBlockFormat());
+            at.setBlockCharFormat(QTextCharFormat());
+        }
+        QTextTableFormat format;
+        format.setBorder(1);
+        format.setCellSpacing(0);
+        format.setCellPadding(4);
+        format.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+        QTextTable* table = at.insertTable(rows.size(), columns, format);
+        for (int r = 0; r < rows.size(); ++r)
+            for (int col = 0; col < rows[r].size(); ++col)
+                if (!rows[r][col].isEmpty()) table->cellAt(r, col).firstCursorPosition().insertText(rows[r][col]);
+        // Qt leaves an empty paragraph on either side of the new table.
+        {
+            const QTextBlock after = doc->findBlock(table->lastPosition() + 1);
+            if (after.isValid() && after.length() <= 1 && after.next().isValid()) {
+                QTextCursor drop(doc);
+                drop.setPosition(after.position());
+                drop.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor);
+                drop.removeSelectedText();
+            }
+            const QTextBlock beforeBlock = doc->findBlock(table->firstPosition() - 1);
+            if (beforeBlock.isValid() && beforeBlock.length() <= 1 && beforeBlock.position() > 0) {
+                QTextCursor drop(doc);
+                drop.setPosition(beforeBlock.position() - 1);
+                drop.deleteChar();
+            }
+        }
+        edit.endEditBlock();
+        const QTextTableCell start = table->cellAt(0, 0);
+        m_edit->setTextCursor(start.firstCursorPosition());
+        m_edit->ensureCursorVisible();
+        recordTableStep(before, start.firstPosition());
+        return rows.size() * columns;
+    }
+
+    QTextTable* table = c.currentTable();
+    if (!table) return 0;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return 0;
+    const int before = c.position();
+    const CellBlock block = cellBlock(c, cell);
+    const int headers = qBound(0, table->format().headerRowCount(), table->rows());
+    auto land = [&](int row, int column) {
+        const QTextTableCell target = table->cellAt(qBound(0, row, table->rows() - 1), qBound(0, column, table->columns() - 1));
+        if (!target.isValid()) return;
+        m_edit->setTextCursor(target.firstCursorPosition());
+        m_edit->ensureCursorVisible();
+        recordTableStep(before, target.firstPosition());
+    };
+
+    if (what == 16) { // merge
+        if (block.rows * block.columns < 2) return -8;
+        if (block.row < headers && block.row + block.rows > headers) return -3;
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        // What the cells hold goes into the merged cell, a paragraph each, as
+        // Word does (Qt would run the cells of a row together).
+        QList<CellSnap> held;
+        for (int r = block.row; r < block.row + block.rows; ++r)
+            for (int col = block.column; col < block.column + block.columns; ++col) {
+                const QTextTableCell one = table->cellAt(r, col);
+                if (!one.isValid() || one.row() != r || one.column() != col || cellIsEmpty(one)) continue;
+                held.append(snapCell(one));
+            }
+        if (!held.isEmpty()) {
+            for (int r = block.row; r < block.row + block.rows; ++r)
+                for (int col = block.column; col < block.column + block.columns; ++col) {
+                    const QTextTableCell one = table->cellAt(r, col);
+                    if (one.isValid() && one.row() == r && one.column() == col) emptyCell(one);
+                }
+            QTextCursor end = table->cellAt(block.row, block.column).firstCursorPosition();
+            for (int i = 0; i < held.size(); ++i) {
+                if (i > 0) end.insertBlock(held[i].block);
+                else end.setBlockFormat(held[i].block);
+                end.insertFragment(held[i].fragment);
+            }
+        }
+        table->mergeCells(block.row, block.column, block.rows, block.columns);
+        edit.endEditBlock();
+        land(block.row, block.column);
+        return block.rows * block.columns;
+    }
+
+    if (what == 17) { // split
+        const int rs = cell.rowSpan(), cs = cell.columnSpan();
+        int columns = a > 0 ? a : cs, rows = b > 0 ? b : rs;
+        if (cs == 1 && rs == 1 && columns == 1 && rows == 1) return -11;
+        const int row = cell.row(), column = cell.column();
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        const QTextTableCell original = table->cellAt(row, column);
+        const bool merged = rs > 1 || cs > 1;
+        if (merged) {
+            // Qt's numbers are the span the cell keeps. Its content goes aside
+            // first: Qt shares a merged cell's paragraphs out among the new ones.
+            const CellSnap held = snapCell(original);
+            emptyCell(original);
+            table->splitCell(row, column, 1, 1);
+            QTextCursor back = table->cellAt(row, column).firstCursorPosition();
+            if (!held.fragment.isEmpty()) back.insertFragment(held.fragment);
+            QTextCursor first = table->cellAt(row, column).firstCursorPosition();
+            first.setBlockFormat(held.block);
+        }
+        int result = merged ? rs * cs : columns * rows;
+        if (merged && columns == cs && rows == rs) {
+            columns = rows = 1;
+        } else if (merged) {
+            result = columns * rows;
+        }
+        if (columns > 1) {
+            table->insertColumns(column + 1, columns - 1);
+            QTextTableFormat format = table->format();
+            auto widths = format.columnWidthConstraints();
+            if (!widths.isEmpty() && widths.size() < table->columns()) {
+                for (int i = 0; i < columns - 1; ++i) widths.insert(qMin<qsizetype>(column + 1, widths.size()), QTextLength());
+                format.setColumnWidthConstraints(widths);
+                table->setFormat(format);
+            }
+            for (int r = 0; r < table->rows(); ++r) {
+                const QTextTableCell other = table->cellAt(r, column);
+                if (!other.isValid() || other.row() != r || r == row) continue;
+                if (other.column() + other.columnSpan() - 1 == column)
+                    table->mergeCells(r, other.column(), other.rowSpan(), other.columnSpan() + columns - 1);
+            }
+            for (int i = 1; i < columns; ++i) copyCellLook(table->cellAt(row, column), table->cellAt(row, column + i));
+        }
+        if (rows > 1) {
+            table->insertRows(row + 1, rows - 1);
+            if (row < headers) {
+                QTextTableFormat format = table->format();
+                format.setHeaderRowCount(headers + rows - 1);
+                table->setFormat(format);
+            }
+            for (int col = 0; col < table->columns(); ++col) {
+                const QTextTableCell other = table->cellAt(row, col);
+                if (!other.isValid() || other.column() != col) continue;
+                if (col >= column && col < column + columns) continue;
+                if (other.row() + other.rowSpan() - 1 == row)
+                    table->mergeCells(other.row(), col, other.rowSpan() + rows - 1, other.columnSpan());
+            }
+            for (int col = column; col < column + columns; ++col)
+                for (int i = 1; i < rows; ++i) copyCellLook(table->cellAt(row, column), table->cellAt(row + i, col));
+        }
+        edit.endEditBlock();
+        land(row, column);
+        return result;
+    }
+
+    if (what >= 18 && what <= 26) { // align
+        const int index = what - 18;
+        const int vertical = index / 3, horizontal = index % 3;
+        const Qt::Alignment al = horizontal == 0 ? Qt::AlignLeft : horizontal == 1 ? Qt::AlignHCenter : Qt::AlignRight;
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        int count = 0;
+        for (int r = block.row; r < block.row + block.rows; ++r)
+            for (int col = block.column; col < block.column + block.columns; ++col) {
+                QTextTableCell one = table->cellAt(r, col);
+                if (!one.isValid() || one.row() != r || one.column() != col) continue;
+                QTextCharFormat format = one.format();
+                format.setVerticalAlignment(vertical == 0 ? QTextCharFormat::AlignNormal
+                                            : vertical == 1 ? QTextCharFormat::AlignMiddle
+                                                            : QTextCharFormat::AlignBottom);
+                one.setFormat(format);
+                QTextCursor text = one.firstCursorPosition();
+                text.setPosition(one.lastPosition(), QTextCursor::KeepAnchor);
+                QTextBlockFormat blockFormat;
+                blockFormat.setAlignment(al);
+                text.mergeBlockFormat(blockFormat);
+                ++count;
+            }
+        edit.endEditBlock();
+        return count;
+    }
+
+    if (what == 27) { // header row on/off
+        int wanted = 0;
+        if (headers == 0) wanted = block.row == 0 && block.rows > 1 ? block.rows : 1;
+        wanted = qMin(wanted, table->rows());
+        QTextTableFormat format = table->format();
+        format.setHeaderRowCount(wanted);
+        table->setFormat(format);
+        return wanted > 0 ? wanted : -6;
+    }
+
+    if (what == 28) { // table to text
+        const int tableStart = table->firstPosition() - 1;
+        const int rows = table->rows(), columns = table->columns();
+        QList<QList<QTextDocumentFragment>> frags;
+        int cells = 0;
+        for (int r = 0; r < rows; ++r) {
+            QList<QTextDocumentFragment> row;
+            for (int col = 0; col < columns; ++col) {
+                const QTextTableCell one = table->cellAt(r, col);
+                if (!one.isValid() || one.row() != r || one.column() != col) continue;
+                QTextCursor source = one.firstCursorPosition();
+                source.setPosition(one.lastPosition(), QTextCursor::KeepAnchor);
+                row.append(source.selection());
+                ++cells;
+            }
+            frags.append(row);
+        }
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        table->removeRows(0, rows);
+        // Where the table was: the start of the paragraph that followed it (the
+        // table's own first position is the end of the one before).
+        const QTextBlock held = doc->findBlock(tableStart);
+        const int textStart = held.position() == tableStart ? tableStart : held.next().position();
+        QTextCursor ins(doc);
+        ins.setPosition(textStart);
+        ins.insertBlock(QTextBlockFormat(), QTextCharFormat());
+        ins.setPosition(textStart); // the new empty paragraph, before the one that followed
+        const QString separator = a == 2 ? QStringLiteral(",") : a == 3 ? QStringLiteral(";") : QStringLiteral("\t");
+        for (int r = 0; r < frags.size(); ++r) {
+            for (int i = 0; i < frags[r].size(); ++i) {
+                if (!frags[r][i].isEmpty()) ins.insertFragment(frags[r][i]);
+                const bool lastInRow = i == frags[r].size() - 1;
+                if (a == 1) {
+                    if (!(lastInRow && r == frags.size() - 1)) ins.insertBlock(QTextBlockFormat(), QTextCharFormat());
+                } else if (!lastInRow) {
+                    ins.insertText(separator);
+                }
+            }
+            if (a != 1 && r != frags.size() - 1) ins.insertBlock(QTextBlockFormat(), QTextCharFormat());
+        }
+        edit.endEditBlock();
+        QTextCursor cursor(doc);
+        cursor.setPosition(textStart);
+        m_edit->setTextCursor(cursor);
+        m_edit->ensureCursorVisible();
+        recordTableStep(before, textStart);
+        return cells;
+    }
+
+    if (what == 30 || what == 31 || what == 32) { // sort, move rows
+        const int rows = table->rows(), columns = table->columns();
+        QList<int> order; // order[i] = the row whose content goes to row `lo + i`
+        int lo = 0, hi = 0, landRow = cell.row();
+        if (what == 30) {
+            if (anyMerged(table, 0, rows - 1)) return -2;
+            lo = headers;
+            hi = rows - 1;
+            if (hi - lo < 1) return -12;
+            const int keyColumn = qBound(0, a < 0 ? cell.column() : a, columns - 1);
+            const bool descending = b & 1, numbers = b & 2;
+            QList<int> ids;
+            QList<QString> texts;
+            QList<double> values;
+            QList<bool> numeric;
+            for (int r = lo; r <= hi; ++r) {
+                ids.append(r);
+                const QString text = plainCellText(table->cellAt(r, keyColumn));
+                texts.append(text);
+                double v = 0;
+                int decimals = 0;
+                numeric.append(parseTableNumber(text, &v, &decimals));
+                values.append(v);
+            }
+            QCollator collator;
+            collator.setCaseSensitivity(Qt::CaseInsensitive);
+            std::vector<int> index(ids.size());
+            for (int i = 0; i < ids.size(); ++i) index[i] = i;
+            std::stable_sort(index.begin(), index.end(), [&](int x, int y) {
+                int cmp;
+                if (numbers) {
+                    // Cells that aren't numbers go last whichever way.
+                    if (numeric[x] != numeric[y]) return numeric[x];
+                    cmp = values[x] < values[y] ? -1 : values[x] > values[y] ? 1 : 0;
+                } else {
+                    cmp = collator.compare(texts[x], texts[y]);
+                }
+                return descending ? cmp > 0 : cmp < 0;
+            });
+            for (int i : index) order.append(ids[i]);
+            landRow = cell.row();
+        } else {
+            const bool up = what == 31;
+            if (up ? block.row == 0 : block.row + block.rows >= rows) return -14;
+            if (up && block.row == headers && headers > 0) return -3;
+            if (!up && block.row < headers && block.row + block.rows + 1 > headers) return -3;
+            lo = up ? block.row - 1 : block.row;
+            hi = up ? block.row + block.rows - 1 : block.row + block.rows;
+            if (anyMerged(table, lo, hi)) return -2;
+            if (up) {
+                for (int r = block.row; r < block.row + block.rows; ++r) order.append(r);
+                order.append(block.row - 1);
+                landRow = cell.row() - 1;
+            } else {
+                order.append(block.row + block.rows);
+                for (int r = block.row; r < block.row + block.rows; ++r) order.append(r);
+                landRow = cell.row() + 1;
+            }
+        }
+        QList<QList<CellSnap>> snaps;
+        for (int r = lo; r <= hi; ++r) {
+            QList<CellSnap> row;
+            for (int col = 0; col < columns; ++col) row.append(snapCell(table->cellAt(r, col)));
+            snaps.append(row);
+        }
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        for (int i = 0; i < order.size(); ++i) {
+            if (order[i] == lo + i) continue;
+            for (int col = 0; col < columns; ++col) putCell(snaps[order[i] - lo][col], table->cellAt(lo + i, col));
+        }
+        edit.endEditBlock();
+        land(landRow, cell.column());
+        return what == 30 ? hi - lo + 1 : block.rows;
+    }
+
+    if (what == 33 || what == 34) { // sum of the cells above / to the left
+        const bool above = what == 33;
+        double total = 0;
+        int count = 0, decimals = 0;
+        for (int i = (above ? cell.row() : cell.column()) - 1; i >= 0; --i) {
+            const QTextTableCell one = above ? table->cellAt(i, cell.column()) : table->cellAt(cell.row(), i);
+            const QString text = plainCellText(one);
+            if (text.isEmpty()) break;
+            double v = 0;
+            int d = 0;
+            if (!parseTableNumber(text, &v, &d)) continue;
+            total += v;
+            decimals = qMax(decimals, d);
+            ++count;
+        }
+        if (count == 0) return -7;
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        emptyCell(cell);
+        cell.firstCursorPosition().insertText(QString::number(total, 'f', qMin(decimals, 8)));
+        edit.endEditBlock();
+        land(cell.row(), cell.column());
+        return count;
+    }
+    return 0;
 }
 
 // What the text at `position` looks like, as "key=value" lines: the
@@ -3037,7 +3506,13 @@ void appendTable(QString& out, QTextTable* table)
         for (int c = 0; c < table->columns(); ++c) {
             const QTextTableCell cell = table->cellAt(r, c);
             if (cell.row() != r || cell.column() != c) continue; // covered by a span
-            out += QStringLiteral("<td>");
+            out += QStringLiteral("<td");
+            if (cell.columnSpan() > 1) out += QStringLiteral(" colspan=\"%1\"").arg(cell.columnSpan());
+            if (cell.rowSpan() > 1) out += QStringLiteral(" rowspan=\"%1\"").arg(cell.rowSpan());
+            const auto vertical = cell.format().verticalAlignment();
+            if (vertical == QTextCharFormat::AlignMiddle) out += QStringLiteral(" valign=\"middle\"");
+            else if (vertical == QTextCharFormat::AlignBottom) out += QStringLiteral(" valign=\"bottom\"");
+            out += QLatin1Char('>');
             for (auto it = cell.begin(); !it.atEnd(); ++it) {
                 if (QTextFrame* child = it.currentFrame()) appendFrame(out, child, true);
                 else if (it.currentBlock().isValid()) appendParagraph(out, it.currentBlock(), true);

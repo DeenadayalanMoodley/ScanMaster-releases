@@ -503,6 +503,12 @@ SMQH_API int32_t SMQH_CALL smqh_editor_table_command(smqh_editor_t* editor, int3
     return reinterpret_cast<SmqhEditor*>(editor)->tableCommand(where);
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_table_action(smqh_editor_t* editor, int32_t where, int32_t a, int32_t b)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->tableCommand(where, a, b);
+}
+
 SMQH_API int32_t SMQH_CALL smqh_editor_get_format_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity)
 {
     if (!editor) return 0;

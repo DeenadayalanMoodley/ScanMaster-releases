@@ -19,7 +19,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use regex::{Captures, Regex};
 
-use crate::dom::{Block, BlockType, DocComment, Document, DocumentMetadata, Page, Run, Style};
+use crate::dom::{Block, BlockType, CellProps, DocComment, Document, DocumentMetadata, Page, Run, Style};
 
 // ---------------------------------------------------------------------------
 // Export
@@ -242,6 +242,22 @@ fn render_html_pages(doc: &Document, pages: &[Page]) -> String {
     out
 }
 
+/// The attributes of a table cell's tag for a merged cell or a vertical
+/// alignment (nothing for a plain cell).
+pub(crate) fn cell_attrs(p: &CellProps) -> String {
+    let mut s = String::new();
+    if p.col_span > 1 {
+        s.push_str(&format!(" colspan=\"{}\"", p.col_span));
+    }
+    if p.row_span > 1 {
+        s.push_str(&format!(" rowspan=\"{}\"", p.row_span));
+    }
+    if matches!(p.valign.as_str(), "middle" | "bottom") {
+        s.push_str(&format!(" valign=\"{}\"", p.valign));
+    }
+    s
+}
+
 /// A table's rows: its header rows in `<thead>` as `<th scope="col">` cells
 /// (the column headers screen readers say), the rest in `<tbody>`.
 pub(crate) fn append_table_rows(out: &mut String, b: &Block, append_block: fn(&mut String, &Block)) {
@@ -260,12 +276,13 @@ pub(crate) fn append_table_rows(out: &mut String, b: &Block, append_block: fn(&m
             }
             out.push_str("<tbody>\n");
         }
-        let (open, close) = if i < headers { ("<th scope=\"col\">", "</th>") } else { ("<td>", "</td>") };
+        let (tag, extra) = if i < headers { ("th", " scope=\"col\"") } else { ("td", "") };
+        let close = format!("</{tag}>");
         out.push_str("<tr>");
-        for cell in row {
-            out.push_str(open);
+        for (j, cell) in row.iter().enumerate() {
+            out.push_str(&format!("<{tag}{extra}{}>", cell_attrs(&b.cell_props(i, j))));
             append_blocks(out, cell, append_block);
-            out.push_str(close);
+            out.push_str(&close);
         }
         out.push_str("</tr>\n");
     }
@@ -1167,10 +1184,11 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
         }),
         "ul" | "ol" => list_items(el, &tag, 1, blocks),
         "table" => {
-            let rows = table_rows(el);
+            let (rows, props) = table_rows(el);
             if !rows.is_empty() {
                 let table_header_rows = table_header_rows(el).min(rows.len() as i32);
-                blocks.push(Block { block_kind: BlockType::Table, table_rows: Some(rows), table_header_rows, ..Default::default() });
+                let table_cells = props.iter().flatten().any(|p| !p.is_plain()).then_some(props);
+                blocks.push(Block { block_kind: BlockType::Table, table_rows: Some(rows), table_header_rows, table_cells, ..Default::default() });
             }
         }
         "br" => {}
@@ -1240,24 +1258,42 @@ fn table_header_rows(table: &HtmlNode) -> i32 {
     i32::from(first_is_header)
 }
 
-fn table_rows(table: &HtmlNode) -> Vec<Vec<Vec<Block>>> {
+fn table_rows(table: &HtmlNode) -> (Vec<Vec<Vec<Block>>>, Vec<Vec<CellProps>>) {
     let mut trs = direct_children_named(table, "tr");
     for section in ["thead", "tbody", "tfoot"] {
         for part in direct_children_named(table, section) {
             trs.extend(direct_children_named(part, "tr"));
         }
     }
-    trs.into_iter()
-        .map(|tr| {
-            let HtmlNode::Element { children, .. } = tr else { return Vec::new() };
-            children
+    let span = |cell: &HtmlNode, name: &str| attr_of(cell, name).and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(1).clamp(1, 1000);
+    let mut rows: Vec<Vec<Vec<Block>>> = Vec::new();
+    let mut props: Vec<Vec<CellProps>> = Vec::new();
+    for tr in trs {
+        let HtmlNode::Element { children, .. } = tr else { continue };
+        let cells: Vec<&HtmlNode> = children
+            .iter()
+            .filter(|c| matches!(c, HtmlNode::Element { name, .. } if name.eq_ignore_ascii_case("td") || name.eq_ignore_ascii_case("th")))
+            .collect();
+        props.push(
+            cells
                 .iter()
-                .filter(|c| matches!(c, HtmlNode::Element { name, .. } if name.eq_ignore_ascii_case("td") || name.eq_ignore_ascii_case("th")))
-                .map(table_cell_blocks)
-                .collect()
-        })
-        .filter(|row: &Vec<Vec<Block>>| !row.is_empty())
-        .collect()
+                .map(|c| {
+                    let valign = attr_of(c, "valign").map(|v| v.trim().to_ascii_lowercase()).filter(|v| v == "middle" || v == "bottom").unwrap_or_default();
+                    CellProps { col_span: span(c, "colspan"), row_span: span(c, "rowspan"), valign }
+                })
+                .collect(),
+        );
+        rows.push(cells.into_iter().map(table_cell_blocks).collect());
+    }
+    // A row with no cells is dropped - unless a cell above runs down into it.
+    if !props.iter().flatten().any(|p| p.row_span > 1) {
+        let keep: Vec<bool> = rows.iter().map(|r| !r.is_empty()).collect();
+        let mut i = 0;
+        rows.retain(|_| (keep[i], i += 1).0);
+        i = 0;
+        props.retain(|_| (keep[i], i += 1).0);
+    }
+    (rows, props)
 }
 
 /// A cell's content: its block-level children if it has any (paragraphs,

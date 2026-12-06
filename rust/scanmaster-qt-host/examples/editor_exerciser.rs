@@ -916,6 +916,223 @@ Second line of the sample.").ok();
             let n = editor.table_command(1);
             editor.set_read_only(false);
             report.check("read-only refuses", n == -1 && size() == (3, 2, 1), || format!("n={n}"));
+
+            // --- merge, split, alignment, header, conversions, sort, move, sum ---
+            let tbl = |html: String| table_of(&html).unwrap_or_default().replace('\n', "");
+            let range = |r1: i32, c1: i32, r2: i32, c2: i32| {
+                editor.set_selection(at(r1, c1).unwrap_or(0), at(r2, c2).unwrap_or(0));
+            };
+            let step = |what: i32, a: i32, b: i32| {
+                let n = editor.table_action(what, a, b);
+                pump(&host, 2);
+                n
+            };
+            let undo_redo = |name: &str, report: &mut Report, changed: &str, original: &str| {
+                editor.undo();
+                pump(&host, 2);
+                let back = editor.structured_html();
+                report.check(&format!("{name}: one undo"), back == original, || format!("{}", tbl(back.clone())));
+                editor.redo();
+                pump(&host, 2);
+                report.check(&format!("{name}: redo"), editor.structured_html() == changed, || format!("{}", tbl(editor.structured_html())));
+            };
+
+            // Merging.
+            load();
+            let original = editor.structured_html();
+            range(1, 0, 1, 1);
+            let n = step(16, 0, 0);
+            let merged = editor.structured_html();
+            report.check("merge a row's cells", n == 2 && tbl(merged.clone()).contains("<td colspan=\"2\"><p style=\"text-align:right\"><i>Ann</i></p><p>31</p></td></tr><tr><td><p>Bob"), || tbl(merged.clone()));
+            report.check("merge: the cursor is in the merged cell", caret_cell() == (Some(1), Some(0)), || format!("{:?}", caret_cell()));
+            undo_redo("merge", &mut report, &merged, &original);
+            load();
+            range(1, 0, 2, 1);
+            let n = step(16, 0, 0);
+            report.check("merge a block of four", n == 4 && tbl(editor.structured_html()).contains("colspan=\"2\" rowspan=\"2\"><p style=\"text-align:right\"><i>Ann</i></p><p>31</p><p>Bob</p><p>42</p></td></tr><tr></tr>"), || tbl(editor.structured_html()));
+            put(1, 0);
+            let n = step(17, 0, 0);
+            let html = tbl(editor.structured_html());
+            report.check("split a merged cell back into its cells", n == 4 && !html.contains("colspan") && !html.contains("rowspan") && size() == (3, 2, 1), || html.clone());
+            report.check("split: the text stays in the first cell", text(1, 0).as_deref() == Some("Ann 31 Bob 42"), || format!("{:?}", text(1, 0)));
+            load();
+            put(1, 0);
+            report.check("merge needs more than one cell selected", editor.table_action(16, 0, 0) == -8, || String::new());
+            range(0, 0, 1, 1);
+            report.check("merge across the header and the body is refused", editor.table_action(16, 0, 0) == -3 && editor.structured_html() == original, || String::new());
+
+            // Splitting.
+            load();
+            put(1, 0);
+            let before_split = editor.structured_html();
+            let n = step(17, 2, 1);
+            let html = tbl(editor.structured_html());
+            report.check("split a cell in two columns", n == 2 && size() == (3, 3, 1) && html.contains("<td colspan=\"2\"><p><b>Name</b></p></td>") && html.contains("<td colspan=\"2\"><p>Bob</p></td>"), || html.clone());
+            let after_split = editor.structured_html();
+            undo_redo("split", &mut report, &after_split, &before_split);
+            load();
+            put(1, 1);
+            let n = step(17, 1, 3);
+            let html = tbl(editor.structured_html());
+            report.check("split a cell in three rows", n == 3 && size() == (5, 2, 1) && html.contains("<td rowspan=\"3\"><p style=\"text-align:right\"><i>Ann</i></p></td>"), || html.clone());
+            load();
+            put(0, 0);
+            step(17, 3, 1);
+            report.check("splitting a header cell widens the header row only", size() == (3, 4, 1) && tbl(editor.structured_html()).contains("<td colspan=\"3\"><p style=\"text-align:right\"><i>Ann</i></p></td>"), || tbl(editor.structured_html()));
+            load();
+            put(1, 0);
+            report.check("a plain cell has nothing to split", editor.table_action(17, 0, 0) == -11 && editor.structured_html() == original, || String::new());
+
+            // Alignment.
+            load();
+            put(1, 1);
+            let n = step(26, 0, 0);
+            let aligned = editor.structured_html();
+            report.check("align bottom right", n == 1 && tbl(aligned.clone()).contains("<td valign=\"bottom\"><p style=\"text-align:right\">31</p></td>"), || tbl(aligned.clone()));
+            undo_redo("align", &mut report, &aligned, &original);
+            load();
+            put(1, 1);
+            step(22, 0, 0);
+            report.check("align middle centre", tbl(editor.structured_html()).contains("<td valign=\"middle\"><p style=\"text-align:center\">31</p></td>"), || tbl(editor.structured_html()));
+            step(18, 0, 0);
+            report.check("align top left puts it back", tbl(editor.structured_html()).contains("<td><p>31</p></td>") || tbl(editor.structured_html()).contains("<td><p style=\"text-align:left\">31</p></td>"), || tbl(editor.structured_html()));
+            load();
+            range(1, 0, 2, 1);
+            let n = step(24, 0, 0);
+            let html = tbl(editor.structured_html());
+            report.check("align a selection of cells", n == 4 && html.matches("valign=\"bottom\"").count() == 4, || html.clone());
+            load();
+            put(1, 0);
+            editor.set_read_only(true);
+            let n = editor.table_action(26, 0, 0);
+            editor.set_read_only(false);
+            report.check("alignment: read-only refuses", n == -1, || format!("n={n}"));
+
+            // Header row.
+            load();
+            put(2, 0);
+            let n = step(27, 0, 0);
+            report.check("header row off", n == -6 && size() == (3, 2, 0), || format!("n={n} {:?}", size()));
+            let n = step(27, 0, 0);
+            report.check("header row on makes the first row the header", n == 1 && size() == (3, 2, 1), || format!("n={n} {:?}", size()));
+            range(0, 0, 1, 0);
+            step(27, 0, 0);
+            step(27, 0, 0);
+            report.check("selected rows at the top become the header", size().2 == 2, || format!("{:?}", size()));
+
+            // Table to text.
+            for (sep, name, want) in [
+                (0, "tabs", "before\r\nName\tAge\r\nAnn\t31\r\nBob\t42\r\nafter"),
+                (1, "paragraphs", "before\r\nName\r\nAge\r\nAnn\r\n31\r\nBob\r\n42\r\nafter"),
+                (2, "commas", "before\r\nName,Age\r\nAnn,31\r\nBob,42\r\nafter"),
+                (3, "semicolons", "before\r\nName;Age\r\nAnn;31\r\nBob;42\r\nafter"),
+            ] {
+                load();
+                put(1, 1);
+                let n = step(28, sep, 0);
+                report.check(&format!("table to text with {name}"), n == 6 && editor.plain_text() == want && at(0, 0).is_none(), || format!("n={n} {:?}", editor.plain_text()));
+                editor.undo();
+                pump(&host, 2);
+                report.check(&format!("table to text with {name}: one undo"), editor.structured_html() == original && caret_cell() == (Some(1), Some(1)), || format!("{:?} {:?}", caret_cell(), tbl(editor.structured_html())));
+            }
+            load();
+            put(1, 1);
+            editor.set_read_only(true);
+            let n = editor.table_action(28, 0, 0);
+            editor.set_read_only(false);
+            report.check("table to text: read-only refuses", n == -1 && size() == (3, 2, 1), || format!("n={n}"));
+
+            // Text to table.
+            editor.load_html_document("<p>keep</p><p>a,b,c</p><p>d,e</p><p>tail</p>", &[]).ok();
+            pump(&host, 3);
+            let plain = editor.plain_text();
+            editor.set_selection(7, 13);
+            let n = step(29, 2, 0);
+            report.check("text to table at commas", n == 6 && size() == (2, 3, 0) && row_text(0) == "a|b|c" && row_text(1) == "d|e|"
+                && editor.plain_text() == "keep\r\na\r\nb\r\nc\r\nd\r\ne\r\n\r\ntail", || format!("n={n} {:?} {} {:?}", size(), all(), editor.plain_text()));
+            editor.undo();
+            pump(&host, 2);
+            report.check("text to table: one undo", editor.plain_text() == plain && at(0, 0).is_none(), || format!("{:?}", editor.plain_text()));
+            editor.load_html_document("<p>keep</p><p>a</p><p>b</p><p>c</p><p>d</p><p>tail</p>", &[]).ok();
+            pump(&host, 3);
+            editor.set_selection(7, 17);
+            let n = step(29, 1, 2);
+            report.check("paragraphs to a table of two columns", n == 4 && size() == (2, 2, 0) && row_text(0) == "b|c" && row_text(1) == "d|tail", || format!("n={n} {:?} {}", size(), all()));
+            editor.load_html_document("<p>keep</p><p>tail</p>", &[]).ok();
+            pump(&host, 3);
+            editor.set_selection(2, 2);
+            report.check("text to table needs a selection", editor.table_action(29, 0, 0) == -9, || String::new());
+            load();
+            editor.set_selection(at(1, 0).unwrap_or(0), at(1, 1).unwrap_or(0));
+            report.check("text to table is refused inside a table", editor.table_action(29, 0, 0) == -10, || String::new());
+
+            // Sorting.
+            load();
+            put(0, 1);
+            let n = step(30, -1, 1);
+            report.check("sort descending leaves the header", n == 2 && all() == "Name|Age / Bob|42 / Ann|31", || format!("n={n} {}", all()));
+            editor.undo();
+            pump(&host, 2);
+            report.check("sort: one undo", editor.structured_html() == original, || tbl(editor.structured_html()));
+            load();
+            put(1, 0);
+            let n = step(30, 0, 0);
+            report.check("sort ascending by text", n == 2 && all() == "Name|Age / Ann|31 / Bob|42", || all());
+            editor.load_html_document("<table border=\"1\"><thead><tr><td>Item</td><td>Cost</td></tr></thead><tbody><tr><td>a</td><td>$1,200</td></tr><tr><td>b</td><td>95</td></tr><tr><td>c</td><td>n/a</td></tr><tr><td>d</td><td>(4)</td></tr></tbody></table>", &[]).ok();
+            pump(&host, 3);
+            put(1, 1);
+            let n = step(30, 1, 2);
+            report.check("sort by number: money, brackets and non-numbers", n == 4 && all() == "Item|Cost / d|(4) / b|95 / a|$1,200 / c|n/a", || all());
+            let n = step(30, 1, 3);
+            report.check("sort by number, descending: non-numbers still last", n == 4 && all() == "Item|Cost / a|$1,200 / b|95 / d|(4) / c|n/a", || all());
+            load();
+            range(1, 0, 1, 1);
+            step(16, 0, 0);
+            put(2, 0);
+            report.check("sort is refused with merged cells", editor.table_action(30, 0, 0) == -2, || String::new());
+
+            // Moving rows.
+            load();
+            put(1, 0);
+            let before_move = editor.structured_html();
+            let n = step(32, 0, 0);
+            let moved = editor.structured_html();
+            report.check("move a row down", n == 1 && all() == "Name|Age / Bob|42 / Ann|31" && caret_cell() == (Some(2), Some(0)), || format!("n={n} {} {:?}", all(), caret_cell()));
+            report.check("move a row down: the cell's look goes with it", tbl(moved.clone()).contains("<td><p style=\"text-align:right\"><i>Ann</i></p></td><td><p>31</p></td></tr></tbody>"), || tbl(moved.clone()));
+            report.check("move down at the bottom", editor.table_action(32, 0, 0) == -14, || String::new());
+            undo_redo("move row", &mut report, &moved, &before_move);
+            load();
+            put(2, 1);
+            let n = step(31, 0, 0);
+            report.check("move a row up", n == 1 && all() == "Name|Age / Bob|42 / Ann|31" && caret_cell() == (Some(1), Some(1)), || format!("n={n} {} {:?}", all(), caret_cell()));
+            report.check("a body row does not move into the header", editor.table_action(31, 0, 0) == -3, || String::new());
+            load();
+            put(0, 0);
+            report.check("a header row does not move into the body", editor.table_action(32, 0, 0) == -3, || String::new());
+            range(1, 0, 1, 1);
+            let n = step(32, 0, 0);
+            report.check("move a selected row", n == 1 && all() == "Name|Age / Bob|42 / Ann|31", || format!("n={n} {}", all()));
+
+            // Sums.
+            editor.load_html_document("<table border=\"1\"><tr><td>Item</td><td>Cost</td><td>Tax</td></tr><tr><td>a</td><td>$1,200.50</td><td>2.5</td></tr><tr><td>b</td><td>95</td><td>1</td></tr><tr><td>Total</td><td></td><td>x</td></tr></table>", &[]).ok();
+            pump(&host, 3);
+            put(3, 1);
+            let n = step(33, 0, 0);
+            report.check("sum of the cells above", n == 2 && text(3, 1).as_deref() == Some("1295.50"), || format!("n={n} {:?}", text(3, 1)));
+            editor.undo();
+            pump(&host, 2);
+            report.check("sum: one undo", text(3, 1).as_deref() == Some("") && caret_cell() == (Some(3), Some(1)), || format!("{:?} {:?}", text(3, 1), caret_cell()));
+            put(1, 2);
+            let n = step(34, 0, 0);
+            report.check("sum of the cells to the left", n == 1 && text(1, 2).as_deref() == Some("1200.50"), || format!("n={n} {:?}", text(1, 2)));
+            put(0, 0);
+            report.check("nothing to sum", editor.table_action(33, 0, 0) == -7, || String::new());
+
+            // Everything outside a table.
+            editor.set_selection(0, 0);
+            for what in [16, 17, 18, 26, 27, 28, 30, 31, 32, 33, 34] {
+                report.check(&format!("command {what} outside a table does nothing"), editor.table_action(what, 0, 0) == 0, || String::new());
+            }
         }
         STATE.with(|st| { *st.borrow_mut() = None; });
         drop(editor);

@@ -449,11 +449,24 @@ fn write_block<W: std::io::Write>(writer: &mut Writer<W>, b: &Block) -> std::io:
         .write_inner_content(|w| {
             if b.block_kind == BlockType::Table {
                 if let Some(rows) = &b.table_rows {
-                    for row in rows {
+                    for (ri, row) in rows.iter().enumerate() {
                         w.create_element("tr")
                             .write_inner_content(|w| {
-                                for cell in row {
+                                for (ci, cell) in row.iter().enumerate() {
+                                    let props = b.cell_props(ri, ci);
+                                    let (cs, rs) = (props.col_span.to_string(), props.row_span.to_string());
+                                    let mut cell_attrs: Vec<(&str, &str)> = Vec::new();
+                                    if props.col_span > 1 {
+                                        cell_attrs.push(("colspan", cs.as_str()));
+                                    }
+                                    if props.row_span > 1 {
+                                        cell_attrs.push(("rowspan", rs.as_str()));
+                                    }
+                                    if !props.valign.is_empty() {
+                                        cell_attrs.push(("valign", props.valign.as_str()));
+                                    }
                                     w.create_element("td")
+                                        .with_attributes(cell_attrs)
                                         .write_inner_content(|w| {
                                             for cb in cell {
                                                 write_block(w, cb)?;
@@ -746,6 +759,24 @@ fn parse_block(e: &XmlNode) -> Option<Block> {
     } else {
         None
     };
+    let table_cells = if kind == BlockType::Table {
+        let props: Vec<Vec<CellProps>> = e
+            .children_named("tr")
+            .map(|row_el| {
+                row_el
+                    .children_named("td")
+                    .map(|td| CellProps {
+                        col_span: attr_int(td, "colspan", 1).max(1),
+                        row_span: attr_int(td, "rowspan", 1).max(1),
+                        valign: td.attr("valign").unwrap_or("").to_string(),
+                    })
+                    .collect()
+            })
+            .collect();
+        props.iter().flatten().any(|p| !p.is_plain()).then_some(props)
+    } else {
+        None
+    };
 
     Some(Block {
         block_kind: kind,
@@ -769,6 +800,7 @@ fn parse_block(e: &XmlNode) -> Option<Block> {
         image_height: attr_int_opt(e, "image-height"),
         table_rows,
         table_header_rows: attr_int(e, "header-rows", 0),
+        table_cells,
         break_type: e.attr("break-type").unwrap_or("page").to_string(),
         runs: parse_runs(e),
     })

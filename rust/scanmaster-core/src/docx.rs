@@ -982,6 +982,7 @@ fn write_table<W: std::io::Write>(
             Ok(())
         })?;
 
+        let mut pending: Vec<(i32, i32)> = Vec::new(); // by column: rows still to cover, columns wide
         for (row_index, row) in rows.iter().enumerate() {
             w.create_element("w:tr").write_inner_content(|w| {
                 // A header row repeats on each page, and is what Word and
@@ -992,10 +993,52 @@ fn write_table<W: std::io::Write>(
                         Ok(())
                     })?;
                 }
-                for cell_blocks in row {
+                // Cells a merged cell above covers are not in `row`; Word wants
+                // them there, marked as continuing the merge.
+                let mut col = 0usize;
+                let mut j = 0usize;
+                loop {
+                    if let Some(p) = pending.get_mut(col).filter(|p| p.0 > 0) {
+                        let span = p.1;
+                        p.0 -= 1;
+                        w.create_element("w:tc").write_inner_content(|w| {
+                            w.create_element("w:tcPr").write_inner_content(|w| {
+                                w.create_element("w:tcW").with_attributes([("w:w", "0"), ("w:type", "auto")]).write_empty()?;
+                                if span > 1 {
+                                    w.create_element("w:gridSpan").with_attribute(("w:val", span.to_string().as_str())).write_empty()?;
+                                }
+                                w.create_element("w:vMerge").write_empty()?;
+                                Ok(())
+                            })?;
+                            w.create_element("w:p").write_empty()?;
+                            Ok(())
+                        })?;
+                        col += span.max(1) as usize;
+                        continue;
+                    }
+                    let Some(cell_blocks) = row.get(j) else { break };
+                    let props = block.cell_props(row_index, j);
+                    let (span, down) = (props.col_span.max(1), props.row_span.max(1));
+                    if down > 1 {
+                        if pending.len() <= col {
+                            pending.resize(col + 1, (0, 1));
+                        }
+                        pending[col] = (down - 1, span);
+                    }
                     w.create_element("w:tc").write_inner_content(|w| {
                         w.create_element("w:tcPr").write_inner_content(|w| {
                             w.create_element("w:tcW").with_attributes([("w:w", "0"), ("w:type", "auto")]).write_empty()?;
+                            if span > 1 {
+                                w.create_element("w:gridSpan").with_attribute(("w:val", span.to_string().as_str())).write_empty()?;
+                            }
+                            if down > 1 {
+                                w.create_element("w:vMerge").with_attribute(("w:val", "restart")).write_empty()?;
+                            }
+                            match props.valign.as_str() {
+                                "middle" => w.create_element("w:vAlign").with_attribute(("w:val", "center")).write_empty()?,
+                                "bottom" => w.create_element("w:vAlign").with_attribute(("w:val", "bottom")).write_empty()?,
+                                _ => w,
+                            };
                             Ok(())
                         })?;
                         if cell_blocks.is_empty() {
@@ -1007,6 +1050,8 @@ fn write_table<W: std::io::Write>(
                         }
                         Ok(())
                     })?;
+                    col += span as usize;
+                    j += 1;
                 }
                 Ok(())
             })?;
@@ -1198,23 +1243,49 @@ fn convert_table(table: &XmlNode) -> Block {
         .children_named("tr")
         .take_while(|tr| tr.child("trPr").and_then(|p| p.child("tblHeader")).is_some_and(|h| h.attr("w:val") != Some("0") && h.attr("w:val") != Some("false")))
         .count() as i32;
-    let rows: Vec<Vec<Vec<Block>>> = table
-        .children_named("tr")
-        .map(|row_el| {
-            row_el
-                .children_named("tc")
-                .map(|cell_el| {
-                    let mut cell_blocks: Vec<Block> =
-                        cell_el.children_named("p").filter_map(convert_paragraph).collect();
-                    if cell_blocks.is_empty() {
-                        cell_blocks.push(Block { block_kind: BlockType::Paragraph, style: "Normal".to_string(), ..Default::default() });
-                    }
-                    cell_blocks
-                })
-                .collect()
-        })
-        .collect();
-    Block { block_kind: BlockType::Table, table_rows: Some(rows), table_header_rows, ..Default::default() }
+    let mut rows: Vec<Vec<Vec<Block>>> = Vec::new();
+    let mut props: Vec<Vec<CellProps>> = Vec::new();
+    // The cell (row, index in row) a merge going down started in, by column.
+    let mut open: HashMap<usize, (usize, usize)> = HashMap::new();
+    for row_el in table.children_named("tr") {
+        let mut row: Vec<Vec<Block>> = Vec::new();
+        let mut row_props: Vec<CellProps> = Vec::new();
+        let mut col = 0usize;
+        for cell_el in row_el.children_named("tc") {
+            let pr = cell_el.child("tcPr");
+            let span = pr.and_then(|p| p.child("gridSpan")).and_then(|g| g.attr("w:val")).and_then(|v| v.parse::<i32>().ok()).unwrap_or(1).clamp(1, 1000);
+            let merge = pr.and_then(|p| p.child("vMerge"));
+            let continues = merge.is_some_and(|m| m.attr("w:val").is_none_or(|v| v != "restart"));
+            if continues {
+                if let Some(&(r, c)) = open.get(&col) {
+                    props[r][c].row_span += 1;
+                    col += span as usize;
+                    continue;
+                }
+            }
+            let valign = match pr.and_then(|p| p.child("vAlign")).and_then(|v| v.attr("w:val")) {
+                Some("center") => "middle",
+                Some("bottom") => "bottom",
+                _ => "",
+            };
+            let mut cell_blocks: Vec<Block> = cell_el.children_named("p").filter_map(convert_paragraph).collect();
+            if cell_blocks.is_empty() {
+                cell_blocks.push(Block { block_kind: BlockType::Paragraph, style: "Normal".to_string(), ..Default::default() });
+            }
+            if merge.is_some() {
+                open.insert(col, (rows.len(), row.len()));
+            } else {
+                open.remove(&col);
+            }
+            row.push(cell_blocks);
+            row_props.push(CellProps { col_span: span, row_span: 1, valign: valign.to_string() });
+            col += span as usize;
+        }
+        rows.push(row);
+        props.push(row_props);
+    }
+    let table_cells = props.iter().flatten().any(|p| !p.is_plain()).then_some(props);
+    Block { block_kind: BlockType::Table, table_rows: Some(rows), table_header_rows, table_cells, ..Default::default() }
 }
 
 fn build_style_map(styles_el: &XmlNode) -> HashMap<String, Style> {
@@ -1878,6 +1949,41 @@ mod tests {
         if let Ok((pdf, _)) = crate::tagged_pdf::export_tagged_pdf(&doc) {
             std::fs::write(format!("{base}.pdf"), pdf).unwrap();
         }
+    }
+
+    #[test]
+    fn merged_cells_and_vertical_alignment_survive_the_formats_that_keep_them() {
+        let cell = |t: &str| vec![Block { runs: vec![Run { text: t.into(), ..Default::default() }], ..Default::default() }];
+        // Row 0: "Wide" over two columns. Row 1: "Tall" down two rows, "B", "C". Row 2: (covered), "D", "E".
+        let table = Block {
+            block_kind: BlockType::Table,
+            table_rows: Some(vec![vec![cell("Wide")], vec![cell("Tall"), cell("B"), cell("C")], vec![cell("D"), cell("E")]]),
+            table_cells: Some(vec![
+                vec![CellProps { col_span: 3, ..Default::default() }],
+                vec![CellProps { row_span: 2, valign: "middle".into(), ..Default::default() }, CellProps::default(), CellProps::default()],
+                vec![CellProps::default(), CellProps { valign: "bottom".into(), ..Default::default() }],
+            ]),
+            ..Default::default()
+        };
+        let mut page = Page::default();
+        page.blocks.push(table.clone());
+        let doc = Document { pages: vec![page], ..Default::default() };
+        let cells = |d: &Document| d.pages.iter().flat_map(|p| &p.blocks).find(|b| b.block_kind == BlockType::Table).map(|b| (b.table_rows.clone().unwrap().iter().map(|r| r.len()).collect::<Vec<_>>(), b.table_cells.clone()));
+        let want = cells(&doc);
+
+        assert_eq!(cells(&crate::smdx::read_smdx(&crate::smdx::write_smdx(&doc).unwrap()).unwrap()), want, "smdx");
+        assert_eq!(cells(&read_docx(&write_docx(&doc).unwrap(), "t").unwrap()), want, "docx");
+        let html = crate::html::export_html(&doc);
+        assert!(html.contains(r#"colspan="3""#) && html.contains(r#"rowspan="2""#) && html.contains(r#"valign="middle""#), "{html}");
+        assert_eq!(cells(&crate::html::import_html(&html, "t")), want, "html");
+        // A plain table carries no extras at all.
+        let plain = crate::html::import_html("<table><tr><td>A</td></tr></table>", "t");
+        assert!(plain.pages[0].blocks[0].table_cells.is_none());
+        // An empty row that a rowspan runs down into is kept.
+        let kept = crate::html::import_html("<table><tr><td rowspan=\"2\">A</td></tr><tr></tr></table>", "t");
+        assert_eq!(kept.pages[0].blocks[0].table_rows.as_ref().unwrap().len(), 2);
+        let dropped = crate::html::import_html("<table><tr><td>A</td></tr><tr></tr></table>", "t");
+        assert_eq!(dropped.pages[0].blocks[0].table_rows.as_ref().unwrap().len(), 1);
     }
 
     #[test]

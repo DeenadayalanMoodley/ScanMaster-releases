@@ -165,7 +165,14 @@ public:
     // 5 cells shifting right, 6 cells shifting down; 7 select the cell, 8 the
     // row, 9 the column, 10 the table; 11 delete cells shifting left, 12 up,
     // 13 rows, 14 columns, 15 the table.
-    int tableCommand(int where);
+    // 16 merge the selected cells, 17 split the cell into `a` columns and `b`
+    // rows, 18-26 align cells (top/middle/bottom x left/centre/right), 27
+    // header row on/off, 28 convert the table to text (`a`: 0 tabs, 1
+    // paragraphs, 2 commas, 3 semicolons), 29 convert the selected text to a
+    // table (`a` as above, `b` columns for paragraphs), 30 sort by column `a`
+    // (-1: the cursor's; `b`: 1 descending, 2 numbers), 31/32 move rows
+    // up/down, 33/34 sum of the cells above/left.
+    int tableCommand(int where, int a = 0, int b = 0);
     QString mathAt(int position) const;
     void insertMath(const QString& mathml, const QString& text);
     bool canUndo() const;
@@ -230,6 +237,7 @@ private:
     int insertTableCells(bool down);
     int selectInTable(int what);
     int deleteInTable(int what);
+    int tableAction(int what, int a, int b);
     QPointer<QTextDocument> m_watchedDocument;
     void stepHistory(bool redo);
     QPointer<QTextEdit> m_edit;

@@ -316,6 +316,19 @@ const ID_TABLE_DELETE_CELLS_UP: usize = 1350;
 const ID_TABLE_DELETE_ROWS: usize = 1351;
 const ID_TABLE_DELETE_COLUMNS: usize = 1352;
 const ID_TABLE_DELETE_TABLE: usize = 1353;
+// 1354..=1372 in TableCommand order (Merge .. SumLeft): the command's number + 1338.
+const ID_TABLE_MERGE: usize = 1354;
+const ID_TABLE_SPLIT: usize = 1355;
+const ID_TABLE_ALIGN_FIRST: usize = 1356; // nine, top left .. bottom right
+const ID_TABLE_ALIGN_LAST: usize = 1364;
+const ID_TABLE_HEADER_ROW: usize = 1365;
+const ID_TABLE_TO_TEXT: usize = 1366;
+const ID_TABLE_FROM_TEXT: usize = 1367;
+const ID_TABLE_SORT: usize = 1368;
+const ID_TABLE_MOVE_UP: usize = 1369;
+const ID_TABLE_MOVE_DOWN: usize = 1370;
+const ID_TABLE_SUM_ABOVE: usize = 1371;
+const ID_TABLE_SUM_LEFT: usize = 1372;
 
 // Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
 // REAL toggles (read current formatting via `get_selection_formatting`/
@@ -740,7 +753,7 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
         ID_INSERT_TABLE | ID_TABLE_ROWS_ABOVE | ID_TABLE_ROWS_BELOW | ID_TABLE_COLUMNS_LEFT | ID_TABLE_COLUMNS_RIGHT
         | ID_TABLE_CELLS_RIGHT | ID_TABLE_CELLS_DOWN
-        | ID_TABLE_SELECT_CELL..=ID_TABLE_DELETE_TABLE => ("Tables", |c| c.tables),
+        | ID_TABLE_SELECT_CELL..=ID_TABLE_SUM_LEFT => ("Tables", |c| c.tables),
         ID_INSERT_FOOTNOTE | ID_INSERT_ENDNOTE => ("Footnotes and endnotes", |c| c.notes),
         _ => return None,
     })
@@ -2636,6 +2649,13 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("table.delete_cells_left", ID_TABLE_DELETE_CELLS_LEFT), ("table.delete_cells_up", ID_TABLE_DELETE_CELLS_UP),
     ("table.delete_rows", ID_TABLE_DELETE_ROWS), ("table.delete_columns", ID_TABLE_DELETE_COLUMNS),
     ("table.delete_table", ID_TABLE_DELETE_TABLE),
+    ("table.merge_cells", ID_TABLE_MERGE), ("table.split_cells", ID_TABLE_SPLIT),
+    ("table.align_top_left", 1356), ("table.align_top_center", 1357), ("table.align_top_right", 1358),
+    ("table.align_middle_left", 1359), ("table.align_middle_center", 1360), ("table.align_middle_right", 1361),
+    ("table.align_bottom_left", 1362), ("table.align_bottom_center", 1363), ("table.align_bottom_right", 1364),
+    ("table.header_row", ID_TABLE_HEADER_ROW), ("table.to_text", ID_TABLE_TO_TEXT), ("table.from_text", ID_TABLE_FROM_TEXT),
+    ("table.sort", ID_TABLE_SORT), ("table.move_row_up", ID_TABLE_MOVE_UP), ("table.move_row_down", ID_TABLE_MOVE_DOWN),
+    ("table.sum_above", ID_TABLE_SUM_ABOVE), ("table.sum_left", ID_TABLE_SUM_LEFT),
     ("insert.bookmark", ID_INSERT_BOOKMARK_INSERT),
     ("insert.next_bookmark", ID_INSERT_BOOKMARK_NEXT),
     ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
@@ -2862,6 +2882,32 @@ fn table_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(delete, ID_TABLE_DELETE_COLUMNS, "Delete &Columns");
         append_str(delete, ID_TABLE_DELETE_TABLE, "Delete &Table");
         append_popup(menu, delete, "&Delete");
+        append_sep(menu);
+        append_str(menu, ID_TABLE_MERGE, "&Merge Cells");
+        append_str(menu, ID_TABLE_SPLIT, "S&plit Cells…");
+        let align = CreatePopupMenu_checked();
+        for (i, name) in [
+            "Align &Top Left", "Align Top &Center", "Align Top &Right", "Align &Middle Left", "Align Middle Ce&nter",
+            "Align Middle Rig&ht", "Align &Bottom Left", "Align Bottom Cen&ter", "Align Bottom Rig&ht",
+        ]
+        .iter()
+        .enumerate()
+        {
+            append_str(align, ID_TABLE_ALIGN_FIRST + i, name);
+        }
+        append_popup(menu, align, "Cell &Alignment");
+        append_sep(menu);
+        append_str(menu, ID_TABLE_HEADER_ROW, "&Header Row On or Off");
+        append_str(menu, ID_TABLE_SORT, "S&ort…");
+        append_str(menu, ID_TABLE_MOVE_UP, "Move Row &Up");
+        append_str(menu, ID_TABLE_MOVE_DOWN, "Move Row Do&wn");
+        let formula = CreatePopupMenu_checked();
+        append_str(formula, ID_TABLE_SUM_ABOVE, "Sum of Cells &Above");
+        append_str(formula, ID_TABLE_SUM_LEFT, "Sum of Cells to the &Left");
+        append_popup(menu, formula, "&Formula");
+        append_sep(menu);
+        append_str(menu, ID_TABLE_TO_TEXT, "Convert Table to Te&xt…");
+        append_str(menu, ID_TABLE_FROM_TEXT, "Convert Te&xt to Table…");
         menu
     }
 }
@@ -6173,6 +6219,58 @@ fn do_table_command(command: editor_backend::TableCommand) {
         }
         let now = editor.table_cell_at(editor.selection().start);
         command.announcement(result, &before, now.as_ref())
+    });
+    let Some(said) = said else { return };
+    scanmaster_core::logging::log_info("Tables", &format!("{command:?}: {said}"));
+    announce_for_screen_reader(said);
+}
+
+/// The Table menu's commands that may ask first (Split Cells, Sort, Convert
+/// Table to Text, Convert Text to Table) and the rest of the newer ones:
+/// merging, alignment, header row, moving rows, sums.
+fn do_table_with_choices(hwnd: HWND, command: editor_backend::TableCommand) {
+    use dialogs::table_form::{show_form, FormField};
+    use editor_backend::TableCommand::*;
+    let cell = with_active_editor(|e| e.table_cell_at(e.selection().start)).flatten();
+    let separators = || vec!["Tabs", "Paragraph marks", "Commas", "Semicolons"];
+    // None: the form was cancelled.
+    let numbers: Option<(i32, i32)> = match (command, cell.as_ref()) {
+        (Split, Some(c)) => {
+            let merged = c.column_span > 1 || c.row_span > 1;
+            show_form(hwnd, "Split Cells", &[
+                FormField::Number { label: "Number of &columns:", default: if merged { c.column_span } else { 2 }, min: 1, max: 63 },
+                FormField::Number { label: "Number of &rows:", default: if merged { c.row_span } else { 1 }, min: 1, max: 63 },
+            ])
+            .map(|v| (v[0], v[1]))
+        }
+        (Sort, Some(c)) => show_form(hwnd, "Sort", &[
+            FormField::Number { label: "Sort by &column:", default: c.column + 1, min: 1, max: c.columns.max(1) },
+            FormField::Choice { label: "&Order:", options: vec!["Ascending", "Descending"], default: 0 },
+            FormField::Choice { label: "&Type:", options: vec!["Text", "Number"], default: 0 },
+        ])
+        .map(|v| (v[0] - 1, v[1] | (v[2] << 1))),
+        (ToText, Some(_)) => show_form(hwnd, "Convert Table to Text", &[
+            FormField::Choice { label: "&Separate cells with:", options: separators(), default: 0 },
+        ])
+        .map(|v| (v[0], 0)),
+        (FromText, _) => show_form(hwnd, "Convert Text to Table", &[
+            FormField::Choice { label: "&Separate text at:", options: separators(), default: 0 },
+            FormField::Number { label: "Number of c&olumns (paragraph marks):", default: 2, min: 1, max: 63 },
+        ])
+        .map(|v| (v[0], v[1])),
+        _ => Some((0, 0)),
+    };
+    let Some((a, b)) = numbers else { return };
+    let said = with_active_editor(|editor| {
+        let before = editor.table_cell_at(editor.selection().start);
+        let result = editor.table_action(command, a, b);
+        if result <= 0 {
+            return command.refusal(result).to_string();
+        }
+        editor.mark_dirty();
+        let now = editor.table_cell_at(editor.selection().start);
+        let Some(before) = before.or_else(|| now.clone()) else { return "Done.".to_string() };
+        command.announcement_with(result, &before, now.as_ref(), a, b)
     });
     let Some(said) = said else { return };
     scanmaster_core::logging::log_info("Tables", &format!("{command:?}: {said}"));
@@ -9813,6 +9911,11 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TABLE_DELETE_ROWS => do_table_command(editor_backend::TableCommand::DeleteRows),
         ID_TABLE_DELETE_COLUMNS => do_table_command(editor_backend::TableCommand::DeleteColumns),
         ID_TABLE_DELETE_TABLE => do_table_command(editor_backend::TableCommand::DeleteTable),
+        ID_TABLE_MERGE..=ID_TABLE_SUM_LEFT => {
+            if let Some(command) = editor_backend::TableCommand::from_number((id - 1338) as i32) {
+                do_table_with_choices(hwnd, command);
+            }
+        }
         ID_INSERT_FOOTNOTE => do_insert_note(hwnd, false),
         ID_INSERT_DATETIME => do_insert_datetime(),
 

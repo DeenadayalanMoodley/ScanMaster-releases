@@ -56,24 +56,28 @@ function Saved { Command 1013; Start-Sleep -Seconds 1; return (Get-Content $doc 
 function Rows([string]$html) { return ([regex]::Matches($html, '<tr[\s>]')).Count }
 function Cells([string]$html) { return ([regex]::Matches($html, '<t[dh][\s>]')).Count }
 
-$proc = Start-Process "$dst\app\ScanMaster.exe" -ArgumentList "`"$doc`"" -PassThru
-try {
+function Launch {
+  $p = Start-Process "$dst\app\ScanMaster.exe" -ArgumentList "`"$doc`"" -PassThru
   # Hidden as soon as it appears, so that nothing typed meanwhile reaches the test copy.
+  $child = $null
   for ($i = 0; $i -lt 200; $i++) {
-    $early = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
     $child = Get-Process ScanMaster -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
     if ($child) { break }
     Start-Sleep -Milliseconds 100
   }
   if (-not $child) { throw 'no app window' }
-  $main = $child.MainWindowHandle
-  [TB]::ShowWindow($main, 6) | Out-Null   # minimise first: that hands the keyboard to another window
-  [TB]::ShowWindow($main, 0) | Out-Null
+  $script:main = $child.MainWindowHandle
+  [TB]::ShowWindow($script:main, 6) | Out-Null   # minimise first: that hands the keyboard to another window
+  [TB]::ShowWindow($script:main, 0) | Out-Null
   Start-Sleep -Seconds 8
-  $editor = [IntPtr]::Zero
-  foreach ($k in [TB]::Kids($main)) { if ([TB]::Cls($k) -like 'Qt6*QWindowIcon') { $editor = $k; break } }
-  if ($editor -eq [IntPtr]::Zero) { throw 'no editor window' }
+  $script:editor = [IntPtr]::Zero
+  foreach ($k in [TB]::Kids($script:main)) { if ([TB]::Cls($k) -like 'Qt6*QWindowIcon') { $script:editor = $k; break } }
+  if ($script:editor -eq [IntPtr]::Zero) { throw 'no editor window' }
+  return $p
+}
 
+$proc = Launch
+try {
   Command 1340                    # outside the table: says so, inserts nothing
   Key 0x27                        # Right: from the empty line above into the table
   Check 'cursor in a table that is still 2x2' ((Grid-Size) -eq '2x2') (Grid-Size)
@@ -110,6 +114,24 @@ try {
   Check 'table deleted' ((Grid-Size) -eq '(not in a table)') (Grid-Size)
   Command 1101
   Check 'Undo brings the table back with the cursor in it: 2x2' ((Grid-Size) -eq '2x2') (Grid-Size)
+  # Merge, alignment: the cursor is back in the header's first cell, in a 2x2 table.
+  Command 1346; Command 1354      # select the row the cursor is in, merge its cells
+  $html = Saved
+  Check 'merged cells are saved with a colspan' ($html -match 'colspan="2"') $html
+  Command 1101                    # undo the merge
+  Check 'one undo takes the merge back' (-not ((Saved) -match 'colspan'))
+  Command 1346; Command 1354      # merge again; the cursor is in the merged cell
+  Command 1360                    # align middle center
+  $html = Saved
+  Check 'merged and aligned: colspan, valign and text-align saved' ($html -match 'colspan="2"' -and $html -match 'valign="middle"' -and $html -match 'text-align:center') $html
+  Stop-Process -Id $proc.Id -Force
+  Start-Sleep -Seconds 2
+  $proc = Launch
+  Command 1340                    # outside the table: says so
+  Key 0x27
+  Check 'reopened: still a 2x2 table' ((Grid-Size) -eq '2x2') (Grid-Size)
+  $html = Saved
+  Check 'reopened: the merged cell and the alignment are still saved' ($html -match 'colspan="2"' -and $html -match 'valign="middle"') $html
 } finally {
   if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
   Get-Process ScanMaster -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst*" } | Stop-Process -Force

@@ -431,6 +431,15 @@ SMQH_API int32_t SMQH_CALL smqh_editor_move_cell(smqh_editor_t* editor, int32_t 
 // columns (14); the table (15). Returns the number of cells, rows or columns
 // removed, or -5 when the whole table went.
 SMQH_API int32_t SMQH_CALL smqh_editor_table_command(smqh_editor_t* editor, int32_t where);
+// The same with two numbers, for the commands that take them: merge cells
+// (16), split a cell into `a` columns and `b` rows (17), align cells (18-26),
+// header row on/off (27), convert the table to text (28; `a` is the separator:
+// 0 tabs, 1 paragraphs, 2 commas, 3 semicolons), convert the selected text to a
+// table (29; `a` the separator, `b` the columns when it is paragraphs), sort
+// (30; `a` the column or -1, `b` 1 descending + 2 numbers), move the rows up
+// (31) or down (32), sum the cells above (33) or to the left (34). Negative
+// results are refusals the app words (see TableCommand in editor_backend.rs).
+SMQH_API int32_t SMQH_CALL smqh_editor_table_action(smqh_editor_t* editor, int32_t where, int32_t a, int32_t b);
 SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);
