@@ -161,6 +161,12 @@ fn write_epub_with(doc: &Document, images: &[(String, String, &'static str)]) ->
         }
         let comments = crate::html::comments_section(doc, &doc.pages, &|page| format!("chapter{}.xhtml", page + 1));
         crate::html::end_marks();
+        let notes = crate::html::notes_section(doc);
+        if !notes.is_empty() {
+            zip.start_file(format!("OEBPS/{NOTES_FILE}"), deflated)?;
+            zip.write_all(build_notes_page(&notes, &doc.metadata.title, &doc.metadata.lang).as_bytes())?;
+            chapter_files.push(NOTES_FILE.to_string());
+        }
         if !comments.is_empty() {
             zip.start_file(format!("OEBPS/{COMMENTS_FILE}"), deflated)?;
             zip.write_all(build_comments_page(&comments, &doc.metadata.title, &doc.metadata.lang).as_bytes())?;
@@ -208,6 +214,17 @@ td, th { border: 1px solid #ccc; padding: 0.25em; }\n";
 
 /// The page listing the book's comments.
 const COMMENTS_FILE: &str = "comments.xhtml";
+/// The page listing the book's footnotes and endnotes.
+const NOTES_FILE: &str = "notes.xhtml";
+
+fn build_notes_page(section: &str, book_title: &str, lang: &str) -> String {
+    let lang = if lang.trim().is_empty() { "en" } else { lang.trim() };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{0}\" lang=\"{0}\">\n<head><meta charset=\"UTF-8\"/>\n<title>{1} — Notes</title>\n<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>\n</head><body>\n{section}</body></html>\n",
+        esc(lang),
+        esc(book_title)
+    )
+}
 
 fn build_comments_page(section: &str, book_title: &str, lang: &str) -> String {
     let lang = if lang.trim().is_empty() { "en" } else { lang.trim() };
@@ -252,31 +269,6 @@ fn lang_attrs(b: &Block) -> String {
 fn append_block(out: &mut String, b: &Block) {
     let la = lang_attrs(b);
     match b.block_kind {
-        BlockType::Heading => {
-            let htag = format!("h{}", crate::html::heading_level(b.level));
-            out.push_str(&format!("<{htag}{la}>"));
-            append_runs(out, &b.runs);
-            out.push_str(&format!("</{htag}>\n"));
-        }
-        BlockType::Quote => {
-            out.push_str(&format!("<blockquote{la}>"));
-            append_runs(out, &b.runs);
-            out.push_str("</blockquote>\n");
-        }
-        BlockType::Code => {
-            out.push_str(&format!("<pre{la}><code>"));
-            crate::html::append_runs_pre(out, &b.runs);
-            out.push_str("</code></pre>\n");
-        }
-        // The <ul>/<ol> around consecutive items comes from `append_blocks`.
-        BlockType::List => {
-            out.push_str(&format!("<li{la}>"));
-            append_runs(out, &b.runs);
-            out.push_str("</li>\n");
-        }
-        BlockType::Break => {
-            out.push_str("<hr/>\n");
-        }
         BlockType::Table if b.table_rows.is_some() => {
             out.push_str(&crate::html::table_open_tag(b, ""));
             crate::html::append_table_rows(out, b, append_block);
@@ -289,59 +281,13 @@ fn append_block(out: &mut String, b: &Block) {
             let packaged = b.image_path.as_deref().and_then(|key| PACKAGED_IMAGES.with(|m| m.borrow().get(key).cloned()));
             let alt = crate::html::image_alt_for_export(b);
             match packaged {
-                Some(path) => out.push_str(&format!("<p{la}><img src=\"{}\" alt=\"{}\"/></p>
-", esc_attr(&path), esc_attr(alt))),
-                None if !alt.trim().is_empty() => out.push_str(&format!("<p{la}>[Image: {}]</p>
-", esc(alt))),
+                Some(path) => out.push_str(&format!("<p{la}><img src=\"{}\" alt=\"{}\"/></p>\n", esc_attr(&path), esc_attr(alt))),
+                None if !alt.trim().is_empty() => out.push_str(&format!("<p{la}>[Image: {}]</p>\n", esc(alt))),
                 None => {}
             }
         }
-        _ => {
-            let align = match b.alignment.as_str() {
-                "center" => " style=\"text-align:center\"",
-                "right" => " style=\"text-align:right\"",
-                "justify" => " style=\"text-align:justify\"",
-                _ => "",
-            };
-            out.push_str(&format!("<p{align}{la}>"));
-            append_runs(out, &b.runs);
-            out.push_str("</p>\n");
-        }
-    }
-}
-
-fn append_runs(out: &mut String, runs: &[Run]) {
-    for r in runs {
-        // An equation as MathML (EPUB 3 reading systems and screen readers
-        // speak and navigate it).
-        if let Some(m) = r.math.as_deref().filter(|m| m.trim_start().starts_with("<math")).and_then(crate::safe_markup::safe_mathml) {
-            out.push_str(&m);
-            continue;
-        }
-        let mut t = esc(&r.text);
-        if r.bold {
-            t = format!("<strong>{t}</strong>");
-        }
-        if r.italic {
-            t = format!("<em>{t}</em>");
-        }
-        if r.underline {
-            t = format!("<u>{t}</u>");
-        }
-        if r.strikethrough {
-            t = format!("<s>{t}</s>");
-        }
-        if r.superscript {
-            t = format!("<sup>{t}</sup>");
-        }
-        if r.subscript {
-            t = format!("<sub>{t}</sub>");
-        }
-        if let Some(colour) = r.colour.as_deref().and_then(crate::safe_markup::css_colour) {
-            t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(&colour));
-        }
-        t = crate::html::mark_run(r, t);
-        out.push_str(&t);
+        // Everything else is written as it is in a web page: the same formatting, links, notes and so on.
+        _ => crate::html::append_block(out, b),
     }
 }
 
@@ -414,7 +360,7 @@ fn build_nav(chapters: &[String]) -> String {
     out.push_str("<head><title>Navigation</title></head><body>\n");
     out.push_str("<nav epub:type=\"toc\" id=\"toc\"><h1>Table of Contents</h1><ol>\n");
     for (i, c) in chapters.iter().enumerate() {
-        let label = if c == COMMENTS_FILE { "Comments".to_string() } else { format!("Page {}", i + 1) };
+        let label = if c == COMMENTS_FILE { "Comments".to_string() } else if c == NOTES_FILE { "Notes".to_string() } else { format!("Page {}", i + 1) };
         out.push_str(&format!("  <li><a href=\"{c}\">{label}</a></li>\n"));
     }
     out.push_str("</ol></nav></body></html>\n");
@@ -564,6 +510,7 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
     let mut pages: Vec<Page> = Vec::new();
     let mut spine_page_map: HashMap<String, i32> = HashMap::new();
     let mut comments = Vec::new();
+    let mut notes = Vec::new();
 
     for idref in &spine_itemrefs {
         let Some((href, _, _)) = id_to_item.get(idref.as_str()) else { continue };
@@ -578,7 +525,8 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
 
         let page_doc = crate::html::import_html(&xhtml, &title);
         comments.extend(page_doc.comments);
-        let mut page_blocks = page_doc.pages.into_iter().next().map(|p| p.blocks).unwrap_or_default();
+        notes.extend(page_doc.notes);
+        let mut page_blocks: Vec<Block> = page_doc.pages.into_iter().flat_map(|p| p.blocks).collect();
         if page_blocks.is_empty() {
             continue;
         }
@@ -629,6 +577,7 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
         image_data,
         table_of_contents: if toc.is_empty() { None } else { Some(toc) },
         comments,
+        notes,
         ..Default::default()
     })
 }

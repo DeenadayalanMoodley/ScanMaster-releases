@@ -226,7 +226,7 @@ fn import_html_page(html_path: &str, title: &str) -> Vec<Block> {
     let Ok(bytes) = std::fs::read(html_path) else { return Vec::new() };
     let html = String::from_utf8_lossy(&bytes);
     let doc = scanmaster_core::html::import_html(&html, title);
-    doc.pages.into_iter().next().map(|p| p.blocks).unwrap_or_default()
+    doc.pages.into_iter().flat_map(|p| p.blocks).collect()
 }
 
 fn find_hhc_file(temp_dir: &Path) -> Option<PathBuf> {

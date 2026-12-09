@@ -34,8 +34,10 @@ pub fn export_markdown(doc: &Document) -> String {
     let mut first = true;
     for page in &doc.pages {
         if !first {
+            // A page break: an HTML rule marked as one, which reads back as the break (a plain
+            // `---` is a thematic break, not a page).
             out.push('\n');
-            out.push_str("---\n\n");
+            out.push_str("<hr class=\"smx-page\" />\n\n");
         }
         first = false;
         let mut lists = ListState::default();
@@ -56,6 +58,14 @@ pub fn export_markdown(doc: &Document) -> String {
         }
     }
     MARKS.with(|m| *m.borrow_mut() = Marks::default());
+
+    // The footnotes and endnotes.
+    for n in &doc.notes {
+        let plain: Vec<Run> = n.runs.iter().map(|r| Run { note_ref: None, ..r.clone() }).collect();
+        let mut text = String::new();
+        append_inline(&mut text, &plain);
+        out.push_str(&format!("\n[^{}]: {}\n", note_label(&n.id), text.replace('\n', " ")));
+    }
 
     // The comments, as footnotes (each commented passage is followed by its
     // reference, `[^comment-1]`).
@@ -165,7 +175,22 @@ impl ListState {
 }
 
 fn append_block(out: &mut String, b: &Block) {
+    // Alignment, indentation, spacing, a named style or a language have no Markdown form: such a
+    // paragraph is written as HTML, which Markdown allows (and reads back).
+    if matches!(b.block_kind, BlockType::Heading | BlockType::Quote | BlockType::Paragraph) && crate::html::block_needs_html(b) {
+        crate::html::append_block(out, b);
+        out.push('\n');
+        return;
+    }
     match b.block_kind {
+        BlockType::Image => {
+            let alt = b.image_alt.as_deref().unwrap_or("").replace('[', "\\[").replace(']', "\\]");
+            match b.image_path.as_deref().filter(|p| !p.is_empty()) {
+                Some(path) => out.push_str(&format!("![{alt}]({})\n\n", path.replace(' ', "%20").replace('(', "%28").replace(')', "%29"))),
+                None if !alt.is_empty() => out.push_str(&format!("![{alt}]()\n\n")),
+                None => {}
+            }
+        }
         BlockType::Heading => {
             out.push_str(&"#".repeat(b.level.max(1) as usize));
             out.push(' ');
@@ -263,6 +288,11 @@ fn escape_leading_syntax(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(text)
 }
 
+/// A footnote label Markdown accepts (no spaces or brackets).
+fn note_label(id: &str) -> String {
+    id.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
 fn append_inline(out: &mut String, runs: &[Run]) {
     for r in runs {
         // An equation made from LaTeX goes back as LaTeX ($...$ or $$...$$);
@@ -272,12 +302,30 @@ fn append_inline(out: &mut String, runs: &[Run]) {
             out.push_str(&format!("{fence}{latex}{fence}"));
             continue;
         }
-        let mut t = r
-            .text
-            .replace('\\', "\\\\")
-            .replace('`', "\\`")
-            .replace('*', "\\*")
-            .replace('_', "\\_");
+        // An equation that is not LaTeX goes as its MathML, which Markdown allows inline and reads back.
+        if let Some(m) = r.math.as_deref().filter(|m| m.trim_start().starts_with("<math")).and_then(crate::safe_markup::safe_mathml) {
+            out.push_str(&m);
+            continue;
+        }
+        // A footnote or endnote reference: `[^label]`, with the note at the end (`[^label]: text`).
+        if let Some(id) = r.note_ref.as_deref().filter(|i| !i.is_empty()) {
+            out.push_str(&mark_run(r, format!("[^{}]", note_label(id))));
+            continue;
+        }
+        let mono = r.font_face.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("Courier New")) && !r.text.is_empty() && !r.text.contains('`') && !r.text.contains('\n');
+        let mut t = if mono {
+            format!("`{}`", r.text)
+        } else {
+            r.text
+                .replace('\\', "\\\\")
+                .replace('`', "\\`")
+                .replace('*', "\\*")
+                .replace('_', "\\_")
+                .replace('<', "\\<")
+                .replace('&', "\\&")
+                .replace('[', "\\[")
+                .replace(']', "\\]")
+        };
         t = if r.bold && r.italic {
             format!("***{t}***")
         } else if r.bold {
@@ -290,11 +338,40 @@ fn append_inline(out: &mut String, runs: &[Run]) {
         if r.strikethrough {
             t = format!("~~{t}~~");
         }
+        // What Markdown has no marks for goes in HTML, which Markdown allows inline.
+        let mut css = String::new();
+        if let Some(face) = r.font_face.as_deref().filter(|_| !mono).map(crate::safe_markup::css_font_name).filter(|f| !f.is_empty()) {
+            css.push_str(&format!("font-family:'{face}';"));
+        }
+        if let Some(size) = r.font_size.filter(|s| *s > 0) {
+            css.push_str(&format!("font-size:{}pt;", size as f64 / 2.0));
+        }
+        if let Some(c) = r.colour.as_deref().and_then(crate::safe_markup::css_colour) {
+            css.push_str(&format!("color:{c};"));
+        }
+        if let Some(c) = r.highlight.as_deref().and_then(crate::safe_markup::css_colour) {
+            css.push_str(&format!("background-color:{c};"));
+        }
+        let lang = r.lang.as_deref().filter(|l| !l.is_empty()).map(|l| format!(" lang=\"{}\"", crate::html::esc_attr(l))).unwrap_or_default();
+        if !css.is_empty() || !lang.is_empty() {
+            let style = if css.is_empty() { String::new() } else { format!(" style=\"{css}\"") };
+            t = format!("<span{style}{lang}>{t}</span>");
+        }
+        if r.underline {
+            t = format!("<u>{t}</u>");
+        }
         if r.superscript {
-            t = format!("^{t}^");
+            t = format!("<sup>{t}</sup>");
         }
         if r.subscript {
-            t = format!("~{t}~");
+            t = format!("<sub>{t}</sub>");
+        }
+        if let Some(cs) = r.char_style.as_deref().filter(|s| !s.is_empty()) {
+            t = format!("<span data-char-style=\"{}\">{t}</span>", crate::html::esc_attr(cs));
+        }
+        if let Some(url) = r.link.as_deref().and_then(crate::safe_markup::safe_href) {
+            let url = url.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
+            t = format!("[{t}]({url})");
         }
         t = mark_run(r, t);
         out.push_str(&t);
@@ -410,8 +487,44 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
     // Equations ($...$, $$...$$; OCR services and AI models write them in
     // LaTeX) become MathML, which the HTML importer keeps as equations. One
     // that can't be converted stays as its LaTeX text.
+    let (front, md) = split_front_matter(md);
     let md = latex_delimiters_to_dollars(md);
-    let parser = Parser::new_ext(&md, options).map(|event| match event {
+    // Footnote definitions come out of the text and go in as the document's notes; a reference
+    // becomes a marker run pointing at its note (the HTML importer reads both).
+    let mut events: Vec<Event> = Vec::new();
+    let mut note_html = String::new();
+    let mut numbers: Vec<String> = Vec::new();
+    {
+        let mut def: Option<(String, Vec<Event>)> = None;
+        for event in Parser::new_ext(&md, options) {
+            match event {
+                Event::Start(pulldown_cmark::Tag::FootnoteDefinition(label)) => def = Some((label.to_string(), Vec::new())),
+                Event::End(pulldown_cmark::TagEnd::FootnoteDefinition) => {
+                    if let Some((label, inner)) = def.take() {
+                        let mut h = String::new();
+                        html::push_html(&mut h, inner.into_iter());
+                        note_html.push_str(&format!("<div class=\"note\" data-note-id=\"{}\" data-kind=\"footnote\">{h}</div>\n", crate::html::esc_attr(&label)));
+                    }
+                }
+                Event::FootnoteReference(label) => {
+                    let label = label.to_string();
+                    let n = match numbers.iter().position(|l| *l == label) {
+                        Some(i) => i + 1,
+                        None => {
+                            numbers.push(label.clone());
+                            numbers.len()
+                        }
+                    };
+                    events.push(Event::InlineHtml(format!("<sup data-noteref=\"{}\">{n}</sup>", crate::html::esc_attr(&label)).into()));
+                }
+                other => match def.as_mut() {
+                    Some((_, inner)) => inner.push(other),
+                    None => events.push(other),
+                },
+            }
+        }
+    }
+    let parser = events.into_iter().map(|event| match event {
         Event::InlineMath(latex) | Event::DisplayMath(latex) if latex.trim().is_empty() => Event::Text(latex),
         Event::InlineMath(latex) => match crate::math::latex_to_mathml(&latex, false) {
             Ok(mathml) => Event::InlineHtml(mathml.into()),
@@ -425,8 +538,43 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
     });
     let mut html_out = String::new();
     html::push_html(&mut html_out, parser);
+    if !note_html.is_empty() {
+        html_out.push_str(&format!("<section class=\"notes\">{note_html}</section>"));
+    }
 
-    crate::html::import_html(&html_out, title)
+    let mut doc = crate::html::import_html(&html_out, title);
+    if let Some(t) = front.get("title").filter(|t| !t.is_empty()) {
+        doc.metadata.title = t.clone();
+    }
+    if let Some(a) = front.get("author") {
+        doc.metadata.author = a.clone();
+    }
+    doc
+}
+
+/// A leading `---` ... `---` block of `key: "value"` lines (what `export_markdown` writes, and what
+/// most Markdown tools call front matter): its title and author, and the Markdown after it. Without
+/// it, the closing `---` turned the line above into a heading.
+fn split_front_matter(md: &str) -> (std::collections::HashMap<String, String>, &str) {
+    let mut map = std::collections::HashMap::new();
+    let body = md.strip_prefix('\u{FEFF}').unwrap_or(md);
+    let Some(rest) = body.strip_prefix("---\n").or_else(|| body.strip_prefix("---\r\n")) else { return (map, md) };
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        let t = line.trim_end_matches(['\r', '\n']);
+        if t == "---" || t == "..." {
+            return (map, &rest[offset + line.len()..]);
+        }
+        let Some((k, v)) = t.split_once(':') else { return (std::collections::HashMap::new(), md) };
+        let v = v.trim();
+        let v = match v.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
+            Some(inner) => inner.replace("\\\"", "\""),
+            None => v.trim_matches('\'').to_string(),
+        };
+        map.insert(k.trim().to_ascii_lowercase(), v);
+        offset += line.len();
+    }
+    (std::collections::HashMap::new(), md)
 }
 
 /// `\(...\)` and `\[...\]` (Mathpix's math delimiters) as `$...$` and

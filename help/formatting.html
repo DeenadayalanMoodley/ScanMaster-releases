@@ -36,6 +36,7 @@
 <li><a href="#headings-and-styles">Headings and styles</a></li>
 <li><a href="#character-styles-speakers-in-a-dialogue">Character styles — speakers in a dialogue</a></li>
 <li><a href="#lists">Lists</a></li>
+<li><a href="#what-each-format-keeps">What each file format keeps</a></li>
 <li><a href="#tables">Tables</a><ul>
 <li><a href="#adding-rows-and-columns">Adding rows, columns and cells</a></li>
 <li><a href="#the-table-menu">The Table menu</a></li>
@@ -159,6 +160,11 @@ Character styles are kept when you save as a Scan Master document (.smdx), Word 
 level. This holds in .smdx, Word (.docx), HTML, EPUB and Markdown. Plain text (.txt) and
 RTF have no list of their own, so each item is written with its bullet or number in front of it, indented
 by level. Markdown cannot say a list is lettered or in Roman numerals, so those come back as plain numbers.</p>
+
+<h2 id="what-each-format-keeps">What each file format keeps</h2>
+<p>Scan Master document (.smdx), Word (.docx), HTML and EPUB keep headings, lists, bold, italic, underline, strikethrough, super and subscript, links, tables, pictures with their descriptions, footnotes, page breaks, named and character styles, alignment, indentation, spacing and equations. Word also keeps headers and footers; HTML and EPUB do not have page headers and footers, so they are left out.</p>
+<p>Markdown keeps the same, except that it has no place for comments, headers and footers, or the picture itself (the description and its position are kept, not the image file), and lettered or Roman-numeral lists come back as numbered lists. Plain text keeps the words, list markers and page breaks only.</p>
+<p>Fonts, sizes, colours, highlight, indentation and line spacing are not yet carried by the editor, so a document you open and save from the editor loses them even in formats that could hold them.</p>
 
 <h2 id="tables">Tables</h2>
 <ol>

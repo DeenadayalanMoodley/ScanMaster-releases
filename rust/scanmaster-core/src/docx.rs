@@ -99,7 +99,13 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, DocxError> {
     prepare_write_marks(doc);
     WRITE_LINKS.with(|l| l.borrow_mut().clear());
     assign_lists(doc);
-    let document_xml = build_document_xml(doc, &footnote_ids, &endnote_ids);
+    WRITE_MEDIA.with(|m| *m.borrow_mut() = WriteMedia { bytes: doc.image_data.clone(), used: Vec::new() });
+    // Headers and footers are parts of their own, which the section properties point at.
+    let hf = build_header_footer_parts(&doc.header_footer)?;
+    let sect = build_sect_pr(doc, &hf);
+    let document_xml = build_document_xml(doc, &footnote_ids, &endnote_ids, &sect);
+    let media = WRITE_MEDIA.with(|m| std::mem::take(&mut m.borrow_mut().used));
+    WRITE_MEDIA.with(|m| *m.borrow_mut() = WriteMedia::default());
     let numbering_xml = WRITE_LISTS.with(|l| {
         let l = l.borrow();
         (!l.defs.is_empty()).then(|| build_numbering_xml(&l))
@@ -110,9 +116,48 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, DocxError> {
     let document_xml = document_xml?;
     let styles_xml = build_styles_xml(&doc.styles)?;
     let core_xml = build_core_props_xml(&doc.metadata)?;
-    let content_types = content_types_xml(has_footnotes, has_endnotes, has_comments, numbering_xml.is_some());
+    let settings_xml = doc.header_footer.different_even.then(|| {
+        format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="{W_NS}"><w:evenAndOddHeaders/></w:settings>"#)
+    });
+    // What the parts above add to the package: content types and relationships.
+    let mut extra_types = String::new();
+    let mut extra_rels = String::new();
+    for ext in media.iter().map(|m| m.ext.as_str()).collect::<std::collections::BTreeSet<_>>() {
+        let mime = match ext {
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            "webp" => "image/webp",
+            _ => "image/png",
+        };
+        extra_types.push_str(&format!(r#"<Default Extension="{ext}" ContentType="{mime}"/>"#));
+    }
+    for m in &media {
+        extra_rels.push_str(&format!(
+            r#"<Relationship Id="{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="{}"/>"#,
+            m.rid, m.target
+        ));
+    }
+    for p in &hf {
+        extra_types.push_str(&format!(
+            r#"<Override PartName="/word/{}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{}+xml"/>"#,
+            p.file,
+            if p.header { "header" } else { "footer" }
+        ));
+        extra_rels.push_str(&format!(
+            r#"<Relationship Id="{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{}" Target="{}"/>"#,
+            p.rid,
+            if p.header { "header" } else { "footer" },
+            p.file
+        ));
+    }
+    if settings_xml.is_some() {
+        extra_types.push_str(r#"<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>"#);
+        extra_rels.push_str(r#"<Relationship Id="rIdSettings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>"#);
+    }
+    let content_types = content_types_xml(has_footnotes, has_endnotes, has_comments, numbering_xml.is_some(), &extra_types);
     let root_rels = root_rels_xml();
-    let document_rels = document_rels_xml(has_footnotes, has_endnotes, has_comments, numbering_xml.is_some(), &links);
+    let document_rels = document_rels_xml(has_footnotes, has_endnotes, has_comments, numbering_xml.is_some(), &links, &extra_rels);
 
     let mut zip_buf = Cursor::new(Vec::new());
     {
@@ -141,6 +186,18 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, DocxError> {
         if let Some(xml) = &numbering_xml {
             zip.start_file("word/numbering.xml", options)?;
             zip.write_all(xml.as_bytes())?;
+        }
+        for p in &hf {
+            zip.start_file(format!("word/{}", p.file), options)?;
+            zip.write_all(&p.xml)?;
+        }
+        if let Some(xml) = &settings_xml {
+            zip.start_file("word/settings.xml", options)?;
+            zip.write_all(xml.as_bytes())?;
+        }
+        for m in &media {
+            zip.start_file(format!("word/{}", m.target), options)?;
+            zip.write_all(&m.bytes)?;
         }
         if has_footnotes {
             let xml = build_notes_xml("footnotes", &footnote_ids, &notes_by_id)?;
@@ -200,6 +257,18 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
             .unwrap_or_default();
     });
     READ_LIST_SEEN.with(|m| m.borrow_mut().clear());
+    READ_NOTE_COUNT.with(|c| c.set((0, 0)));
+    READ_STYLE_NAMES.with(|m| {
+        *m.borrow_mut() = styles_bytes
+            .as_deref()
+            .and_then(|b| crate::xmltree::parse(b).ok())
+            .map(|root| {
+                root.children_named("style")
+                    .filter_map(|st| Some((st.attr("w:styleId")?.to_string(), st.child("name")?.attr("w:val")?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+    });
     let comments = read_comments(
         read_zip_entry(&mut zip, "word/comments.xml").as_deref(),
         read_zip_entry(&mut zip, "word/commentsExtended.xml").as_deref(),
@@ -284,7 +353,14 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
     READ_LINKS.with(|l| l.borrow_mut().clear());
     READ_NUMBERING.with(|m| m.borrow_mut().clear());
     READ_STYLE_NUM.with(|m| m.borrow_mut().clear());
+    READ_STYLE_NAMES.with(|m| m.borrow_mut().clear());
 
+    // Footnotes and endnotes, headers and footers, the page's size and margins.
+    let notes: Vec<Note> = [("word/footnotes.xml", "footnote", "fn"), ("word/endnotes.xml", "endnote", "en")]
+        .iter()
+        .flat_map(|(path, kind, prefix)| read_notes(read_zip_entry(&mut zip, path).as_deref(), kind, prefix))
+        .collect();
+    let (header_footer, page_layout) = read_section(&mut zip, body);
     let mut merged_styles = crate::builtin_styles::create_default();
     if let Some(styles_bytes) = &styles_bytes {
         let styles_root = crate::xmltree::parse(styles_bytes)?;
@@ -329,8 +405,105 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
         pages,
         image_data,
         comments,
+        notes,
+        header_footer,
+        page_layout,
         ..Default::default()
     })
+}
+
+/// The notes of `word/footnotes.xml` / `word/endnotes.xml` (their separators left out), with ids
+/// `fn1`, `en1`, ... that the references in the text carry.
+fn read_notes(bytes: Option<&[u8]>, kind: &str, prefix: &str) -> Vec<Note> {
+    let Some(root) = bytes.and_then(|b| crate::xmltree::parse(b).ok()) else { return Vec::new() };
+    let mut out = Vec::new();
+    for n in root.children.iter().filter(|c| c.name == "footnote" || c.name == "endnote") {
+        if n.attr("w:type").is_some_and(|t| t != "normal") {
+            continue;
+        }
+        let Some(id) = n.attr("w:id").and_then(|v| v.parse::<i32>().ok()).filter(|i| *i > 0) else { continue };
+        let mut runs: Vec<Run> = Vec::new();
+        for p in n.children_named("p") {
+            for r in paragraph_runs(p) {
+                if r.child("footnoteRef").is_some() || r.child("endnoteRef").is_some() {
+                    continue;
+                }
+                runs.extend(convert_run(r));
+            }
+        }
+        if let Some(first) = runs.first_mut() {
+            first.text = first.text.trim_start().to_string();
+        }
+        runs.retain(|r| !r.text.is_empty());
+        out.push(Note { id: format!("{prefix}{id}"), kind: kind.to_string(), runs });
+    }
+    out
+}
+
+/// Headers, footers and page set-up from the body's section properties.
+fn read_section<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, body: &XmlNode) -> (HeaderFooter, PageLayout) {
+    let mut hf = HeaderFooter::default();
+    let mut layout = PageLayout::default();
+    let Some(sect) = body.child("sectPr") else { return (hf, layout) };
+    let rels: HashMap<String, String> = read_zip_entry(zip, "word/_rels/document.xml.rels")
+        .and_then(|b| crate::xmltree::parse(&b).ok())
+        .map(|root| {
+            root.children_named("Relationship")
+                .filter_map(|r| Some((r.attr("Id")?.to_string(), r.attr("Target")?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut part = |reference: &XmlNode| -> Vec<Block> {
+        let Some(target) = reference.attr("r:id").and_then(|id| rels.get(id)) else { return Vec::new() };
+        let path = match target.strip_prefix('/') {
+            Some(abs) => abs.to_string(),
+            None => format!("word/{target}"),
+        };
+        let Some(root) = read_zip_entry(zip, &path).and_then(|b| crate::xmltree::parse(&b).ok()) else { return Vec::new() };
+        root.children_named("p").filter_map(convert_paragraph).flat_map(split_block_at_line_breaks).collect()
+    };
+    for r in sect.children_named("headerReference") {
+        match r.attr("w:type").unwrap_or("default") {
+            "first" => hf.first_header = part(r),
+            "even" => hf.even_header = part(r),
+            _ => hf.header = part(r),
+        }
+    }
+    for r in sect.children_named("footerReference") {
+        match r.attr("w:type").unwrap_or("default") {
+            "first" => hf.first_footer = part(r),
+            "even" => hf.even_footer = part(r),
+            _ => hf.footer = part(r),
+        }
+    }
+    hf.different_first = sect.child("titlePg").is_some_and(|t| t.attr("w:val").is_none_or(|v| v != "0" && v != "false"));
+    hf.different_even = read_zip_entry(zip, "word/settings.xml")
+        .and_then(|b| crate::xmltree::parse(&b).ok())
+        .is_some_and(|s| s.child("evenAndOddHeaders").is_some());
+    let num = |n: Option<&XmlNode>, k: &str| n.and_then(|e| e.attr(k)).and_then(|v| v.parse::<i32>().ok());
+    if let Some(sz) = sect.child("pgSz") {
+        let (w, h) = (num(Some(sz), "w:w").unwrap_or(layout.width), num(Some(sz), "w:h").unwrap_or(layout.height));
+        layout.landscape = sz.attr("w:orient") == Some("landscape");
+        // The width and height are stored for portrait; landscape swaps them.
+        (layout.width, layout.height) = if layout.landscape && w > h { (h, w) } else { (w, h) };
+        if (layout.width, layout.height) != (11906, 16838) {
+            layout.paper_size = "Custom".to_string();
+        }
+    }
+    if let Some(m) = sect.child("pgMar") {
+        layout.margin_top = num(Some(m), "w:top").unwrap_or(layout.margin_top);
+        layout.margin_bottom = num(Some(m), "w:bottom").unwrap_or(layout.margin_bottom);
+        layout.margin_left = num(Some(m), "w:left").unwrap_or(layout.margin_left);
+        layout.margin_right = num(Some(m), "w:right").unwrap_or(layout.margin_right);
+        layout.gutter = num(Some(m), "w:gutter").unwrap_or(0);
+        hf.header_distance = num(Some(m), "w:header").unwrap_or(hf.header_distance);
+        hf.footer_distance = num(Some(m), "w:footer").unwrap_or(hf.footer_distance);
+    }
+    if let Some(c) = sect.child("cols") {
+        layout.columns = num(Some(c), "w:num").unwrap_or(1).max(1);
+        layout.column_gap = num(Some(c), "w:space").unwrap_or(layout.column_gap);
+    }
+    (hf, layout)
 }
 
 fn most_common_block_lang(pages: &[Page]) -> Option<String> {
@@ -720,6 +893,7 @@ fn build_document_xml(
     doc: &Document,
     footnote_ids: &HashMap<String, i32>,
     endnote_ids: &HashMap<String, i32>,
+    sect_pr: &str,
 ) -> std::io::Result<Vec<u8>> {
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), Some("yes"))))?;
@@ -729,6 +903,7 @@ fn build_document_xml(
         .with_attribute(("xmlns:w", W_NS))
         .with_attribute(("xmlns:m", M_NS))
         .with_attribute(("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"))
+        .with_attribute(("xmlns:wp", "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"))
         .write_inner_content(|w| {
             let mut wrote_any = false;
             w.create_element("w:body").write_inner_content(|w| {
@@ -748,12 +923,161 @@ fn build_document_xml(
                 if !wrote_any {
                     w.create_element("w:p").write_empty()?;
                 }
+                w.get_mut().write_all(sect_pr.as_bytes())?;
                 Ok(())
             })?;
             Ok(())
         })?;
 
     Ok(writer.into_inner().into_inner())
+}
+
+// ---------------------------------------------------------------------------
+// Pictures, headers and footers - export
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct WriteMedia {
+    /// The document's pictures by key (`Document::image_data`).
+    bytes: HashMap<String, Vec<u8>>,
+    used: Vec<MediaPart>,
+}
+
+struct MediaPart {
+    key: String,
+    rid: String,
+    /// Path inside `word/` (`media/image1.png`).
+    target: String,
+    ext: String,
+    bytes: Vec<u8>,
+}
+
+fn image_extension(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0xFF, 0xD8, ..] => "jpeg",
+        [b'G', b'I', b'F', ..] => "gif",
+        [b'B', b'M', ..] => "bmp",
+        [b'R', b'I', b'F', b'F', ..] => "webp",
+        _ => "png",
+    }
+}
+
+/// A picture as an inline drawing in its own paragraph, with its description as the alternative
+/// text. `false` when the picture has no bytes to embed (the caller writes its description as text).
+fn write_picture<W: std::io::Write>(writer: &mut Writer<W>, block: &Block) -> std::io::Result<bool> {
+    let Some(key) = block.image_path.as_deref() else { return Ok(false) };
+    let found = WRITE_MEDIA.with(|m| {
+        let mut m = m.borrow_mut();
+        if let Some(p) = m.used.iter().find(|p| p.key == key) {
+            return Some((p.rid.clone(), p.bytes.clone()));
+        }
+        let bytes = m.bytes.get(key)?.clone();
+        let n = m.used.len() + 1;
+        let ext = image_extension(&bytes).to_string();
+        let rid = format!("rIdImg{n}");
+        m.used.push(MediaPart { key: key.to_string(), rid: rid.clone(), target: format!("media/image{n}.{ext}"), ext, bytes: bytes.clone() });
+        Some((rid, bytes))
+    });
+    let Some((rid, bytes)) = found else { return Ok(false) };
+    // Size in pixels (96 dpi) -> EMU.
+    let (w_px, h_px) = match (block.image_width, block.image_height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+        _ => image::ImageReader::new(Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()
+            .and_then(|r| r.into_dimensions().ok())
+            .map(|(w, h)| (w as i32, h as i32))
+            .unwrap_or((300, 200)),
+    };
+    let (cx, cy) = (i64::from(w_px.max(1)) * 9525, i64::from(h_px.max(1)) * 9525);
+    let n = WRITE_MEDIA.with(|m| m.borrow().used.iter().position(|p| p.rid == rid).unwrap_or(0) + 1);
+    let alt = esc_xml(block.image_alt.as_deref().unwrap_or(""));
+    let xml = format!(
+        r#"<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{n}" name="Picture {n}" descr="{alt}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{n}" name="image{n}" descr="{alt}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    writer.get_mut().write_all(xml.as_bytes())?;
+    Ok(true)
+}
+
+fn esc_xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+struct HfPart {
+    header: bool,
+    /// "default", "first" or "even".
+    kind: &'static str,
+    rid: String,
+    file: String,
+    xml: Vec<u8>,
+}
+
+fn build_header_footer_parts(hf: &HeaderFooter) -> std::io::Result<Vec<HfPart>> {
+    let mut parts = Vec::new();
+    let mut add = |header: bool, kind: &'static str, blocks: &[Block], parts: &mut Vec<HfPart>| -> std::io::Result<()> {
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        let n = parts.len() + 1;
+        let tag = if header { "w:hdr" } else { "w:ftr" };
+        let mut writer = Writer::new(Cursor::new(Vec::new()));
+        writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), Some("yes"))))?;
+        let none = HashMap::new();
+        writer
+            .create_element(tag)
+            .with_attribute(("xmlns:w", W_NS))
+            .with_attribute(("xmlns:m", M_NS))
+            .with_attribute(("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"))
+            .write_inner_content(|w| {
+                for b in blocks {
+                    write_block(w, b, &none, &none)?;
+                }
+                Ok(())
+            })?;
+        parts.push(HfPart {
+            header,
+            kind,
+            rid: format!("rIdHf{n}"),
+            file: format!("{}{n}.xml", if header { "header" } else { "footer" }),
+            xml: writer.into_inner().into_inner(),
+        });
+        Ok(())
+    };
+    add(true, "default", &hf.header, &mut parts)?;
+    add(true, "first", &hf.first_header, &mut parts)?;
+    add(true, "even", &hf.even_header, &mut parts)?;
+    add(false, "default", &hf.footer, &mut parts)?;
+    add(false, "first", &hf.first_footer, &mut parts)?;
+    add(false, "even", &hf.even_footer, &mut parts)?;
+    Ok(parts)
+}
+
+/// The section properties: header and footer parts, page size and margins, columns.
+fn build_sect_pr(doc: &Document, parts: &[HfPart]) -> String {
+    let l = &doc.page_layout;
+    let hf = &doc.header_footer;
+    let mut x = String::from("<w:sectPr>");
+    for p in parts.iter().filter(|p| p.header) {
+        x.push_str(&format!(r#"<w:headerReference w:type="{}" r:id="{}"/>"#, p.kind, p.rid));
+    }
+    for p in parts.iter().filter(|p| !p.header) {
+        x.push_str(&format!(r#"<w:footerReference w:type="{}" r:id="{}"/>"#, p.kind, p.rid));
+    }
+    let (w, h) = if l.landscape && l.width < l.height { (l.height, l.width) } else { (l.width, l.height) };
+    let orient = if l.landscape { r#" w:orient="landscape""# } else { "" };
+    x.push_str(&format!(r#"<w:pgSz w:w="{w}" w:h="{h}"{orient}/>"#));
+    x.push_str(&format!(
+        r#"<w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/>"#,
+        l.margin_top, l.margin_right, l.margin_bottom, l.margin_left, hf.header_distance, hf.footer_distance, l.gutter
+    ));
+    if l.columns > 1 {
+        x.push_str(&format!(r#"<w:cols w:num="{}" w:space="{}"/>"#, l.columns, l.column_gap));
+    }
+    if hf.different_first {
+        x.push_str("<w:titlePg/>");
+    }
+    x.push_str("</w:sectPr>");
+    x
 }
 
 fn write_block<W: std::io::Write>(
@@ -769,6 +1093,7 @@ fn write_block<W: std::io::Write>(
         BlockType::List => write_list_paragraph(writer, block, footnote_ids, endnote_ids)?,
         BlockType::Table if block.table_rows.is_some() => write_table(writer, block, footnote_ids, endnote_ids)?,
         BlockType::Break => write_page_break(writer)?,
+        BlockType::Image if write_picture(writer, block)? => {}
         BlockType::Image => {
             writer.create_element("w:p").write_inner_content(|w| {
                 w.create_element("w:r").write_inner_content(|w| {
@@ -843,6 +1168,10 @@ fn write_paragraph_properties<W: std::io::Write>(writer: &mut Writer<W>, block: 
         format!("Heading{}", block.level)
     } else if is_list && block.style == "Normal" {
         "ListParagraph".to_string()
+    } else if block.block_kind == BlockType::Quote && matches!(block.style.as_str(), "Normal" | "") {
+        "Quote".to_string()
+    } else if block.block_kind == BlockType::Code && matches!(block.style.as_str(), "Normal" | "") {
+        "Code".to_string()
     } else {
         block.style.replace(' ', "")
     };
@@ -859,13 +1188,17 @@ fn write_paragraph_properties<W: std::io::Write>(writer: &mut Writer<W>, block: 
             })?;
         }
 
-        if block.space_before != 0 || block.space_after != 0 {
+        if block.space_before != 0 || block.space_after != 0 || block.line_spacing > 0 {
             let mut attrs = Vec::new();
             if block.space_before > 0 {
                 attrs.push(("w:before".to_string(), block.space_before.to_string()));
             }
             if block.space_after > 0 {
                 attrs.push(("w:after".to_string(), block.space_after.to_string()));
+            }
+            if block.line_spacing > 0 {
+                attrs.push(("w:line".to_string(), block.line_spacing.to_string()));
+                attrs.push(("w:lineRule".to_string(), "auto".to_string()));
             }
             w.create_element("w:spacing").with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str()))).write_empty()?;
         }
@@ -952,11 +1285,16 @@ fn write_run<W: std::io::Write>(
             || r.subscript
             || r.font_face.is_some()
             || r.font_size.is_some()
-            || r.colour.is_some();
+            || r.colour.is_some()
+            || r.highlight.is_some();
         if has_rpr {
+            // Schema order: rStyle, rFonts, b, i, strike, color, sz, shd, u, vertAlign, lang.
             w.create_element("w:rPr").write_inner_content(|w| {
                 if let Some(cs) = &r.char_style {
                     w.create_element("w:rStyle").with_attribute(("w:val", cs.replace(' ', "").as_str())).write_empty()?;
+                }
+                if let Some(face) = &r.font_face {
+                    w.create_element("w:rFonts").with_attributes([("w:ascii", face.as_str()), ("w:hAnsi", face.as_str()), ("w:cs", face.as_str())]).write_empty()?;
                 }
                 if r.bold {
                     w.create_element("w:b").write_empty()?;
@@ -964,26 +1302,26 @@ fn write_run<W: std::io::Write>(
                 if r.italic {
                     w.create_element("w:i").write_empty()?;
                 }
-                if r.underline {
-                    w.create_element("w:u").with_attribute(("w:val", "single")).write_empty()?;
-                }
                 if r.strikethrough {
                     w.create_element("w:strike").write_empty()?;
+                }
+                if let Some(colour) = &r.colour {
+                    w.create_element("w:color").with_attribute(("w:val", colour.trim_start_matches('#'))).write_empty()?;
+                }
+                if let Some(size) = r.font_size {
+                    w.create_element("w:sz").with_attribute(("w:val", size.to_string().as_str())).write_empty()?;
+                }
+                if let Some(fill) = r.highlight.as_deref().map(|h| h.trim_start_matches('#')).filter(|h| h.len() == 6) {
+                    w.create_element("w:shd").with_attributes([("w:val", "clear"), ("w:color", "auto"), ("w:fill", fill)]).write_empty()?;
+                }
+                if r.underline {
+                    w.create_element("w:u").with_attribute(("w:val", "single")).write_empty()?;
                 }
                 if r.superscript {
                     w.create_element("w:vertAlign").with_attribute(("w:val", "superscript")).write_empty()?;
                 }
                 if r.subscript {
                     w.create_element("w:vertAlign").with_attribute(("w:val", "subscript")).write_empty()?;
-                }
-                if let Some(face) = &r.font_face {
-                    w.create_element("w:rFonts").with_attribute(("w:ascii", face.as_str())).write_empty()?;
-                }
-                if let Some(size) = r.font_size {
-                    w.create_element("w:sz").with_attribute(("w:val", size.to_string().as_str())).write_empty()?;
-                }
-                if let Some(colour) = &r.colour {
-                    w.create_element("w:color").with_attribute(("w:val", colour.trim_start_matches('#'))).write_empty()?;
                 }
                 if let Some(lang) = lang {
                     w.create_element("w:lang").with_attribute(("w:val", lang)).write_empty()?;
@@ -1160,6 +1498,12 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
     } else if style_id == "Quote" || style_id == "BlockText" {
         kind = BlockType::Quote;
         style = "Quote".to_string();
+    } else if style_id == "Code" {
+        kind = BlockType::Code;
+        style = "Code".to_string();
+    } else if let Some(name) = READ_STYLE_NAMES.with(|m| m.borrow().get(style_id).cloned()) {
+        // Word's style ids drop the spaces of the style's name ("Speaker1" is "Speaker 1").
+        style = name;
     }
 
     // A list item: numbered by a numbering definition, its own or its style's.
@@ -1261,6 +1605,10 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
         indent_first: parse_twips(ind.and_then(|i| i.attr("w:firstLine"))),
         space_before: parse_twips(spacing.and_then(|s| s.attr("w:before"))),
         space_after: parse_twips(spacing.and_then(|s| s.attr("w:after"))),
+        line_spacing: match spacing.map(|s| (s.attr("w:line"), s.attr("w:lineRule"))) {
+            Some((Some(v), None | Some("auto"))) => v.parse().unwrap_or(0),
+            _ => 0,
+        },
         runs,
         lang,
         is_ordered: list.as_ref().is_some_and(|l| l.0),
@@ -1277,6 +1625,20 @@ fn convert_run(run_el: &XmlNode) -> Option<Run> {
     // two lines separated by a line break were glued into one word
     // ("TEXTPAGE") - confirmed live on a Mathpix-generated DOCX.
     let mut text = String::new();
+    // A reference to a footnote or endnote: its number, as a note marker.
+    if let Some(r) = run_el.child("footnoteReference").map(|r| (r, "fn", 0)).or_else(|| run_el.child("endnoteReference").map(|r| (r, "en", 1))) {
+        if let Some(id) = r.0.attr("w:id") {
+            let n = READ_NOTE_COUNT.with(|c| {
+                let mut v = c.get();
+                let slot = if r.2 == 0 { &mut v.0 } else { &mut v.1 };
+                *slot += 1;
+                let n = *slot;
+                c.set(v);
+                n
+            });
+            return Some(Run { text: n.to_string(), superscript: true, note_ref: Some(format!("{}{id}", r.1)), ..Default::default() });
+        }
+    }
     for c in &run_el.children {
         match c.name.as_str() {
             "t" => text.push_str(&c.text),
@@ -1308,7 +1670,39 @@ fn convert_run(run_el: &XmlNode) -> Option<Run> {
             Some(format!("#{c}"))
         }
     });
-    let char_style = rpr.and_then(|r| r.child("rStyle")).and_then(|s| s.attr("w:val")).map(str::to_string);
+    let char_style = rpr
+        .and_then(|r| r.child("rStyle"))
+        .and_then(|s| s.attr("w:val"))
+        .map(|id| READ_STYLE_NAMES.with(|m| m.borrow().get(id).cloned()).unwrap_or_else(|| id.to_string()));
+    let highlight = rpr
+        .and_then(|r| r.child("shd"))
+        .and_then(|s| s.attr("w:fill"))
+        .filter(|f| f.len() == 6 && f.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|f| format!("#{}", f.to_ascii_uppercase()))
+        .or_else(|| {
+            rpr.and_then(|r| r.child("highlight")).and_then(|h| h.attr("w:val")).and_then(|name| {
+                Some(match name {
+                    "yellow" => "#FFFF00",
+                    "green" => "#00FF00",
+                    "cyan" => "#00FFFF",
+                    "magenta" => "#FF00FF",
+                    "blue" => "#0000FF",
+                    "red" => "#FF0000",
+                    "darkBlue" => "#000080",
+                    "darkCyan" => "#008080",
+                    "darkGreen" => "#008000",
+                    "darkMagenta" => "#800080",
+                    "darkRed" => "#800000",
+                    "darkYellow" => "#808000",
+                    "darkGray" => "#808080",
+                    "lightGray" => "#C0C0C0",
+                    "black" => "#000000",
+                    "white" => "#FFFFFF",
+                    _ => return None,
+                })
+                .map(str::to_string)
+            })
+        });
     let lang = rpr.and_then(|r| r.child("lang")).and_then(|l| l.attr("w:val")).map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
 
     Some(Run {
@@ -1323,6 +1717,7 @@ fn convert_run(run_el: &XmlNode) -> Option<Run> {
         font_face: face,
         font_size: size,
         colour: color,
+        highlight,
         lang,
         ..Default::default()
     })
@@ -1471,8 +1866,8 @@ fn parse_twips(v: Option<&str>) -> i32 {
 // Package-level parts: [Content_Types].xml, _rels, docProps/core.xml
 // ---------------------------------------------------------------------------
 
-fn content_types_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool, has_numbering: bool) -> String {
-    let mut overrides = String::new();
+fn content_types_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool, has_numbering: bool, extra: &str) -> String {
+    let mut overrides = String::from(extra);
     overrides.push_str(r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#);
     overrides.push_str(r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#);
     overrides.push_str(r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#);
@@ -1498,8 +1893,8 @@ fn root_rels_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>"#.to_string()
 }
 
-fn document_rels_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool, has_numbering: bool, links: &[String]) -> String {
-    let mut rels = String::new();
+fn document_rels_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool, has_numbering: bool, links: &[String], extra: &str) -> String {
+    let mut rels = String::from(extra);
     rels.push_str(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#);
     let mut next_id = 2;
     if has_numbering {
@@ -1598,6 +1993,11 @@ thread_local! {
     static READ_LINKS: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
     static WRITE_MARKS: std::cell::RefCell<WriteMarks> = std::cell::RefCell::new(WriteMarks::default());
     static WRITE_LISTS: std::cell::RefCell<WriteLists> = std::cell::RefCell::new(WriteLists::default());
+    static WRITE_MEDIA: std::cell::RefCell<WriteMedia> = std::cell::RefCell::new(WriteMedia::default());
+    /// Style id -> name (`Speaker1` -> `Speaker 1`), while reading.
+    static READ_STYLE_NAMES: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
+    /// Footnote and endnote references met so far, for their visible numbers, while reading.
+    static READ_NOTE_COUNT: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
     /// `word/numbering.xml` while reading: numId -> its nine levels.
     static READ_NUMBERING: std::cell::RefCell<HashMap<String, Vec<NumLevel>>> = std::cell::RefCell::new(HashMap::new());
     /// Paragraph styles that carry their own numbering (Word's "List Bullet"): style id -> (numId, ilvl).

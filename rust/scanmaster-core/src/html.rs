@@ -227,15 +227,24 @@ fn render_html_pages(doc: &Document, pages: &[Page]) -> String {
     out.push_str("<meta charset=\"UTF-8\" />\n");
     out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n");
     out.push_str(&format!("<title>{}</title>\n", esc(&doc.metadata.title)));
+    for (name, value) in [("author", &doc.metadata.author), ("subject", &doc.metadata.subject), ("keywords", &doc.metadata.keywords), ("description", &doc.metadata.description)] {
+        if !value.trim().is_empty() {
+            out.push_str(&format!("<meta name=\"{name}\" content=\"{}\" />\n", esc_attr(value)));
+        }
+    }
     out.push_str("<style>\n");
     out.push_str(&css_styles(&doc.styles));
     out.push_str("</style>\n");
     out.push_str("</head><body>\n");
 
-    for page in pages {
+    for (i, page) in pages.iter().enumerate() {
+        if i > 0 {
+            out.push_str("<hr class=\"smx-page\" />\n");
+        }
         out.push_str("<!-- page -->\n");
         append_blocks(&mut out, &page.blocks, append_block);
     }
+    out.push_str(&notes_section(doc));
     out.push_str(&comments_section(doc, pages, &|_| String::new()));
 
     out.push_str("</body></html>\n");
@@ -512,7 +521,7 @@ pub(crate) fn heading_level(level: i32) -> i32 {
     level.clamp(1, 6)
 }
 
-fn append_block(out: &mut String, b: &Block) {
+pub(crate) fn append_block(out: &mut String, b: &Block) {
     match b.block_kind {
         BlockType::Heading => {
             let htag = format!("h{}", heading_level(b.level));
@@ -556,17 +565,17 @@ fn append_block(out: &mut String, b: &Block) {
         _ => {
             // Paragraph (also the fallback for Image/Table-without-rows,
             // matching the C# switch's own `default:` behavior).
-            let align = match b.alignment.as_str() {
-                "center" => " style=\"text-align:center\"",
-                "right" => " style=\"text-align:right\"",
-                "justify" => " style=\"text-align:justify\"",
-                _ => "",
-            };
-            out.push_str(&format!("<p{align}{}>", style_attr(b)));
+            out.push_str(&format!("<p{}>", style_attr(b)));
             append_runs(out, &b.runs);
             out.push_str("</p>\n");
         }
     }
+}
+
+/// Whether `b` has a look (alignment, indentation, spacing, style, language, direction) that only
+/// markup can carry.
+pub(crate) fn block_needs_html(b: &Block) -> bool {
+    !style_attr(b).is_empty()
 }
 
 /// ` data-style="Name"` for a named paragraph style, so it survives an HTML
@@ -575,6 +584,33 @@ fn append_block(out: &mut String, b: &Block) {
 /// the defaults.
 fn style_attr(b: &Block) -> String {
     let mut out = String::new();
+    let mut css = String::new();
+    match b.alignment.as_str() {
+        a @ ("center" | "right" | "justify") => css.push_str(&format!("text-align:{a};")),
+        _ => {}
+    }
+    if b.indent_left > 0 {
+        css.push_str(&format!("margin-left:{};", css_points(b.indent_left)));
+    }
+    if b.indent_right > 0 {
+        css.push_str(&format!("margin-right:{};", css_points(b.indent_right)));
+    }
+    if b.indent_first != 0 {
+        css.push_str(&format!("text-indent:{};", css_points(b.indent_first)));
+    }
+    if b.space_before > 0 {
+        css.push_str(&format!("margin-top:{};", css_points(b.space_before)));
+    }
+    if b.space_after > 0 {
+        css.push_str(&format!("margin-bottom:{};", css_points(b.space_after)));
+    }
+    if b.line_spacing > 0 {
+        // 240 twips is a single line.
+        css.push_str(&format!("line-height:{};", f64::from(b.line_spacing) / 240.0));
+    }
+    if !css.is_empty() {
+        out.push_str(&format!(" style=\"{css}\""));
+    }
     let s = b.style.as_str();
     if !(s.is_empty() || s == "Normal" || s.starts_with("Heading ")) {
         out.push_str(&format!(" data-style=\"{}\"", esc_attr(s)));
@@ -607,6 +643,13 @@ fn append_runs_with(out: &mut String, runs: &[Run], breaks_as_tags: bool) {
             out.push_str(&m);
             continue;
         }
+        // A reference to a footnote or endnote: its marker, linked to the note in the notes list
+        // (`notes_section`); reading it back finds the note by the `data-noteref`.
+        if let Some(id) = r.note_ref.as_deref().filter(|i| !i.is_empty()) {
+            let marker = format!("<sup data-noteref=\"{0}\"><a href=\"#fn-{0}\">{1}</a></sup>", esc_attr(id), esc(&r.text));
+            out.push_str(&mark_run(r, marker));
+            continue;
+        }
         let mut t = esc(&r.text);
         if breaks_as_tags {
             t = t.replace("\r\n", "\n").replace('\n', "<br/>");
@@ -629,8 +672,23 @@ fn append_runs_with(out: &mut String, runs: &[Run], breaks_as_tags: bool) {
         if r.subscript {
             t = format!("<sub>{t}</sub>");
         }
+        let mut css = String::new();
+        if let Some(face) = r.font_face.as_deref().map(crate::safe_markup::css_font_name).filter(|f| !f.is_empty()) {
+            css.push_str(&format!("font-family:'{face}';"));
+        }
+        if let Some(size) = r.font_size.filter(|s| *s > 0) {
+            css.push_str(&format!("font-size:{}pt;", size as f64 / 2.0));
+        }
         if let Some(colour) = r.colour.as_deref().and_then(crate::safe_markup::css_colour) {
-            t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(&colour));
+            css.push_str(&format!("color:{};", esc_attr(&colour)));
+        }
+        if let Some(bg) = r.highlight.as_deref().and_then(crate::safe_markup::css_colour) {
+            css.push_str(&format!("background-color:{};", esc_attr(&bg)));
+        }
+        let lang_attr = r.lang.as_deref().filter(|l| !l.is_empty()).map(|l| format!(" lang=\"{}\"", esc_attr(l))).unwrap_or_default();
+        if !css.is_empty() || !lang_attr.is_empty() {
+            let style = if css.is_empty() { String::new() } else { format!(" style=\"{css}\"") };
+            t = format!("<span{style}{lang_attr}>{t}</span>");
         }
         if let Some(cs) = r.char_style.as_deref().filter(|s| !s.is_empty()) {
             t = format!("<span data-char-style=\"{}\">{t}</span>", esc_attr(cs));
@@ -947,6 +1005,12 @@ pub(crate) struct InlineFmt {
     link: Option<String>,
     /// Inside `<pre>` (or white-space: pre): source white space is kept as it is.
     pre: bool,
+    /// Direct formatting from a `style` attribute: font, size (half-points), colours; and a `lang`.
+    font_face: Option<String>,
+    font_size: Option<i32>,
+    colour: Option<String>,
+    highlight: Option<String>,
+    lang: Option<String>,
 }
 
 impl InlineFmt {
@@ -967,6 +1031,34 @@ impl InlineFmt {
             if let Some(href) = attr_of(node, "href").map(str::trim).filter(|h| !h.is_empty() && !h.starts_with('#')) {
                 self.link = Some(href.to_string());
             }
+        }
+        if let Some(style) = attr_of(node, "style") {
+            if let Some(f) = style_value(style, "font-family") {
+                let first = f.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).trim();
+                if !first.is_empty() {
+                    self.font_face = Some(first.to_string());
+                }
+            }
+            if let Some(sz) = style_value(style, "font-size").and_then(parse_length_twips) {
+                // Twips are twentieths of a point; a run's size is in half-points.
+                self.font_size = Some((sz as f64 / 10.0).round() as i32).filter(|v| *v > 0);
+            }
+            if let Some(c) = style_value(style, "color").and_then(parse_hex_colour) {
+                self.colour = Some(format!("#{c}"));
+            }
+            if let Some(c) = style_value(style, "background-color").and_then(parse_hex_colour) {
+                self.highlight = Some(format!("#{c}"));
+            }
+        }
+        if tag == "span" || tag == "a" {
+            if let Some(l) = lang_of(node) {
+                self.lang = Some(l);
+            }
+        }
+        match tag {
+            "code" | "kbd" | "samp" | "tt" if !self.pre && self.font_face.is_none() => self.font_face = Some("Courier New".to_string()),
+            "mark" if self.highlight.is_none() => self.highlight = Some("#FFFF00".to_string()),
+            _ => {}
         }
         match tag {
             "b" | "strong" => self.bold = true,
@@ -993,6 +1085,11 @@ impl InlineFmt {
             strikethrough: self.strike,
             superscript: self.sup,
             subscript: self.sub,
+            font_face: self.font_face.clone(),
+            font_size: self.font_size,
+            colour: self.colour.clone(),
+            highlight: self.highlight.clone(),
+            lang: self.lang.clone(),
             ..Default::default()
         }
     }
@@ -1172,6 +1269,24 @@ fn alignment_of(el: &HtmlNode) -> String {
     String::new()
 }
 
+/// A block with the indentation, spacing and line spacing its element's `style` says.
+fn with_block_fmt(mut b: Block, el: &HtmlNode) -> Block {
+    let Some(style) = attr_of(el, "style") else { return b };
+    let twips = |p: &str| style_value(style, p).and_then(parse_length_twips);
+    b.indent_left = twips("margin-left").unwrap_or(0);
+    b.indent_right = twips("margin-right").unwrap_or(0);
+    b.indent_first = twips("text-indent").unwrap_or(0);
+    b.space_before = twips("margin-top").unwrap_or(0);
+    b.space_after = twips("margin-bottom").unwrap_or(0);
+    if let Some(lh) = style_value(style, "line-height").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v > 0.0 && *v < 20.0) {
+        b.line_spacing = (lh * 240.0).round() as i32;
+    }
+    if b.alignment.is_empty() {
+        b.alignment = alignment_of(el);
+    }
+    b
+}
+
 /// Paragraph language from a `lang` attribute.
 fn lang_of(el: &HtmlNode) -> Option<String> {
     attr_of(el, "lang")
@@ -1243,7 +1358,7 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
             if runs.is_empty() {
                 runs.push(Run::default());
             }
-            blocks.push(Block {
+            blocks.push(with_block_fmt(Block {
                 block_kind: BlockType::Heading,
                 level,
                 style: format!("Heading {level}"),
@@ -1252,7 +1367,7 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                 direction: dir_of(el),
                 runs,
                 ..Default::default()
-            });
+            }, el));
         }
         "p" => {
             let mut pieces = Vec::new();
@@ -1272,7 +1387,7 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                         "Code" => BlockType::Code,
                         _ => BlockType::Paragraph,
                     };
-                    blocks.push(Block {
+                    blocks.push(with_block_fmt(Block {
                         block_kind,
                         style: style.clone(),
                         alignment: alignment.clone(),
@@ -1280,7 +1395,7 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                         direction: direction.clone(),
                         runs: std::mem::take(runs),
                         ..Default::default()
-                    });
+                    }, el));
                 }
                 runs.clear();
             };
@@ -1310,18 +1425,25 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                 blocks.push(Block { block_kind: BlockType::Paragraph, style: "Normal".to_string(), runs, ..Default::default() });
             }
         }
-        "blockquote" => blocks.push(Block {
+        "blockquote" => blocks.push(with_block_fmt(Block {
             block_kind: BlockType::Quote,
             style: "Quote".to_string(),
+            alignment: alignment_of(el),
+            lang: lang_of(el),
             runs: inline_runs(el, InlineFmt::default()),
             ..Default::default()
-        }),
-        "pre" | "code" => blocks.push(Block {
-            block_kind: BlockType::Code,
-            style: "Code".to_string(),
-            runs: vec![Run { text: element_value(el), ..Default::default() }],
-            ..Default::default()
-        }),
+        }, el)),
+        "pre" | "code" => {
+            // The newline before `</code>` ends the last line; it is not a line of its own.
+            let mut text = element_value(el);
+            if text.ends_with('\n') {
+                text.pop();
+                if text.ends_with('\r') {
+                    text.pop();
+                }
+            }
+            blocks.push(Block { block_kind: BlockType::Code, style: "Code".to_string(), runs: vec![Run { text, ..Default::default() }], ..Default::default() })
+        }
         "ul" | "ol" => list_items(el, &tag, 1, blocks),
         "table" => {
             let (rows, props) = table_rows(el);
@@ -1348,6 +1470,8 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
             }
         }
         "br" => {}
+        // A page break (what this program writes between pages); any other rule is just a rule.
+        "hr" if class_has(el, "smx-page") => blocks.push(Block { block_kind: BlockType::Break, break_type: "page".to_string(), ..Default::default() }),
         "head" | "title" | "meta" | "link" | "style" | "script" | "noscript" | "nav" => {}
         _ => parse_children(el, blocks),
     }
@@ -1384,7 +1508,7 @@ fn list_items(list: &HtmlNode, tag: &str, level: i32, blocks: &mut Vec<Block>) {
         };
         let (list_style, list_start) = html_list_numbering(list, tag, first);
         first = false;
-        blocks.push(Block {
+        blocks.push(with_block_fmt(Block {
             block_kind: BlockType::List,
             is_ordered: tag == "ol",
             list_style,
@@ -1396,7 +1520,7 @@ fn list_items(list: &HtmlNode, tag: &str, level: i32, blocks: &mut Vec<Block>) {
             direction: dir_of(li),
             runs: inline_runs(&own, InlineFmt::default()),
             ..Default::default()
-        });
+        }, li));
         if let HtmlNode::Element { children, .. } = li {
             for inner in children {
                 if let HtmlNode::Element { name, .. } = inner {
@@ -1764,13 +1888,47 @@ fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
     haystack_lower.find(&needle_lower)
 }
 
+/// The blocks as pages: a page break starts the next page.
+fn split_pages(blocks: Vec<Block>) -> Vec<Page> {
+    let mut pages = vec![Vec::new()];
+    for b in blocks {
+        if b.block_kind == BlockType::Break && b.break_type == "page" {
+            pages.push(Vec::new());
+        } else if let Some(last) = pages.last_mut() {
+            last.push(b);
+        }
+    }
+    pages.into_iter().enumerate().map(|(i, blocks)| Page { number: i as i32 + 1, blocks, ..Default::default() }).collect()
+}
+
+/// The text of the page's `<title>`.
+fn page_title(html: &str) -> Option<String> {
+    static RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").expect("valid regex"));
+    RE.captures(html).map(|c| decode_entities(c[1].trim()))
+}
+
+/// The `content` of `<meta name="NAME" content="...">`.
+fn page_meta(html: &str, name: &str) -> Option<String> {
+    static RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"(?is)<meta\s+[^>]*>"#).expect("valid regex"));
+    RE.find_iter(html).find_map(|m| {
+        let tag = m.as_str();
+        let attr = |n: &str| -> Option<String> {
+            let re = Regex::new(&format!(r#"(?is)\b{n}\s*=\s*(?:"([^"]*)"|'([^']*)')"#)).ok()?;
+            re.captures(tag).map(|c| decode_entities(c.get(1).or(c.get(2)).map_or("", |m| m.as_str())))
+        };
+        (attr("name")?.eq_ignore_ascii_case(name)).then(|| attr("content")).flatten().map(|v| v.trim().to_string())
+    })
+}
+
 /// Direct port of `HtmlImporter.ImportHtml`.
 pub fn import_html(html: &str, title: &str) -> Document {
     let cleaned = normalize_html(html);
 
     let mut comments = Vec::new();
+    let mut notes = Vec::new();
     let blocks = match try_parse(&cleaned) {
         Some(mut root) => {
+            notes = take_notes(&mut root);
             // The comments list (from ScanMaster's own pages) is the
             // document's comments, not text.
             comments = take_comments(&mut root);
@@ -1787,7 +1945,14 @@ pub fn import_html(html: &str, title: &str) -> Document {
     if let Some(lang) = page_language(html) {
         metadata.lang = lang;
     }
-    Document { metadata, pages: vec![Page { number: 1, blocks, ..Default::default() }], comments, ..Default::default() }
+    if let Some(t) = page_title(&cleaned).filter(|t| !t.is_empty()) {
+        metadata.title = t;
+    }
+    metadata.author = page_meta(&cleaned, "author").unwrap_or_default();
+    metadata.subject = page_meta(&cleaned, "subject").unwrap_or_default();
+    metadata.keywords = page_meta(&cleaned, "keywords").unwrap_or_default();
+    metadata.description = page_meta(&cleaned, "description").unwrap_or_default();
+    Document { metadata, pages: split_pages(blocks), comments, notes, ..Default::default() }
 }
 
 // ── Comments and bookmarks in web pages (and EPUB chapters) ──
@@ -1968,6 +2133,49 @@ pub(crate) fn comments_section(doc: &Document, pages: &[Page], back_href: &dyn F
     }
     out.push_str("</ol>\n</section>\n");
     out
+}
+
+/// The document's footnotes and endnotes as a list at the end of a page (empty when there are none).
+pub(crate) fn notes_section(doc: &Document) -> String {
+    if doc.notes.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<section class=\"notes\" aria-label=\"Notes\">\n");
+    for n in &doc.notes {
+        out.push_str(&format!("<div class=\"note\" id=\"fn-{0}\" data-note-id=\"{0}\" data-kind=\"{1}\"><p>", esc_attr(&n.id), esc_attr(&n.kind)));
+        let plain: Vec<Run> = n.runs.iter().map(|r| Run { note_ref: None, ..r.clone() }).collect();
+        append_runs(&mut out, &plain);
+        out.push_str("</p></div>\n");
+    }
+    out.push_str("</section>\n");
+    out
+}
+
+/// Takes the notes list out of a page, returning the notes it lists.
+fn take_notes(node: &mut HtmlNode) -> Vec<crate::Note> {
+    let mut found = Vec::new();
+    let HtmlNode::Element { children, .. } = node else { return found };
+    children.retain(|c| {
+        if matches!(c, HtmlNode::Element { name, .. } if name.eq_ignore_ascii_case("section")) && class_has(c, "notes") {
+            if let HtmlNode::Element { children: items, .. } = c {
+                for item in items {
+                    if let Some(id) = attr_of(item, "data-note-id") {
+                        let mut runs = inline_runs(item, InlineFmt::default());
+                        for r in &mut runs {
+                            r.note_ref = None;
+                        }
+                        found.push(crate::Note { id: id.to_string(), kind: attr_of(item, "data-kind").unwrap_or("footnote").to_string(), runs });
+                    }
+                }
+            }
+            return false;
+        }
+        true
+    });
+    for c in children.iter_mut() {
+        found.extend(take_notes(c));
+    }
+    found
 }
 
 fn class_has(node: &HtmlNode, class: &str) -> bool {

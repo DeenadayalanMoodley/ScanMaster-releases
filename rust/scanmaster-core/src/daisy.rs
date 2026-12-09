@@ -906,7 +906,7 @@ pub fn import_daisy202(files: &dyn BookFiles, ncc_path: &str, fallback_title: &s
         let mut part = html::import_html(&text, &doc.metadata.title);
         let dir = dir_of(path);
         html::resolve_html_images(&mut part, &|src| files.read(&resolve(&dir, src)));
-        let mut blocks = part.pages.into_iter().next().map(|p| p.blocks).unwrap_or_default();
+        let mut blocks: Vec<Block> = part.pages.into_iter().flat_map(|p| p.blocks).collect();
         // The pictures of this file get names no other file's can have.
         let mut renamed: HashMap<String, String> = HashMap::new();
         for (key, bytes) in part.image_data {

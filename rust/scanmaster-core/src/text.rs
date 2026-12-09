@@ -8,30 +8,42 @@ use crate::dom::{Block, BlockType, Document, DocumentMetadata, Page, Run};
 /// importer does, so a huge text file doesn't produce thousands of
 /// single-page-worth-of-lines pages.
 pub fn import_text(text: &str, title: &str) -> Document {
-    let all_lines: Vec<&str> = text.lines().collect();
-
-    let mut lpp = 50usize;
-    if all_lines.len() > 10_000 && lpp < 200 {
-        lpp = 200;
+    // A form feed ends a page (export writes one after each); a file without any is one run of lines.
+    let mut segments: Vec<&str> = text.split('\x0C').collect();
+    if segments.len() > 1 && segments.last().is_some_and(|l| l.trim().is_empty()) {
+        segments.pop();
     }
+    let total_lines: usize = segments.iter().map(|s| s.lines().count()).sum();
+    let lpp = if total_lines > 10_000 { 200usize } else { 50usize };
 
     let mut pages = Vec::new();
     let mut page_num = 1i32;
-    let mut start = 0usize;
-    while start < all_lines.len() {
-        let end = (start + lpp).min(all_lines.len());
-        let blocks: Vec<Block> = all_lines[start..end]
-            .iter()
-            .map(|line| Block {
-                block_kind: BlockType::Paragraph,
-                style: "Normal".to_string(),
-                runs: vec![Run { text: (*line).to_string(), ..Default::default() }],
-                ..Default::default()
-            })
-            .collect();
-        pages.push(Page { number: page_num, blocks, ..Default::default() });
-        start = end;
-        page_num += 1;
+    for (i, segment) in segments.iter().enumerate() {
+        // The line break right after a form feed belongs to it.
+        let segment = if i > 0 { segment.strip_prefix("\r\n").or_else(|| segment.strip_prefix('\n')).unwrap_or(segment) } else { segment };
+        let all_lines: Vec<&str> = segment.lines().collect();
+        let mut start = 0usize;
+        loop {
+            let end = (start + lpp).min(all_lines.len());
+            if start >= all_lines.len() && !(start == 0 && segments.len() > 1) {
+                break;
+            }
+            let blocks: Vec<Block> = all_lines[start..end]
+                .iter()
+                .map(|line| Block {
+                    block_kind: BlockType::Paragraph,
+                    style: "Normal".to_string(),
+                    runs: vec![Run { text: (*line).to_string(), ..Default::default() }],
+                    ..Default::default()
+                })
+                .collect();
+            pages.push(Page { number: page_num, blocks, ..Default::default() });
+            page_num += 1;
+            start = end;
+            if start >= all_lines.len() {
+                break;
+            }
+        }
     }
 
     if pages.is_empty() {
