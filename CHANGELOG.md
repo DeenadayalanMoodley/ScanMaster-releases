@@ -5,6 +5,23 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.71.0] - 2026-12-09
+
+### Fixed
+
+- **Round-trip audit of every format.** Each feature was written to each format and read back by an automated test; the results are in `docs/format-roundtrip-matrix-2026-12.md`.
+- **Word (.docx)** now keeps fonts, sizes, colours and highlight, block quotes and code blocks, line spacing, footnotes and endnotes (they were written but not read), headers and footers (also first page and even pages), page size and margins, and pictures (embedded, with their description, instead of a line of text). Character and paragraph styles keep their names ("Speaker 1").
+- **HTML and EPUB** keep fonts, colours, highlight, language, indentation, spacing, alignment, page breaks, footnotes, title and author.
+- **Markdown** keeps title and author (front matter), page breaks, footnotes, images and inline formatting.
+- **Plain text** marks page breaks with form feeds and writes list markers.
+- Help: new section "What each file format keeps".
+
+### Not done
+
+- The editor does not yet carry fonts, sizes, colours, highlight, indentation or line spacing, so saving from the editor loses them.
+- RTF is still opened as plain text. Tagged PDF, DAISY and ODT were not audited this time.
+- Not verified in Microsoft Word or with a screen reader: Word files were checked by their XML and by reading them back.
+
 ## [2.70.0] - 2026-12-09
 
 ### Fixed
