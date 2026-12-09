@@ -329,6 +329,15 @@ const ID_TABLE_MOVE_UP: usize = 1369;
 const ID_TABLE_MOVE_DOWN: usize = 1370;
 const ID_TABLE_SUM_ABOVE: usize = 1371;
 const ID_TABLE_SUM_LEFT: usize = 1372;
+const ID_TABLE_PASTE_ROWS_ABOVE: usize = 1373; // the editor's command number + 1338
+const ID_TABLE_PASTE_ROWS_BELOW: usize = 1374;
+const ID_TABLE_PASTE_COLUMNS_LEFT: usize = 1375;
+const ID_TABLE_PASTE_COLUMNS_RIGHT: usize = 1376;
+const ID_TABLE_PASTE_CELLS: usize = 1377;
+const ID_TABLE_CUT_ROWS: usize = 1378;
+const ID_TABLE_CUT_COLUMNS: usize = 1379;
+const ID_TABLE_WHERE: usize = 1380; // speaks the cell's position (not an editor command)
+const ID_TABLE_FIRST_COLUMN: usize = 1381; // the first column is a header, for this session
 
 // Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
 // REAL toggles (read current formatting via `get_selection_formatting`/
@@ -753,7 +762,7 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
         ID_INSERT_TABLE | ID_TABLE_ROWS_ABOVE | ID_TABLE_ROWS_BELOW | ID_TABLE_COLUMNS_LEFT | ID_TABLE_COLUMNS_RIGHT
         | ID_TABLE_CELLS_RIGHT | ID_TABLE_CELLS_DOWN
-        | ID_TABLE_SELECT_CELL..=ID_TABLE_SUM_LEFT => ("Tables", |c| c.tables),
+        | ID_TABLE_SELECT_CELL..=ID_TABLE_FIRST_COLUMN => ("Tables", |c| c.tables),
         ID_INSERT_FOOTNOTE | ID_INSERT_ENDNOTE => ("Footnotes and endnotes", |c| c.notes),
         _ => return None,
     })
@@ -2656,6 +2665,10 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("table.header_row", ID_TABLE_HEADER_ROW), ("table.to_text", ID_TABLE_TO_TEXT), ("table.from_text", ID_TABLE_FROM_TEXT),
     ("table.sort", ID_TABLE_SORT), ("table.move_row_up", ID_TABLE_MOVE_UP), ("table.move_row_down", ID_TABLE_MOVE_DOWN),
     ("table.sum_above", ID_TABLE_SUM_ABOVE), ("table.sum_left", ID_TABLE_SUM_LEFT),
+    ("table.paste_rows_above", ID_TABLE_PASTE_ROWS_ABOVE), ("table.paste_rows_below", ID_TABLE_PASTE_ROWS_BELOW),
+    ("table.paste_columns_left", ID_TABLE_PASTE_COLUMNS_LEFT), ("table.paste_columns_right", ID_TABLE_PASTE_COLUMNS_RIGHT),
+    ("table.paste_cells", ID_TABLE_PASTE_CELLS), ("table.cut_rows", ID_TABLE_CUT_ROWS), ("table.cut_columns", ID_TABLE_CUT_COLUMNS),
+    ("table.where_am_i", ID_TABLE_WHERE), ("table.first_column_header", ID_TABLE_FIRST_COLUMN),
     ("insert.bookmark", ID_INSERT_BOOKMARK_INSERT),
     ("insert.next_bookmark", ID_INSERT_BOOKMARK_NEXT),
     ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
@@ -2905,6 +2918,19 @@ fn table_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(formula, ID_TABLE_SUM_ABOVE, "Sum of Cells &Above");
         append_str(formula, ID_TABLE_SUM_LEFT, "Sum of Cells to the &Left");
         append_popup(menu, formula, "&Formula");
+        let paste = CreatePopupMenu_checked();
+        append_str(paste, ID_TABLE_PASTE_ROWS_ABOVE, "Paste Rows &Above");
+        append_str(paste, ID_TABLE_PASTE_ROWS_BELOW, "Paste Rows &Below");
+        append_str(paste, ID_TABLE_PASTE_COLUMNS_LEFT, "Paste Columns &Left");
+        append_str(paste, ID_TABLE_PASTE_COLUMNS_RIGHT, "Paste Columns &Right");
+        append_str(paste, ID_TABLE_PASTE_CELLS, "Paste &Cells");
+        append_sep(paste);
+        append_str(paste, ID_TABLE_CUT_ROWS, "Cut Ro&ws");
+        append_str(paste, ID_TABLE_CUT_COLUMNS, "Cut Col&umns");
+        append_popup(menu, paste, "&Cut and Paste");
+        append_sep(menu);
+        append_str(menu, ID_TABLE_WHERE, "&Read Position in Table");
+        append_str(menu, ID_TABLE_FIRST_COLUMN, "First Colum&n Is a Header On or Off");
         append_sep(menu);
         append_str(menu, ID_TABLE_TO_TEXT, "Convert Ta&ble to Text…");
         append_str(menu, ID_TABLE_FROM_TEXT, "Convert Te&xt to Table…");
@@ -6280,6 +6306,48 @@ fn do_table_with_choices(hwnd: HWND, command: editor_backend::TableCommand) {
     announce_for_screen_reader(said);
 }
 
+/// Whether the first column of a table is named as the row's header when the
+/// position is read (Table > First Column Is a Header). Per session.
+static TABLE_FIRST_COLUMN_HEADER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Table > Read Position in Table: speaks the cell's row and column, its
+/// headers, what it holds and any merge or alignment.
+fn do_table_where() {
+    let said = with_active_editor(|editor| {
+        match editor.table_cell_at(editor.selection().start) {
+            Some(cell) => cell.position_report(TABLE_FIRST_COLUMN_HEADER.load(std::sync::atomic::Ordering::Relaxed)),
+            None => "Not in a table.".to_string(),
+        }
+    });
+    if let Some(said) = said {
+        scanmaster_core::logging::log_info("Tables", &format!("WhereAmI: {said}"));
+        announce_for_screen_reader(said);
+    }
+}
+
+/// Edit > Paste. Cells copied or cut from a table, pasted in a table, go in as
+/// cells (whole rows as rows above the cursor's row, as Word does; other cells
+/// over the cells from the cursor's on) and it says so. Everything else, and
+/// everything outside a table, pastes as it always did.
+fn do_paste(hwnd: HWND) {
+    use editor_backend::TableCommand::*;
+    let command = with_active_editor(|editor| {
+        editor.table_cell_at(editor.selection().start)?;
+        match editor.table_action(ClipKind, 0, 0) {
+            1 => Some(PasteRowsAbove),
+            2 => Some(PasteCells),
+            _ => None,
+        }
+    })
+    .flatten();
+    match command {
+        Some(command) => do_table_with_choices(hwnd, command),
+        None => {
+            with_active_editor(|editor| editor.paste());
+        }
+    }
+}
+
 /// Insert > Date and Time - inserts the current date/time as text.
 fn do_insert_datetime() {
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
@@ -9455,7 +9523,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         // Paste Plain routes to the SAME real paste as Paste - this editor
         // has no rich-clipboard-format distinction to strip in the first
         // place, so there is no separate "plain" behavior to implement.
-        ID_EDIT_PASTE | ID_EDIT_PASTE_PLAIN => { with_active_editor(|editor| editor.paste()); }
+        ID_EDIT_PASTE | ID_EDIT_PASTE_PLAIN => do_paste(hwnd),
         ID_EDIT_SELECT_ALL => { with_active_editor(|editor| editor.select_all()); }
 
         ID_VIEW_STD_TOOLBAR => toggle_checkable_window(id, &TOOLBAR, &STD_TOOLBAR_VISIBLE, "View > Standard Toolbar", Some("prefs.show_std_toolbar")),
@@ -9914,7 +9982,16 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TABLE_DELETE_ROWS => do_table_command(editor_backend::TableCommand::DeleteRows),
         ID_TABLE_DELETE_COLUMNS => do_table_command(editor_backend::TableCommand::DeleteColumns),
         ID_TABLE_DELETE_TABLE => do_table_command(editor_backend::TableCommand::DeleteTable),
-        ID_TABLE_MERGE..=ID_TABLE_SUM_LEFT => {
+        ID_TABLE_WHERE => do_table_where(),
+        ID_TABLE_FIRST_COLUMN => {
+            let on = !TABLE_FIRST_COLUMN_HEADER.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+            announce_for_screen_reader(if on {
+                "First column is a header: it is named when the position in a table is read. For this session only.".to_string()
+            } else {
+                "First column is a header off.".to_string()
+            });
+        }
+        ID_TABLE_MERGE..=ID_TABLE_CUT_COLUMNS => {
             if let Some(command) = editor_backend::TableCommand::from_number((id - 1338) as i32) {
                 do_table_with_choices(hwnd, command);
             }
@@ -12401,7 +12478,7 @@ mod table_menu_tests {
     fn the_table_menu_has_a_letter_for_every_item_and_none_twice_in_a_menu() {
         let mut ids = Vec::new();
         check_menu(table_menu(), "Table", &mut ids);
-        assert_eq!(ids.len(), 34, "one item for each of the 34 table commands");
+        assert_eq!(ids.len(), 43, "one item for each of the 43 table commands");
         // The menu bar's Table menu also starts with Insert Table.
         let mut bar_letters = vec!['t'];
         bar_letters.extend(items(table_menu()).iter().filter_map(|(l, ..)| letter(l)));

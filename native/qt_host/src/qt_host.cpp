@@ -28,6 +28,8 @@
 #include <QAccessible>
 #include <QHash>
 #include <QCollator>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <algorithm>
 #include <vector>
 #include <QTextListFormat>
@@ -40,6 +42,7 @@
 #include <cstring>
 #include <cmath>
 #include <mutex>
+#include <functional>
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -1720,7 +1723,6 @@ void SmqhEditor::stepHistory(bool redo)
     step.undone = !redo;
     step.steps = doc->availableUndoSteps();
 }
-void SmqhEditor::cut()        { if (m_edit) m_edit->cut(); }
 
 // Edit > Delete and its relatives (menus, context menu, Keyboard Manager):
 // the editor is handed the very key press the keyboard would give it, so
@@ -2183,9 +2185,18 @@ QString SmqhEditor::tableCellInfo(int position) const
     const int headers = qBound(0, table->format().headerRowCount(), table->rows());
     QString header;
     if (cell.row() >= headers && headers > 0) header = cellText(table->cellAt(headers - 1, cell.column()));
-    return QStringLiteral("%1\t%2\t%3\t%4\t%5\t%6\t%7")
+    // Then: columns and rows the cell covers, its horizontal alignment (0 left,
+    // 1 centre, 2 right, 3 justified), its vertical one (0 top, 1 middle,
+    // 2 bottom) and the text of the first cell of its row (the row's header).
+    const Qt::Alignment al = cell.firstCursorPosition().blockFormat().alignment() & Qt::AlignHorizontal_Mask;
+    const int horizontal = (al & Qt::AlignHCenter) ? 1 : (al & Qt::AlignRight) ? 2 : (al & Qt::AlignJustify) ? 3 : 0;
+    const auto va = cell.format().verticalAlignment();
+    const int vertical = va == QTextCharFormat::AlignMiddle ? 1 : va == QTextCharFormat::AlignBottom ? 2 : 0;
+    const QString rowHeader = cell.column() > 0 ? cellText(table->cellAt(cell.row(), 0)) : QString();
+    return QStringLiteral("%1\t%2\t%3\t%4\t%5\t%6\t%7\t%8\t%9\t%10\t%11\t%12")
         .arg(cell.row()).arg(cell.column()).arg(table->rows()).arg(table->columns()).arg(headers)
-        .arg(header, cellText(cell));
+        .arg(header, cellText(cell))
+        .arg(cell.columnSpan()).arg(cell.rowSpan()).arg(horizontal).arg(vertical).arg(rowHeader);
 }
 
 // Tab / Shift+Tab in a table: the cursor to the start of the next (or
@@ -2342,7 +2353,8 @@ void copyCellContents(const QTextTableCell& from, QTextTableCell to)
 // outside a table, -1 if read-only.
 int SmqhEditor::tableCommand(int where, int a, int b)
 {
-    if (!m_edit || where < 1 || where > 34) return 0;
+    if (!m_edit || where < 1 || where > 42) return 0;
+    if (where >= 35) return where <= 39 || where == 42 ? pasteTableParts(where) : cutTableLines(where);
     if (where >= 16) return tableAction(where, a, b);
     if (where >= 11) return deleteInTable(where);
     if (where >= 7) return selectInTable(where);
@@ -3132,6 +3144,222 @@ int SmqhEditor::tableAction(int what, int a, int b)
     return 0;
 }
 
+// What was last copied or cut from table cells, kept as cells: Paste Rows,
+// Columns and Cells use it while the clipboard still holds the same text.
+struct SmqhTableClip {
+    QList<QList<CellSnap>> snaps;
+    QList<QList<QPoint>> spans; // (columns, rows) the cell covers; (0, 0) when another cell covers it
+    int rows = 0, columns = 0;
+    int sourceColumns = 0;      // the width of the table it came from
+    int headerRows = 0;         // how many of its rows were header rows
+    QString text;               // what the clipboard held then
+};
+
+namespace {
+
+QString clipText(QTextTable* table, int row, int rows, int column, int columns)
+{
+    QStringList lines;
+    for (int r = row; r < row + rows; ++r) {
+        QStringList cells;
+        for (int col = column; col < column + columns; ++col) {
+            const QTextTableCell one = table->cellAt(r, col);
+            cells.append(one.isValid() && one.row() == r && one.column() == col ? plainCellText(one) : QString());
+        }
+        lines.append(cells.join(QLatin1Char('\t')));
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+} // namespace
+
+// Takes the cells of a table selection (or the cursor's row or column
+// block) into m_tableClip. Called before Copy and Cut.
+static std::shared_ptr<SmqhTableClip> makeClip(QTextTable* table, int row, int rows, int column, int columns)
+{
+    auto clip = std::make_shared<SmqhTableClip>();
+    clip->rows = rows;
+    clip->columns = columns;
+    clip->sourceColumns = table->columns();
+    const int headers = qBound(0, table->format().headerRowCount(), table->rows());
+    clip->headerRows = qBound(0, headers - row, rows);
+    for (int r = row; r < row + rows; ++r) {
+        QList<CellSnap> snapRow;
+        QList<QPoint> spanRow;
+        for (int col = column; col < column + columns; ++col) {
+            const QTextTableCell one = table->cellAt(r, col);
+            if (one.isValid() && one.row() == r && one.column() == col) {
+                snapRow.append(snapCell(one));
+                spanRow.append(QPoint(qMin(one.columnSpan(), column + columns - col), qMin(one.rowSpan(), row + rows - r)));
+            } else {
+                snapRow.append(CellSnap());
+                spanRow.append(QPoint(0, 0));
+            }
+        }
+        clip->snaps.append(snapRow);
+        clip->spans.append(spanRow);
+    }
+    clip->text = clipText(table, row, rows, column, columns);
+    return clip;
+}
+
+void SmqhEditor::captureTableClip()
+{
+    m_tableClip.reset();
+    if (!m_edit) return;
+    const QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return;
+    int row = -1, rows = 0, column = -1, columns = 0;
+    c.selectedTableCells(&row, &rows, &column, &columns);
+    if (row < 0 || column < 0 || rows <= 0 || columns <= 0) {
+        // Select Cell, and a merged cell selected as the row or column it is:
+        // Qt sees that as text inside one cell. When it is all of the cell's
+        // text, it is the cell that was copied.
+        if (!c.hasSelection()) return;
+        const QTextTableCell cell = table->cellAt(c.selectionStart());
+        if (!cell.isValid() || table->cellAt(c.selectionEnd()) != cell) return;
+        if (c.selectionStart() > cell.firstPosition() || c.selectionEnd() < cell.lastPosition()) return;
+        row = cell.row();
+        rows = cell.rowSpan();
+        column = cell.column();
+        columns = cell.columnSpan();
+    }
+    m_tableClip = makeClip(table, row, rows, column, columns);
+}
+
+// Puts the clip's cells into `table` from (row, column): their content, look
+// and merges. Cells past the table's edge are left out.
+static void fillFromClip(QTextTable* table, const SmqhTableClip& clip, int row, int column)
+{
+    for (int i = 0; i < clip.rows && row + i < table->rows(); ++i)
+        for (int j = 0; j < clip.columns && column + j < table->columns(); ++j) {
+            const QTextTableCell target = table->cellAt(row + i, column + j);
+            if (!target.isValid()) continue;
+            if (clip.spans[i][j].x() == 0) emptyCell(target);
+            else putCell(clip.snaps[i][j], target);
+        }
+    for (int i = 0; i < clip.rows; ++i)
+        for (int j = 0; j < clip.columns; ++j) {
+            const QPoint span = clip.spans[i][j];
+            if (span.x() * span.y() < 2) continue;
+            if (row + i + span.y() > table->rows() || column + j + span.x() > table->columns()) continue;
+            table->mergeCells(row + i, column + j, span.y(), span.x());
+        }
+}
+
+// Edit > Cut of a row or column (40, 41): takes it, whole, to the clipboard
+// and removes it from the table, in one undo step.
+int SmqhEditor::cutTableLines(int what)
+{
+    const QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return 0;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return 0;
+    if (m_edit->isReadOnly()) return -1;
+    const CellBlock b = cellBlock(c, cell);
+    const bool rows = what == 40;
+    auto clip = rows ? makeClip(table, b.row, b.rows, 0, table->columns())
+                     : makeClip(table, 0, table->rows(), b.column, b.columns);
+    const int result = deleteInTable(rows ? 13 : 14);
+    if (result > 0 || result == -5) {
+        QGuiApplication::clipboard()->setText(clip->text);
+        clip->text = QGuiApplication::clipboard()->text();
+        m_tableClip = clip;
+    }
+    return result;
+}
+
+// Paste Rows Above / Below (35, 36), Columns Left / Right (37, 38), Cells (39):
+// the copied cells as cells, in one undo step. 42 only asks: 0 when the
+// clipboard doesn't hold cells copied from a table, 1 when it holds whole
+// rows (what Ctrl+V pastes as rows), 2 otherwise (Ctrl+V pastes them as cells).
+// Negative: -15 nothing copied, -2 merged cells in the way, -3 the header rows.
+int SmqhEditor::pasteTableParts(int what)
+{
+    const bool held = m_tableClip && QGuiApplication::clipboard()->text() == m_tableClip->text;
+    if (what == 42) {
+        if (!held) return 0;
+        return m_tableClip->columns == m_tableClip->sourceColumns ? 1 : 2;
+    }
+    QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return 0;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return 0;
+    if (m_edit->isReadOnly()) return -1;
+    if (!held) return -15;
+    const SmqhTableClip& clip = *m_tableClip;
+    const int before = c.position();
+    const int headers = qBound(0, table->format().headerRowCount(), table->rows());
+    const CellBlock b = cellBlock(c, cell);
+    QTextDocument* doc = m_edit->document();
+    QTextCursor edit(doc);
+    int landRow = b.row, landColumn = b.column, result = 0;
+
+    if (what <= 36) { // rows
+        const int at = what == 35 ? b.row : b.row + b.rows;
+        if (at < headers) return -3;
+        if (at < table->rows())
+            for (int col = 0; col < table->columns(); ++col) {
+                const QTextTableCell one = table->cellAt(at, col);
+                if (one.isValid() && one.row() < at) return -2;
+            }
+        edit.beginEditBlock();
+        if (at >= table->rows()) table->appendRows(clip.rows);
+        else table->insertRows(at, clip.rows);
+        fillFromClip(table, clip, at, 0);
+        edit.endEditBlock();
+        landRow = at;
+        landColumn = 0;
+        result = clip.rows;
+    } else if (what <= 38) { // columns
+        const int at = what == 37 ? b.column : b.column + b.columns;
+        if (at < table->columns())
+            for (int r = 0; r < table->rows(); ++r) {
+                const QTextTableCell one = table->cellAt(r, at);
+                if (one.isValid() && one.column() < at) return -2;
+            }
+        edit.beginEditBlock();
+        if (at >= table->columns()) table->appendColumns(clip.columns);
+        else table->insertColumns(at, clip.columns);
+        QTextTableFormat format = table->format();
+        auto widths = format.columnWidthConstraints();
+        if (!widths.isEmpty() && widths.size() < table->columns()) {
+            for (int i = 0; i < clip.columns; ++i) widths.insert(qMin<qsizetype>(at, widths.size()), QTextLength());
+            format.setColumnWidthConstraints(widths);
+            table->setFormat(format);
+        }
+        fillFromClip(table, clip, 0, at);
+        edit.endEditBlock();
+        landRow = 0;
+        landColumn = at;
+        result = clip.columns;
+    } else { // cells, over the ones from the cursor's on
+        const int rowsNeeded = b.row + clip.rows - table->rows();
+        const int shownRows = qMin(clip.rows, table->rows() - b.row);
+        const int shownColumns = qMin(clip.columns, table->columns() - b.column);
+        for (int r = b.row; r < b.row + shownRows; ++r)
+            for (int col = b.column; col < b.column + shownColumns; ++col) {
+                const QTextTableCell one = table->cellAt(r, col);
+                if (!one.isValid() || one.rowSpan() > 1 || one.columnSpan() > 1) return -2;
+            }
+        edit.beginEditBlock();
+        if (rowsNeeded > 0) table->appendRows(rowsNeeded);
+        fillFromClip(table, clip, b.row, b.column);
+        edit.endEditBlock();
+        result = clip.rows * qMin(clip.columns, table->columns() - b.column);
+    }
+    const QTextTableCell target = table->cellAt(qBound(0, landRow, table->rows() - 1), qBound(0, landColumn, table->columns() - 1));
+    if (target.isValid()) {
+        m_edit->setTextCursor(target.firstCursorPosition());
+        m_edit->ensureCursorVisible();
+        recordTableStep(before, target.firstPosition());
+    }
+    return result;
+}
+
 // What the text at `position` looks like, as "key=value" lines: the
 // character after the cursor (before it, at the end of a paragraph) and its
 // paragraph. For the earcons, which compare it as the cursor moves.
@@ -3290,8 +3518,53 @@ QString SmqhEditor::charStyleAt(int position) const
     c.setPosition(position + 1);
     return c.charFormat().property(kCharStyleProperty).toString();
 }
-void SmqhEditor::copy()       { if (m_edit) m_edit->copy(); }
-void SmqhEditor::paste()      { if (m_edit) m_edit->paste(); }
+void SmqhEditor::cut()
+{
+    if (!m_edit) return;
+    captureTableClip();
+    m_edit->cut();
+    if (m_tableClip) m_tableClip->text = QGuiApplication::clipboard()->text();
+}
+void SmqhEditor::copy()
+{
+    if (!m_edit) return;
+    captureTableClip();
+    m_edit->copy();
+    if (m_tableClip) m_tableClip->text = QGuiApplication::clipboard()->text();
+}
+// Cells copied from a table and pasted outside one come in as the cells they
+// were: a table whose rows are not header rows unless the copy had them.
+void SmqhEditor::paste()
+{
+    if (!m_edit) return;
+    const bool cells = m_tableClip && !m_edit->textCursor().currentTable()
+                       && QGuiApplication::clipboard()->text() == m_tableClip->text;
+    if (!cells) { m_edit->paste(); return; }
+    QTextDocument* doc = m_edit->document();
+    const int start = m_edit->textCursor().selectionStart();
+    const int sizeBefore = doc->characterCount();
+    m_edit->paste();
+    const int end = start + (doc->characterCount() - sizeBefore) + 1;
+    // The tables the paste made (the ones inside what it added), which only
+    // exist for the lookup once the paste has finished; their header rows
+    // change within the paste's own undo step.
+    QList<QTextTable*> made;
+    for (QTextBlock block = doc->findBlock(start); block.isValid() && block.position() <= end; block = block.next()) {
+        QTextCursor in(block);
+        QTextTable* t = in.currentTable();
+        if (t && !made.contains(t) && t->firstPosition() >= start) made.append(t);
+    }
+    QTextCursor edit(doc);
+    edit.joinPreviousEditBlock();
+    for (QTextTable* t : made) {
+        QTextTableFormat format = t->format();
+        if (format.headerRowCount() != m_tableClip->headerRows) {
+            format.setHeaderRowCount(qMin(m_tableClip->headerRows, t->rows()));
+            t->setFormat(format);
+        }
+    }
+    edit.endEditBlock();
+}
 void SmqhEditor::selectAll()  { if (m_edit) m_edit->selectAll(); }
 bool SmqhEditor::canUndo() const
 {

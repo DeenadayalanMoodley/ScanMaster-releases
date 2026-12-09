@@ -1128,6 +1128,155 @@ Second line of the sample.").ok();
             put(0, 0);
             report.check("nothing to sum", editor.table_action(33, 0, 0) == -7, || String::new());
 
+            // --- paste rows, columns and cells; cut rows and columns; the readout ---
+            let field = |row: i32, column: i32, n: usize| at(row, column).map(|p| editor.table_cell_at(p).split('\t').nth(n).unwrap_or("").to_string());
+            let copy_row = |row: i32| {
+                put(row, 0);
+                editor.table_command(8);
+                editor.copy();
+                pump(&host, 1);
+            };
+
+            load();
+            let original = editor.structured_html();
+            put(1, 0);
+            report.check("nothing copied from a table: nothing to paste", { editor.copy(); editor.table_action(35, 0, 0) } == -15, || String::new());
+            copy_row(1);
+            report.check("a copied row is held as cells", editor.table_command(42) == 1, || format!("{}", editor.table_command(42)));
+            put(2, 0);
+            let n = step(35, 0, 0);
+            let pasted = editor.structured_html();
+            report.check("paste row above: four rows, the copy before Bob", n == 1 && size() == (4, 2, 1)
+                && text(2, 0).as_deref() == Some("Ann") && text(2, 1).as_deref() == Some("31") && text(3, 0).as_deref() == Some("Bob"),
+                || format!("n={n} {:?} {}", size(), tbl(pasted.clone())));
+            report.check("paste row above: its look comes with it", tbl(pasted.clone()).matches("text-align:right\"><i>Ann").count() == 2, || tbl(pasted.clone()));
+            report.check("paste row above: the cursor is in its first cell", caret_cell() == (Some(2), Some(0)), || format!("{:?}", caret_cell()));
+            undo_redo("paste row above", &mut report, &pasted, &original);
+            report.check("paste row above: undo leaves the cursor where it was", { editor.undo(); pump(&host, 2); caret_cell() } == (Some(2), Some(0)), || format!("{:?}", caret_cell()));
+            editor.redo();
+            pump(&host, 2);
+
+            load();
+            copy_row(1);
+            put(2, 1);
+            let n = step(36, 0, 0);
+            report.check("paste row below: after Bob", n == 1 && size() == (4, 2, 1) && text(3, 0).as_deref() == Some("Ann") && text(2, 0).as_deref() == Some("Bob"), || format!("n={n} {:?}", size()));
+            load();
+            copy_row(1);
+            put(0, 0);
+            let n = step(35, 0, 0);
+            report.check("paste row above the header is refused", n == -3 && size() == (3, 2, 1), || format!("n={n}"));
+            let n = step(36, 0, 0);
+            report.check("paste row below the header is a body row", n == 1 && size() == (4, 2, 1) && text(1, 0).as_deref() == Some("Ann"), || format!("n={n} {:?}", size()));
+
+            // Columns.
+            load();
+            put(1, 1);
+            editor.table_command(9);
+            editor.copy();
+            put(1, 0);
+            let n = step(37, 0, 0);
+            report.check("paste column left", n == 1 && size() == (3, 3, 1) && text(0, 0).as_deref() == Some("Age") && text(1, 0).as_deref() == Some("31") && text(2, 0).as_deref() == Some("42") && text(1, 1).as_deref() == Some("Ann"),
+                || format!("n={n} {:?} {}", size(), tbl(editor.structured_html())));
+            report.check("paste column left: the cursor is in its first cell", caret_cell() == (Some(0), Some(0)), || format!("{:?}", caret_cell()));
+            editor.undo();
+            pump(&host, 2);
+            report.check("paste column left: one undo", editor.structured_html() == original, || tbl(editor.structured_html()));
+            put(1, 1);
+            let n = step(38, 0, 0);
+            report.check("paste column right of the last", n == 1 && size() == (3, 3, 1) && text(1, 2).as_deref() == Some("31"), || format!("n={n} {:?}", size()));
+
+            // Cells overwrite.
+            load();
+            put(1, 0);
+            editor.table_command(7);
+            editor.copy();
+            put(2, 1);
+            report.check("one copied cell is held as cells, not rows", editor.table_command(42) == 2, || format!("{}", editor.table_command(42)));
+            let n = step(39, 0, 0);
+            report.check("paste cell over a cell", n == 1 && size() == (3, 2, 1) && text(2, 1).as_deref() == Some("Ann") && text(2, 0).as_deref() == Some("Bob"), || format!("n={n} {}", tbl(editor.structured_html())));
+            let changed = editor.structured_html();
+            undo_redo("paste cells", &mut report, &changed, &original);
+            load();
+            range(1, 0, 2, 1);
+            editor.copy();
+            put(2, 0);
+            let n = step(39, 0, 0);
+            report.check("paste cells past the last row adds a row", n == 4 && size() == (4, 2, 1) && text(2, 0).as_deref() == Some("Ann") && text(3, 1).as_deref() == Some("42"), || format!("n={n} {:?} {}", size(), tbl(editor.structured_html())));
+            load();
+            range(1, 0, 2, 1);
+            editor.copy();
+            put(1, 1);
+            let n = step(39, 0, 0);
+            report.check("paste cells past the last column leaves the rest out", n == 2 && size() == (3, 2, 1) && text(1, 1).as_deref() == Some("Ann") && text(2, 1).as_deref() == Some("Bob"), || format!("n={n} {:?}", size()));
+
+            // Merged cells and alignment travel.
+            load();
+            range(1, 0, 1, 1);
+            step(16, 0, 0);
+            put(1, 0);
+            editor.table_command(8);
+            editor.copy();
+            put(2, 0);
+            let n = step(36, 0, 0);
+            report.check("a merged row pastes merged", n == 1 && tbl(editor.structured_html()).matches("colspan=\"2\"").count() == 2, || format!("n={n} {}", tbl(editor.structured_html())));
+            load();
+            put(2, 1);
+            step(22, 0, 0);
+            copy_row(2);
+            put(1, 0);
+            step(36, 0, 0);
+            report.check("alignment comes with a copied row", field(2, 1, 9).as_deref() == Some("1") && field(2, 1, 10).as_deref() == Some("1"), || format!("{:?} {:?}", field(2, 1, 9), field(2, 1, 10)));
+
+            // Cut rows and columns.
+            load();
+            put(1, 0);
+            let n = step(40, 0, 0);
+            report.check("cut row removes it", n == 1 && size() == (2, 2, 1) && text(1, 0).as_deref() == Some("Bob"), || format!("n={n} {:?}", size()));
+            let cut = editor.structured_html();
+            undo_redo("cut row", &mut report, &cut, &original);
+            editor.redo();
+            pump(&host, 2);
+            put(1, 0);
+            let n = step(36, 0, 0);
+            report.check("a cut row pastes back", n == 1 && size() == (3, 2, 1) && text(1, 0).as_deref() == Some("Bob") && text(2, 0).as_deref() == Some("Ann"), || format!("n={n} {:?} {}", size(), tbl(editor.structured_html())));
+            load();
+            put(1, 1);
+            let n = step(41, 0, 0);
+            report.check("cut column removes it", n == 1 && size() == (3, 1, 1) && text(0, 0).as_deref() == Some("Name"), || format!("n={n} {:?}", size()));
+            put(1, 0);
+            let n = step(38, 0, 0);
+            report.check("a cut column pastes back", n == 1 && size() == (3, 2, 1) && text(1, 1).as_deref() == Some("31"), || format!("n={n} {:?}", size()));
+            load();
+            editor.set_selection(0, 0);
+            report.check("paste outside a table does nothing", editor.table_command(35) == 0 && editor.table_command(40) == 0, || String::new());
+
+            // A row pasted outside a table is not a header row.
+            load();
+            copy_row(1);
+            editor.set_selection(0, 0);
+            editor.paste();
+            pump(&host, 3);
+            let html = editor.structured_html();
+            report.check("a row pasted outside a table has no header row", html.matches("<table").count() == 2 && html.matches("<thead>").count() == 1, || html.replace('\n', ""));
+            load();
+            copy_row(0);
+            editor.set_selection(0, 0);
+            editor.paste();
+            pump(&host, 3);
+            let html = editor.structured_html();
+            report.check("a copied header row keeps being one", html.matches("<thead>").count() == 2, || html.replace('\n', ""));
+
+            // The readout's fields.
+            load();
+            range(1, 0, 1, 1);
+            step(16, 0, 0);
+            report.check("readout: a merged cell says how far it reaches", field(1, 0, 7).as_deref() == Some("2") && field(1, 0, 8).as_deref() == Some("1"), || format!("{:?} {:?}", field(1, 0, 7), field(1, 0, 8)));
+            report.check("readout: alignment of a right-aligned cell", field(1, 0, 9).as_deref() == Some("2") && field(1, 0, 10).as_deref() == Some("0"), || format!("{:?} {:?}", field(1, 0, 9), field(1, 0, 10)));
+            load();
+            report.check("readout: the row header is the first cell of the row", field(1, 1, 11).as_deref() == Some("Ann") && field(1, 0, 11).as_deref() == Some(""), || format!("{:?} {:?}", field(1, 1, 11), field(1, 0, 11)));
+            report.check("readout: the column header", field(2, 1, 5).as_deref() == Some("Age"), || format!("{:?}", field(2, 1, 5)));
+
             // Everything outside a table.
             editor.set_selection(0, 0);
             for what in [16, 17, 18, 26, 27, 28, 30, 31, 32, 33, 34] {

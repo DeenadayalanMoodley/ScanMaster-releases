@@ -19,6 +19,8 @@
 #include <QTextEdit>
 #include <QWindow>
 
+struct SmqhTableClip;
+
 class SmqhEditor : public QObject {
     Q_OBJECT
 public:
@@ -238,6 +240,10 @@ private:
     int selectInTable(int what);
     int deleteInTable(int what);
     int tableAction(int what, int a, int b);
+    int pasteTableParts(int what);
+    int cutTableLines(int what);
+    void captureTableClip();
+    std::shared_ptr<SmqhTableClip> m_tableClip;
     QPointer<QTextDocument> m_watchedDocument;
     void stepHistory(bool redo);
     QPointer<QTextEdit> m_edit;

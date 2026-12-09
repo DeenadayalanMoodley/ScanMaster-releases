@@ -319,18 +319,64 @@ pub(crate) struct TableCell {
     /// How many columns and rows the cell covers (more than 1 when merged).
     pub column_span: i32,
     pub row_span: i32,
+    /// Horizontal alignment (0 left, 1 center, 2 right, 3 justified) and
+    /// vertical (0 top, 1 middle, 2 bottom) of the cell.
+    pub h_align: i32,
+    pub v_align: i32,
+    /// The text of the first cell of the cell's row (empty in the first column).
+    pub row_header: String,
 }
 
 impl TableCell {
     pub(crate) fn parse(s: &str) -> Option<Self> {
-        let mut p = s.splitn(9, '\t');
+        let mut p = s.splitn(12, '\t');
         let mut num = || p.next()?.trim().parse::<i32>().ok();
         let (row, column, rows, columns, header_rows) = (num()?, num()?, num()?, num()?, num()?);
         let header = p.next().unwrap_or("").to_string();
         let text = p.next().unwrap_or("").to_string();
         let column_span = p.next().and_then(|v| v.trim().parse().ok()).unwrap_or(1);
         let row_span = p.next().and_then(|v| v.trim().parse().ok()).unwrap_or(1);
-        Some(TableCell { row, column, rows, columns, header_rows, header, text, column_span, row_span })
+        let h_align = p.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let v_align = p.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let row_header = p.next().unwrap_or("").to_string();
+        Some(TableCell { row, column, rows, columns, header_rows, header, text, column_span, row_span, h_align, v_align, row_header })
+    }
+
+    /// What is said on request (Table > Read Position in Table):
+    /// "Row 3 of 8, column 2 of 4, Age: 31, merged across 2 columns". The row
+    /// header (the first cell of the row) is only named when `row_headers`.
+    pub(crate) fn position_report(&self, row_headers: bool) -> String {
+        let text = if self.text.trim().is_empty() { "blank" } else { self.text.trim() };
+        let mut out = format!("Row {} of {}, column {} of {}", self.row + 1, self.rows, self.column + 1, self.columns);
+        let in_header = self.row < self.header_rows;
+        let mut names = Vec::new();
+        if in_header {
+            names.push("header row".to_string());
+        } else if !self.header.trim().is_empty() {
+            names.push(self.header.trim().to_string());
+        }
+        if row_headers && self.column > 0 && !self.row_header.trim().is_empty() {
+            names.push(format!("row header {}", self.row_header.trim()));
+        }
+        out.push_str(", ");
+        if names.is_empty() {
+            out.push_str(text);
+        } else {
+            out.push_str(&format!("{}: {text}", names.join(", ")));
+        }
+        match (self.column_span > 1, self.row_span > 1) {
+            (true, true) => out.push_str(&format!(", merged across {} columns and down {} rows", self.column_span, self.row_span)),
+            (true, false) => out.push_str(&format!(", merged across {} columns", self.column_span)),
+            (false, true) => out.push_str(&format!(", merged down {} rows", self.row_span)),
+            _ => {}
+        }
+        if self.h_align != 0 || self.v_align != 0 {
+            let vertical = ["top", "middle", "bottom"][self.v_align.clamp(0, 2) as usize];
+            let horizontal = ["left", "center", "right", "justified"][self.h_align.clamp(0, 3) as usize];
+            out.push_str(&format!(", aligned {vertical} {horizontal}"));
+        }
+        out.push('.');
+        out
     }
 
     /// What is said on moving to it: "Age: 31, row 2, column 2".
@@ -379,24 +425,35 @@ pub(crate) enum TableCommand {
     MoveRowDown = 32,
     SumAbove = 33,
     SumLeft = 34,
+    PasteRowsAbove = 35,
+    PasteRowsBelow = 36,
+    PasteColumnsLeft = 37,
+    PasteColumnsRight = 38,
+    PasteCells = 39,
+    CutRows = 40,
+    CutColumns = 41,
+    /// Not a command: asks what the clipboard holds (0 no table cells, 1 whole
+    /// rows, 2 other cells), for Ctrl+V in a table.
+    ClipKind = 42,
 }
 
 impl TableCommand {
     /// The command with the shim's number `n`.
     pub(crate) fn from_number(n: i32) -> Option<Self> {
         use TableCommand::*;
-        const ALL: [TableCommand; 34] = [
+        const ALL: [TableCommand; 41] = [
             RowsAbove, RowsBelow, ColumnsLeft, ColumnsRight, CellsRight, CellsDown, SelectCell, SelectRow, SelectColumn, SelectTable,
             DeleteCellsLeft, DeleteCellsUp, DeleteRows, DeleteColumns, DeleteTable, Merge, Split, AlignTopLeft, AlignTopCenter,
             AlignTopRight, AlignMiddleLeft, AlignMiddleCenter, AlignMiddleRight, AlignBottomLeft, AlignBottomCenter, AlignBottomRight,
-            HeaderRow, ToText, FromText, Sort, MoveRowUp, MoveRowDown, SumAbove, SumLeft,
+            HeaderRow, ToText, FromText, Sort, MoveRowUp, MoveRowDown, SumAbove, SumLeft, PasteRowsAbove, PasteRowsBelow,
+            PasteColumnsLeft, PasteColumnsRight, PasteCells, CutRows, CutColumns,
         ];
         ALL.get((n - 1) as usize).copied().filter(|_| n >= 1)
     }
 
     /// Whether it changes the document (selecting doesn't).
     pub(crate) fn changes_the_table(self) -> bool {
-        !matches!(self, TableCommand::SelectCell | TableCommand::SelectRow | TableCommand::SelectColumn | TableCommand::SelectTable)
+        !matches!(self, TableCommand::SelectCell | TableCommand::SelectRow | TableCommand::SelectColumn | TableCommand::SelectTable | TableCommand::ClipKind)
     }
 
     /// The alignment commands: ("top", "left") and so on.
@@ -464,6 +521,20 @@ impl TableCommand {
                 let way = if self == SumAbove { "above" } else { "to the left" };
                 return format!("Sum {} inserted, adding {} {way}.", cell.text.trim(), many_n(result, "number"));
             }
+            PasteRowsAbove | PasteRowsBelow => {
+                let place = if self == PasteRowsAbove { "above" } else { "below" };
+                return format!("{} pasted {place}. {}. The table has {}.", many_n(result, "row"), cell.describe(), many_n(cell.rows, "row"));
+            }
+            PasteColumnsLeft | PasteColumnsRight => {
+                let place = if self == PasteColumnsLeft { "to the left" } else { "to the right" };
+                return format!("{} pasted {place}. {}. The table has {}.", many_n(result, "column"), cell.describe(), many_n(cell.columns, "column"));
+            }
+            PasteCells => {
+                let grown = if cell.rows > before.rows { format!(" {} added at the end.", many_n(cell.rows - before.rows, "row")) } else { String::new() };
+                return format!("{} pasted over the cells from here.{grown} {}.", many_n(result, "cell"), cell.describe());
+            }
+            CutRows => return format!("{} cut to the clipboard. {}. The table has {}.", many_n(result, "row"), cell.describe(), many_n(cell.rows, "row")),
+            CutColumns => return format!("{} cut to the clipboard. {}. The table has {}.", many_n(result, "column"), cell.describe(), many_n(cell.columns, "column")),
             _ => {}
         }
         if let Some((vertical, horizontal)) = self.alignment() {
@@ -550,6 +621,14 @@ impl TableCommand {
             (MoveRowUp, -14) => "The row is already the first.",
             (MoveRowDown, -14) => "The row is already the last.",
             (MoveRowUp | MoveRowDown, -3) => "A row can't move into or out of the header rows. Turn the header row off first.",
+            (PasteRowsAbove | PasteRowsBelow | PasteColumnsLeft | PasteColumnsRight | PasteCells, -15) => {
+                "Nothing to paste. Select cells, a row or a column in a table and copy or cut them first."
+            }
+            (PasteRowsAbove | PasteRowsBelow, -3) => "Rows can't be pasted among the header rows. Paste below the header row instead.",
+            (PasteRowsAbove | PasteRowsBelow | PasteColumnsLeft | PasteColumnsRight, -2) => {
+                "A merged cell is in the way. Paste next to it instead."
+            }
+            (PasteCells, -2) => "Merged cells are in the way. The cells can't be pasted over them.",
             (SumAbove, -7) => "There are no numbers above to add.",
             (SumLeft, -7) => "There are no numbers to the left to add.",
             (_, -2) if self.is_cell_delete() => "Merged cells are in the way. A cell can't be deleted here.",
@@ -2449,7 +2528,7 @@ mod table_command_tests {
     use super::{TableCell, TableCommand};
 
     fn cell(row: i32, column: i32, header_rows: i32, header: &str) -> TableCell {
-        TableCell { row, column, rows: 4, columns: 3, header_rows, header: header.to_string(), text: String::new(), column_span: 1, row_span: 1 }
+        TableCell { row, column, rows: 4, columns: 3, header_rows, header: header.to_string(), text: String::new(), column_span: 1, row_span: 1, h_align: 0, v_align: 0, row_header: String::new() }
     }
 
     fn said(command: TableCommand, result: i32, now: TableCell) -> String {
@@ -2457,6 +2536,53 @@ mod table_command_tests {
         command.announcement(result, &before, Some(&now))
     }
 
+
+    #[test]
+    fn the_position_report_names_the_cell_its_headers_and_its_merge() {
+        let mut c = TableCell { text: "31".to_string(), row: 2, column: 1, rows: 8, columns: 4, ..cell(2, 1, 1, "Age") };
+        assert_eq!(c.position_report(false), "Row 3 of 8, column 2 of 4, Age: 31.");
+        c.column_span = 2;
+        assert_eq!(c.position_report(false), "Row 3 of 8, column 2 of 4, Age: 31, merged across 2 columns.");
+        c.row_span = 3;
+        assert!(c.position_report(false).ends_with("merged across 2 columns and down 3 rows."));
+        c.column_span = 1;
+        c.row_span = 1;
+        c.row_header = "Ann".to_string();
+        assert_eq!(c.position_report(false), "Row 3 of 8, column 2 of 4, Age: 31.");
+        assert_eq!(c.position_report(true), "Row 3 of 8, column 2 of 4, Age, row header Ann: 31.");
+        c.h_align = 1;
+        c.v_align = 1;
+        assert!(c.position_report(false).ends_with("aligned middle center."));
+        let header = TableCell { text: "Age".to_string(), ..cell(0, 1, 1, "") };
+        assert_eq!(header.position_report(false), "Row 1 of 4, column 2 of 3, header row: Age.");
+        let blank = cell(1, 0, 0, "");
+        assert_eq!(blank.position_report(true), "Row 2 of 4, column 1 of 3, blank.");
+    }
+
+    #[test]
+    fn a_cell_line_from_the_editor_has_all_its_fields() {
+        let c = TableCell::parse("1	2	8	4	1	Age	31	2	1	1	2	Ann").unwrap();
+        assert_eq!((c.column_span, c.row_span, c.h_align, c.v_align, c.row_header.as_str()), (2, 1, 1, 2, "Ann"));
+        // An older editor sends fewer; they default.
+        let old = TableCell::parse("1	2	8	4	1	Age	31").unwrap();
+        assert_eq!((old.column_span, old.h_align, old.row_header.as_str()), (1, 0, ""));
+    }
+
+    #[test]
+    fn pasting_and_cutting_cells_say_what_happened_or_why_not() {
+        use TableCommand::*;
+        let now = TableCell { text: "Ann".to_string(), ..cell(2, 0, 1, "Name") };
+        let before = TableCell { rows: 3, ..now.clone() };
+        assert_eq!(PasteRowsAbove.announcement(1, &before, Some(&now)), "1 row pasted above. Name: Ann, row 3, column 1. The table has 4 rows.");
+        assert!(PasteColumnsRight.announcement(2, &before, Some(&now)).starts_with("2 columns pasted to the right."));
+        assert!(PasteCells.announcement(4, &before, Some(&now)).starts_with("4 cells pasted over the cells from here."));
+        assert!(CutRows.announcement(1, &before, Some(&now)).starts_with("1 row cut to the clipboard."));
+        assert!(PasteRowsAbove.refusal(-15).starts_with("Nothing to paste."));
+        assert!(PasteRowsAbove.refusal(-3).contains("header"));
+        assert!(PasteCells.refusal(-2).contains("Merged"));
+        assert_eq!(TableCommand::from_number(41), Some(CutColumns));
+        assert_eq!(TableCommand::from_number(42), None);
+    }
     #[test]
     fn an_inserted_row_is_said_with_its_place_and_the_new_size() {
         assert_eq!(
@@ -2567,11 +2693,11 @@ mod table_command_tests {
 
     #[test]
     fn commands_are_found_by_their_number() {
-        for n in 1..=34 {
+        for n in 1..=41 {
             assert_eq!(TableCommand::from_number(n).map(|c| c as i32), Some(n));
         }
         assert_eq!(TableCommand::from_number(0), None);
-        assert_eq!(TableCommand::from_number(35), None);
+        assert_eq!(TableCommand::from_number(42), None);
     }
 
     #[test]

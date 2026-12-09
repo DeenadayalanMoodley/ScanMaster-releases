@@ -114,6 +114,22 @@ try {
   Check 'table deleted' ((Grid-Size) -eq '(not in a table)') (Grid-Size)
   Command 1101
   Check 'Undo brings the table back with the cursor in it: 2x2' ((Grid-Size) -eq '2x2') (Grid-Size)
+  # Copy, cut and paste of rows: 1104 copy, 1105 paste (Ctrl+V), 1374 paste row below, 1378 cut rows.
+  Command 1340                    # a new body row below the header (3x2), the cursor in it
+  Command 1380                    # read the position (checked in the log)
+  Command 1346; Command 1104      # select the row, copy it
+  Command 1374                    # paste rows below
+  Check 'paste row below: 4x2' ((Grid-Size) -eq '4x2') (Grid-Size)
+  Command 1101
+  Check 'one undo takes the pasted row back' ((Grid-Size) -eq '3x2') (Grid-Size)
+  Command 1105                    # plain paste in the table: the copied row goes in as a row
+  Check 'Ctrl+V of a copied row inserts a row: 4x2' ((Grid-Size) -eq '4x2') (Grid-Size)
+  Command 1101
+  Command 1378                    # cut the row the cursor is in
+  Check 'cut row removes it: 2x2' ((Grid-Size) -eq '2x2') (Grid-Size)
+  Command 1101
+  Check 'one undo brings the cut row back' ((Grid-Size) -eq '3x2') (Grid-Size)
+  Command 1101                    # and the row inserted at the start: 2x2, the cursor in the header row
   # Merge, alignment: the cursor is back in the header's first cell, in a 2x2 table.
   Command 1346; Command 1354      # select the row the cursor is in, merge its cells
   $html = Saved
@@ -137,6 +153,7 @@ try {
   Get-Process ScanMaster -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst*" } | Stop-Process -Force
 }
 $log = Get-ChildItem $dst -Recurse -Filter scanmaster.log | Select-Object -First 1
+if ($log) { $all = (Get-ChildItem $dst -Recurse -Include scanmaster.log,scanmaster.old | ForEach-Object { Get-Content $_.FullName -Raw }) -join ' '; Check 'the position is read out' ($all -match 'WhereAmI: Row 3 of 3, column 2 of 2, Age: blank') }
 if ($log) { Get-Content $log.FullName | Select-String 'Tables' | ForEach-Object { Write-Host ('  log: ' + $_.Line) } }
 Write-Host "failed: $script:failed"
 exit $script:failed

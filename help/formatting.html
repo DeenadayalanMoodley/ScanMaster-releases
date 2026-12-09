@@ -45,6 +45,8 @@
 <li><a href="#cell-alignment-and-header-rows">Cell alignment and header rows</a></li>
 <li><a href="#sorting-moving-rows-and-sums">Sorting, moving rows and sums</a></li>
 <li><a href="#converting-between-tables-and-text">Converting between tables and text</a></li>
+<li><a href="#copying-cutting-and-pasting-table-cells">Copying, cutting and pasting rows, columns and cells</a></li>
+<li><a href="#reading-where-you-are-in-a-table">Reading where you are in a table</a></li>
 </ul></li>
 <li><a href="#footnotes-and-endnotes">Footnotes and endnotes</a></li>
 <li><a href="#colour-highlighting-and-case">Colour, highlighting, and case</a></li>
@@ -191,8 +193,9 @@ but not down, and cells can&rsquo;t be inserted where merged cells are in the wa
 merging, splitting, aligning, sorting and converting described below. With the cursor in a table, the context menu (right-click, the Applications key or
 <kbd>Shift+F10</kbd>) starts with a <strong>Table</strong> submenu holding all of them, in the same order and with
 the same letters and shortcuts; outside a table the context menu is unchanged. In the menus the cell
-alignments are named by position only (Top Left, Middle Center and so on). None of the commands has a shortcut of its own;
-you can give them one in the <a href="keyboard_manager.html">Keyboard Manager</a> (under Table).</p>
+alignments are named by position only (Top Left, Middle Center and so on). Only <strong>Read Position in Table</strong>
+has a shortcut to start with, <kbd>Ctrl+Alt+Shift+T</kbd>; you can give the others one in the
+<a href="keyboard_manager.html">Keyboard Manager</a> (under Table).</p>
 
 <h3 id="selecting-cells-rows-columns-and-the-table">Selecting cells, rows, columns and the table</h3>
 <p>With the cursor in a table, choose from <strong>Table &rsaquo; Select</strong>:
@@ -258,6 +261,35 @@ back. <strong>Table &rsaquo; Convert Text to Table&hellip;</strong> turns the se
 what separates the cells (tabs, commas or semicolons, one row for each paragraph) or paragraph marks, in which case
 you say how many columns there are and each paragraph is a cell. Character formatting in the text is not carried
 into the new cells.</p>
+
+<h3 id="copying-cutting-and-pasting-table-cells">Copying, cutting and pasting rows, columns and cells</h3>
+<p>Select cells, a row or a column (see Selecting, above) and copy or cut them as usual with <kbd>Ctrl+C</kbd>
+or <kbd>Ctrl+X</kbd>. They are then kept as cells, as long as the clipboard still holds them. The
+<strong>Table &rsaquo; Cut and Paste</strong> submenu puts them back as cells:</p>
+<ul>
+  <li><strong>Paste Rows Above</strong> and <strong>Paste Rows Below</strong> insert the copied rows next to
+      the row the cursor is in. Rows can&rsquo;t be pasted among the header rows; paste below the last one.</li>
+  <li><strong>Paste Columns Left</strong> and <strong>Paste Columns Right</strong> insert the copied columns
+      next to the cursor&rsquo;s column. Cells the copy has more of than the table has rows are left out.</li>
+  <li><strong>Paste Cells</strong> puts the copied cells over the cells from the cursor on, and adds rows at the
+      end if they don&rsquo;t fit. Cells past the last column are left out. It refuses when merged cells are in the way.</li>
+  <li><strong>Cut Rows</strong> and <strong>Cut Columns</strong> take the row or column the cursor is in (or the
+      ones the selection covers) to the clipboard and remove them from the table. Plain
+      <strong>Cut</strong> only empties the selected cells and leaves the table as it is.</li>
+</ul>
+<p>Each is one step for Undo and says what it did. <kbd>Ctrl+V</kbd> in a table does the same when the clipboard
+holds cells copied from a table: whole rows go in as rows above the cursor&rsquo;s row, as in Word, and other cells
+go over the cells from the cursor on. Anything else, and everything outside a table, pastes as before. Cells
+pasted outside a table become a new table whose rows are not header rows, unless you copied the header row. Merged
+cells, cell alignment, bold and other formatting go with the copy. Column widths and borders are not carried:
+tables don&rsquo;t keep those yet. Copying to another program gives the cells as tab-separated text.</p>
+<h3 id="reading-where-you-are-in-a-table">Reading where you are in a table</h3>
+<p><strong>Table &rsaquo; Read Position in Table</strong> (<kbd>Ctrl+Alt+Shift+T</kbd>) says the row and column
+with the table&rsquo;s size, the cell&rsquo;s column header (the header row&rsquo;s cell above it), its text, and
+whether it is merged or aligned: &ldquo;Row 3 of 8, column 2 of 4, Age: 31, merged across 2 columns.&rdquo; A cell in
+the header row says so. It is spoken the way other messages are, so NVDA, JAWS and Narrator say it. Outside a table
+it says &ldquo;Not in a table.&rdquo; <strong>Table &rsaquo; First Column Is a Header On or Off</strong> makes it also
+name the first cell of the row (&ldquo;row header Ann&rdquo;); that choice lasts until you close Scan Master.</p>
 
 <p>Tables are real tables for your screen reader. With NVDA, moving into a table says its size, moving
 between cells says the row and column (and the column header). <kbd>Ctrl+Alt+arrow keys</kbd> move left,
