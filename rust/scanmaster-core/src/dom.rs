@@ -167,6 +167,10 @@ impl CellProps {
     }
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 impl Block {
     /// The extras of the cell at `row`, `cell` (plain if there are none).
     pub fn cell_props(&self, row: usize, cell: usize) -> CellProps {
@@ -227,6 +231,16 @@ pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_cells: Option<Vec<Vec<CellProps>>>,
 
+    /// A table's title and description (Word's alt text): what a screen reader
+    /// says on reaching the table. `None` when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_description: Option<String>,
+    /// The first column holds the rows' headers (`<th scope="row">`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub table_first_column_header: bool,
+
     /// `"page" | "section" | "column"` (block_kind == Break).
     pub break_type: String,
 
@@ -258,6 +272,9 @@ impl Default for Block {
             table_rows: None,
             table_header_rows: 0,
             table_cells: None,
+            table_title: None,
+            table_description: None,
+            table_first_column_header: false,
             break_type: "page".to_string(),
             runs: Vec::new(),
         }

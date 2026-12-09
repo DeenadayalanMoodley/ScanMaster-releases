@@ -238,23 +238,75 @@ fn append_block_body(out: &mut String, b: &Block) {
             out.push('\n');
         }
         BlockType::Table if b.table_rows.is_some() => {
+            // Merged cells: a cell merged across is a first cell (`\clmgf`) and
+            // continuing ones (`\clmrg`); merged down, `\clvmgf` then `\clvmrg`
+            // in the rows below, where the covered cells are written empty.
+            let cell_width = 1800;
+            let mut covered: Vec<(i32, i32)> = Vec::new(); // by column: rows still to cover, columns wide
             for (row_index, row) in b.table_rows.as_ref().unwrap().iter().enumerate() {
                 out.push_str(r"{\trowd");
                 // A header row (repeated on each page; Word's column headers).
                 if (row_index as i32) < b.table_header_rows {
                     out.push_str(r"\trhdr");
                 }
-                let cell_width = 1800;
-                for c in 0..row.len() {
-                    let right = cell_width * (c as i32 + 1);
-                    out.push_str(&format!(r"\cellx{right}"));
+                // (cell number or None for a continued one, first column, columns, flags of the first cell)
+                let mut placed: Vec<(Option<usize>, usize, usize, String)> = Vec::new();
+                let (mut col, mut j) = (0usize, 0usize);
+                loop {
+                    if let Some(&(left, width)) = covered.get(col).filter(|c| c.0 > 0) {
+                        covered[col].0 -= 1;
+                        placed.push((None, col, width as usize, r"\clvmrg".to_string()));
+                        col += width as usize;
+                        let _ = left;
+                    } else if j < row.len() {
+                        let p = b.cell_props(row_index, j);
+                        let span = p.col_span.max(1) as usize;
+                        let mut flags = String::new();
+                        if p.row_span > 1 {
+                            flags.push_str(r"\clvmgf");
+                            if covered.len() < col + 1 {
+                                covered.resize(col + 1, (0, 1));
+                            }
+                            covered[col] = (p.row_span - 1, span as i32);
+                        }
+                        match p.valign.as_str() {
+                            "middle" => flags.push_str(r"\clvertalc"),
+                            "bottom" => flags.push_str(r"\clvertalb"),
+                            _ => {}
+                        }
+                        placed.push((Some(j), col, span, flags));
+                        col += span;
+                        j += 1;
+                    } else {
+                        break;
+                    }
                 }
-                for cell in row {
+                // One cell definition per column; a merged cell has several.
+                for (_, c, span, flags) in &placed {
+                    for k in 0..*span {
+                        if *span > 1 {
+                            out.push_str(if k == 0 { r"\clmgf" } else { r"\clmrg" });
+                        }
+                        if k == 0 || flags.contains(r"\clvmrg") {
+                            out.push_str(flags);
+                        } else if flags.contains(r"\clvmgf") {
+                            out.push_str(r"\clvmgf");
+                        }
+                        let right = cell_width * ((c + k) as i32 + 1);
+                        out.push_str(&format!(r"\cellx{right}"));
+                    }
+                }
+                for (cell_number, _, span, _) in &placed {
                     out.push_str(r"\pard\intbl ");
-                    for cb in cell {
-                        append_runs(out, &cb.runs, false, false);
+                    if let Some(cell) = cell_number.and_then(|n| row.get(n)) {
+                        for cb in cell {
+                            append_runs(out, &cb.runs, false, false);
+                        }
                     }
                     out.push_str(r"\cell");
+                    for _ in 1..*span {
+                        out.push_str(r"\pard\intbl \cell");
+                    }
                 }
                 out.push_str("\\row}\n");
             }

@@ -485,6 +485,14 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_table_cell_at(smqh_editor_t* editor, 
     return copyOut(reinterpret_cast<SmqhEditor*>(editor)->tableCellInfo(position), buffer, capacity);
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_set_table_properties(smqh_editor_t* editor, const wchar_t* title, const wchar_t* description, int32_t first_column, int32_t header_rows)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->setTableProperties(
+        QString::fromWCharArray(title ? title : L""), QString::fromWCharArray(description ? description : L""),
+        first_column != 0, header_rows);
+}
+
 SMQH_API int32_t SMQH_CALL smqh_editor_move_to_cell(smqh_editor_t* editor, int32_t forward)
 {
     if (!editor) return 0;

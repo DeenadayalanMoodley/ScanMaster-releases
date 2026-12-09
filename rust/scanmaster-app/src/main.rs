@@ -337,7 +337,8 @@ const ID_TABLE_PASTE_CELLS: usize = 1377;
 const ID_TABLE_CUT_ROWS: usize = 1378;
 const ID_TABLE_CUT_COLUMNS: usize = 1379;
 const ID_TABLE_WHERE: usize = 1380; // speaks the cell's position (not an editor command)
-const ID_TABLE_FIRST_COLUMN: usize = 1381; // the first column is a header, for this session
+const ID_TABLE_FIRST_COLUMN: usize = 1381; // the first column is a header (kept in the table)
+const ID_TABLE_PROPERTIES: usize = 1469; // title, description, header rows, first column
 // The editor's commands 43..=59 are these ids - 1407 (49 is not used).
 const ID_TABLE_GOTO: usize = 1450;
 const ID_TABLE_FIRST_IN_ROW: usize = 1451;
@@ -781,7 +782,7 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
         ID_INSERT_TABLE | ID_TABLE_ROWS_ABOVE | ID_TABLE_ROWS_BELOW | ID_TABLE_COLUMNS_LEFT | ID_TABLE_COLUMNS_RIGHT
         | ID_TABLE_CELLS_RIGHT | ID_TABLE_CELLS_DOWN
-        | ID_TABLE_SELECT_CELL..=ID_TABLE_FIRST_COLUMN | ID_TABLE_GOTO..=ID_TABLE_READ_COLUMN => ("Tables", |c| c.tables),
+        | ID_TABLE_SELECT_CELL..=ID_TABLE_FIRST_COLUMN | ID_TABLE_GOTO..=ID_TABLE_PROPERTIES => ("Tables", |c| c.tables),
         ID_INSERT_FOOTNOTE | ID_INSERT_ENDNOTE => ("Footnotes and endnotes", |c| c.notes),
         _ => return None,
     })
@@ -2690,7 +2691,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("table.where_am_i", ID_TABLE_WHERE), ("table.first_column_header", ID_TABLE_FIRST_COLUMN),
     ("table.go_to_cell", ID_TABLE_GOTO), ("table.first_cell_in_row", ID_TABLE_FIRST_IN_ROW), ("table.last_cell_in_row", ID_TABLE_LAST_IN_ROW),
     ("table.first_cell_in_column", ID_TABLE_FIRST_IN_COLUMN), ("table.last_cell_in_column", ID_TABLE_LAST_IN_COLUMN),
-    ("table.split_table", ID_TABLE_SPLIT_TABLE), ("table.read_row", ID_TABLE_READ_ROW), ("table.read_column", ID_TABLE_READ_COLUMN),
+    ("table.split_table", ID_TABLE_SPLIT_TABLE), ("table.read_row", ID_TABLE_READ_ROW), ("table.read_column", ID_TABLE_READ_COLUMN), ("table.properties", ID_TABLE_PROPERTIES),
     ("table.average_above", ID_TABLE_AVERAGE_ABOVE), ("table.average_left", ID_TABLE_AVERAGE_LEFT),
     ("table.count_above", ID_TABLE_COUNT_ABOVE), ("table.count_left", ID_TABLE_COUNT_LEFT),
     ("table.minimum_above", ID_TABLE_MIN_ABOVE), ("table.minimum_left", ID_TABLE_MIN_LEFT),
@@ -2984,6 +2985,7 @@ fn table_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_popup(menu, paste, "&Cut and Paste");
         append_sep(menu);
         append_str(menu, ID_TABLE_WHERE, "&Read Position in Table");
+        append_str(menu, ID_TABLE_PROPERTIES, "Table Propert&y Settings…");
         append_str(menu, ID_TABLE_FIRST_COLUMN, "First Colum&n Is a Header On or Off");
         append_sep(menu);
         append_str(menu, ID_TABLE_TO_TEXT, "Convert Ta&ble to Text…");
@@ -6398,16 +6400,56 @@ fn do_table_with_choices(hwnd: HWND, command: editor_backend::TableCommand) {
     announce_for_screen_reader(said);
 }
 
-/// Whether the first column of a table is named as the row's header when the
-/// position is read (Table > First Column Is a Header). Per session.
-static TABLE_FIRST_COLUMN_HEADER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Table > Table Properties: the table's title and description (what a
+/// screen reader says on reaching it), its header rows and whether its first
+/// column holds the rows' headers. All are kept in the document.
+fn do_table_properties(hwnd: HWND) {
+    use dialogs::table_form::{show_form_text, FormField};
+    let Some(cell) = with_active_editor(|e| e.table_cell_at(e.selection().start)).flatten() else {
+        announce_for_screen_reader("Not in a table.".to_string());
+        return;
+    };
+    let title = format!("Table Properties: {} rows by {} columns", cell.rows, cell.columns);
+    let Some(answers) = show_form_text(hwnd, &title, &[
+        FormField::Text { label: "&Title:", default: cell.title.clone() },
+        FormField::Text { label: "&Description:", default: cell.description.clone() },
+        FormField::Number { label: "&Header rows (0 for none):", default: cell.header_rows, min: 0, max: cell.rows },
+        FormField::Choice { label: "&First column is a header:", options: vec!["No", "Yes"], default: usize::from(cell.first_column_header) },
+    ]) else {
+        return;
+    };
+    let new_title = answers[0].trim().to_string();
+    let new_description = answers[1].trim().to_string();
+    let header_rows: i32 = answers[2].parse().unwrap_or(cell.header_rows);
+    let first_column = answers[3] == "1";
+    let result = with_active_editor(|e| e.set_table_properties(&new_title, &new_description, first_column, header_rows)).unwrap_or(0);
+    let said = match result {
+        1 => {
+            with_active_editor(|e| e.mark_dirty());
+            let mut parts = vec!["Table properties set".to_string()];
+            if !new_title.is_empty() {
+                parts.push(format!("title {new_title}"));
+            }
+            parts.push(format!("{} header {}", header_rows, if header_rows == 1 { "row" } else { "rows" }));
+            if first_column {
+                parts.push("first column is a header".to_string());
+            }
+            format!("{}.", parts.join(", "))
+        }
+        -1 => "The document is read only.".to_string(),
+        -3 => format!("A table of {} rows can't have {header_rows} header rows.", cell.rows),
+        _ => "Not in a table.".to_string(),
+    };
+    scanmaster_core::logging::log_info("Tables", &format!("Properties: {said}"));
+    announce_for_screen_reader(said);
+}
 
 /// Table > Read Position in Table: speaks the cell's row and column, its
 /// headers, what it holds and any merge or alignment.
 fn do_table_where() {
     let said = with_active_editor(|editor| {
         match editor.table_cell_at(editor.selection().start) {
-            Some(cell) => cell.position_report(TABLE_FIRST_COLUMN_HEADER.load(std::sync::atomic::Ordering::Relaxed)),
+            Some(cell) => { let first = cell.first_column_header; cell.position_report(first) },
             None => "Not in a table.".to_string(),
         }
     });
@@ -7670,7 +7712,15 @@ fn caret_feedback() {
         .unwrap_or_default();
     let t2 = t0.elapsed();
     // Whether the cursor is in a table (Tab then moves between cells).
-    let in_table = with_active_editor(|e| e.table_cell_at(sel.start).is_some()).unwrap_or(false);
+    let table_here = with_active_editor(|e| e.table_cell_at(sel.start)).flatten();
+    let in_table = table_here.is_some();
+    // Reaching a table that has a title or a description says them.
+    thread_local! { static WAS_IN_TABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    if WAS_IN_TABLE.with(|c| c.replace(in_table)) != in_table && in_table && !reading {
+        if let Some(intro) = table_here.as_ref().and_then(|c| c.intro()) {
+            announce_for_screen_reader(intro);
+        }
+    }
     CARET_IN_TABLE.store(in_table, std::sync::atomic::Ordering::Relaxed);
     // The formatting's earcons: what starts or ends where the cursor now is
     // (not while selecting, and not for typing - see `earcons::format_events`).
@@ -10116,13 +10166,28 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
                 do_table_with_choices(hwnd, command);
             }
         }
+        ID_TABLE_PROPERTIES => do_table_properties(hwnd),
         ID_TABLE_FIRST_COLUMN => {
-            let on = !TABLE_FIRST_COLUMN_HEADER.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
-            announce_for_screen_reader(if on {
-                "First column is a header: it is named when the position in a table is read. For this session only.".to_string()
-            } else {
-                "First column is a header off.".to_string()
-            });
+            let cell = with_active_editor(|e| e.table_cell_at(e.selection().start)).flatten();
+            let said = match cell {
+                None => "Not in a table.".to_string(),
+                Some(c) => {
+                    let on = !c.first_column_header;
+                    match with_active_editor(|e| e.set_table_properties(&c.title, &c.description, on, -1)).unwrap_or(0) {
+                        1 => {
+                            with_active_editor(|e| e.mark_dirty());
+                            if on {
+                                "First column is a header: it is named as the row's header, and saved so.".to_string()
+                            } else {
+                                "First column is a header off.".to_string()
+                            }
+                        }
+                        -1 => "The document is read only.".to_string(),
+                        _ => "Not in a table.".to_string(),
+                    }
+                }
+            };
+            announce_for_screen_reader(said);
         }
         ID_TABLE_MERGE..=ID_TABLE_CUT_COLUMNS => {
             if let Some(command) = editor_backend::TableCommand::from_number((id - 1338) as i32) {
@@ -12611,7 +12676,7 @@ mod table_menu_tests {
     fn the_table_menu_has_a_letter_for_every_item_and_none_twice_in_a_menu() {
         let mut ids = Vec::new();
         check_menu(table_menu(), "Table", &mut ids);
-        assert_eq!(ids.len(), 61, "one item for each of the 61 table commands");
+        assert_eq!(ids.len(), 62, "one item for each of the 62 table commands");
         // The menu bar's Table menu also starts with Insert Table.
         let mut bar_letters = vec!['t'];
         bar_letters.extend(items(table_menu()).iter().filter_map(|(l, ..)| letter(l)));

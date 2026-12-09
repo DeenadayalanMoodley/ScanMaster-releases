@@ -258,12 +258,26 @@ pub(crate) fn cell_attrs(p: &CellProps) -> String {
     s
 }
 
+/// `<table>` with its description as `title` (what screen readers give a
+/// table as its description; `summary` is obsolete and not valid in EPUB).
+pub(crate) fn table_open_tag(b: &Block, extra: &str) -> String {
+    let description = b.table_description.as_deref().filter(|d| !d.trim().is_empty());
+    match description {
+        Some(d) => format!("<table{extra} title=\"{}\">\n", esc_attr(d)),
+        None => format!("<table{extra}>\n"),
+    }
+}
+
 /// A table's rows: its header rows in `<thead>` as `<th scope="col">` cells
 /// (the column headers screen readers say), the rest in `<tbody>`.
 pub(crate) fn append_table_rows(out: &mut String, b: &Block, append_block: fn(&mut String, &Block)) {
     let Some(rows) = b.table_rows.as_ref() else { return };
     if rows.is_empty() {
         return; // no rows, so no <tbody> either (an empty one used to close a section never opened)
+    }
+    // The title is the table's caption, which is also its accessible name.
+    if let Some(title) = b.table_title.as_deref().filter(|t| !t.trim().is_empty()) {
+        out.push_str(&format!("<caption>{}</caption>\n", esc(title)));
     }
     let headers = (b.table_header_rows.max(0) as usize).min(rows.len());
     for (i, row) in rows.iter().enumerate() {
@@ -277,12 +291,13 @@ pub(crate) fn append_table_rows(out: &mut String, b: &Block, append_block: fn(&m
             out.push_str("<tbody>\n");
         }
         let (tag, extra) = if i < headers { ("th", " scope=\"col\"") } else { ("td", "") };
-        let close = format!("</{tag}>");
         out.push_str("<tr>");
         for (j, cell) in row.iter().enumerate() {
+            // With the first column as the rows' headers, its body cells are <th scope="row">.
+            let (tag, extra) = if i >= headers && j == 0 && b.table_first_column_header { ("th", " scope=\"row\"") } else { (tag, extra) };
             out.push_str(&format!("<{tag}{extra}{}>", cell_attrs(&b.cell_props(i, j))));
             append_blocks(out, cell, append_block);
-            out.push_str(&close);
+            out.push_str(&format!("</{tag}>"));
         }
         out.push_str("</tr>\n");
     }
@@ -409,7 +424,7 @@ fn append_block(out: &mut String, b: &Block) {
             }
         }
         BlockType::Table if b.table_rows.is_some() => {
-            out.push_str("<table border=\"1\">\n");
+            out.push_str(&table_open_tag(b, " border=\"1\""));
             append_table_rows(out, b, append_block);
             out.push_str("</table>\n");
         }
@@ -1188,7 +1203,19 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
             if !rows.is_empty() {
                 let table_header_rows = table_header_rows(el).min(rows.len() as i32);
                 let table_cells = props.iter().flatten().any(|p| !p.is_plain()).then_some(props);
-                blocks.push(Block { block_kind: BlockType::Table, table_rows: Some(rows), table_header_rows, table_cells, ..Default::default() });
+                let table_title = direct_children_named(el, "caption").first().map(|c| element_value(c).trim().to_string()).filter(|t| !t.is_empty());
+                let table_description = attr_of(el, "title").or_else(|| attr_of(el, "summary")).map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+                let table_first_column_header = first_column_is_header(el, table_header_rows as usize);
+                blocks.push(Block {
+                    block_kind: BlockType::Table,
+                    table_rows: Some(rows),
+                    table_header_rows,
+                    table_cells,
+                    table_title,
+                    table_description,
+                    table_first_column_header,
+                    ..Default::default()
+                });
             }
         }
         "br" => {}
@@ -1239,6 +1266,25 @@ fn list_items(list: &HtmlNode, tag: &str, level: i32, blocks: &mut Vec<Block>) {
 /// Markdown and EPUB imports.
 /// How many of a `<table>`'s first rows are header rows: those in its
 /// `<thead>`, else a first row made only of `<th>` cells.
+/// Whether every body row starts with a `<th>`: the first column is the rows' headers.
+fn first_column_is_header(table: &HtmlNode, header_rows: usize) -> bool {
+    let mut trs = direct_children_named(table, "tr");
+    for section in ["thead", "tbody", "tfoot"] {
+        for part in direct_children_named(table, section) {
+            trs.extend(direct_children_named(part, "tr"));
+        }
+    }
+    let body: Vec<&&HtmlNode> = trs.iter().skip(header_rows).collect();
+    !body.is_empty()
+        && body.iter().all(|tr| {
+            let HtmlNode::Element { children, .. } = tr else { return false };
+            children
+                .iter()
+                .find(|c| matches!(c, HtmlNode::Element { name, .. } if name.eq_ignore_ascii_case("td") || name.eq_ignore_ascii_case("th")))
+                .is_some_and(|c| matches!(c, HtmlNode::Element { name, .. } if name.eq_ignore_ascii_case("th")))
+        })
+}
+
 fn table_header_rows(table: &HtmlNode) -> i32 {
     let in_head: usize = direct_children_named(table, "thead").into_iter().map(|h| direct_children_named(h, "tr").len()).sum();
     if in_head > 0 {

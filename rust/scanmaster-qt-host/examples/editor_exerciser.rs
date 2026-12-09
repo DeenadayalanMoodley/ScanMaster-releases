@@ -1314,6 +1314,30 @@ Second line of the sample.").ok();
             let n = step(48, 0, 0);
             report.check("split table below the header", n == 2 && size() == (1, 2, 1), || format!("n={n} {:?}", size()));
 
+            // Table properties: title, description, first column as headers.
+            load();
+            put(1, 0);
+            let before_props = editor.structured_html();
+            let n = editor.set_table_properties("Ages & names", "Who is how old", true, -1);
+            let html = editor.structured_html();
+            report.check("properties: set", n == 1 && html.contains("<table title=\"Who is how old\">") && html.contains("<caption>Ages &amp; names</caption>"), || html.replace('\n', ""));
+            report.check("properties: the first column's body cells are row headers", html.replace('\n', "").contains("<th scope=\"row\"><p style=\"text-align:right\"><i>Ann</i></p></th>") && !html.contains("<th scope=\"row\"><p><b>Name"), || html.replace('\n', ""));
+            report.check("properties: read back in the cell info", field(1, 1, 12).as_deref() == Some("Ages & names") && field(1, 1, 13).as_deref() == Some("Who is how old") && field(1, 1, 14).as_deref() == Some("1"), || format!("{:?}", editor.table_cell_at(editor.selection().0)));
+            let with_props = editor.structured_html();
+            undo_redo("table properties", &mut report, &with_props, &before_props);
+            let n = editor.set_table_properties("", "", false, 0);
+            let html = editor.structured_html();
+            report.check("properties: cleared, header rows set", n == 1 && !html.contains("<caption>") && !html.contains("title=") && !html.contains("<thead>"), || html.replace('\n', ""));
+            report.check("properties: too many header rows", editor.set_table_properties("", "", false, 99) == -3, || String::new());
+            put(0, 0);
+            editor.set_selection(editor.document_length(), editor.document_length());
+            report.check("properties: outside a table does nothing", editor.set_table_properties("x", "y", false, -1) == 0, || String::new());
+            // Loaded from the app's HTML: the comment carries them in.
+            editor.load_html_document("<html><body><p>Before</p><table border=\"1\"><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table><p>Mid</p><table><tr><td>E</td></tr></table><!--smqh-tables:Sales%20%26%20costs|By%20month|1,||0--></body></html>", &[]).unwrap();
+            pump(&host, 3);
+            let html = editor.structured_html();
+            report.check("properties: loaded from the document", html.contains("<table title=\"By month\">") && html.contains("<caption>Sales &amp; costs</caption>") && html.replace('\n', "").contains("<th scope=\"row\"><p>C</p></th>") && html.matches("<caption>").count() == 1, || html.replace('\n', ""));
+
             // Formulas.
             let numbers = || {
                 editor.load_html_document("<table><thead><tr><td>N</td><td>M</td></tr></thead><tbody><tr><td>10</td><td>1</td></tr><tr><td>20</td><td>2</td></tr><tr><td>30</td><td>4</td></tr><tr><td></td><td></td></tr></tbody></table>", &[]).ok();

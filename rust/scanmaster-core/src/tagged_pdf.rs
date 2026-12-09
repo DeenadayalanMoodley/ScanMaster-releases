@@ -16,7 +16,7 @@
 //! as artifacts, so they are not read as content.
 
 use std::collections::HashMap;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::Arc;
 
 use krilla::color::rgb;
@@ -289,6 +289,58 @@ fn lang_of(b: &Block) -> Option<String> {
 fn with_lang(kind: impl Into<TagKind>, lang: Option<String>) -> TagKind {
     let kind: TagKind = kind.into();
     if lang.is_some() { kind.with_lang(lang) } else { kind }
+}
+
+/// Where each cell of a table goes in its grid: the number of columns, and per
+/// row (cell number, first column, columns covered). A cell merged down leaves
+/// its columns out of the rows below; ragged rows are filled with empty cells.
+fn table_grid(b: &Block, rows: &[Vec<Vec<Block>>]) -> (usize, Vec<Vec<(usize, usize, usize)>>) {
+    let mut columns = 1usize;
+    for pass in 0..2 {
+        let mut covered: Vec<usize> = vec![0; columns];
+        let mut all = Vec::with_capacity(rows.len());
+        let mut widest = 1usize;
+        for (r, row) in rows.iter().enumerate() {
+            let (mut col, mut j) = (0usize, 0usize);
+            let mut placed = Vec::new();
+            loop {
+                if col < covered.len() && covered[col] > 0 {
+                    covered[col] -= 1;
+                    col += 1;
+                } else if j < row.len() {
+                    let props = b.cell_props(r, j);
+                    let span = (props.col_span.max(1) as usize).min(if pass == 1 { columns - col.min(columns - 1) } else { usize::MAX });
+                    if covered.len() < col + span {
+                        covered.resize(col + span, 0);
+                    }
+                    if props.row_span > 1 {
+                        for slot in &mut covered[col..col + span] {
+                            *slot = props.row_span as usize - 1;
+                        }
+                    }
+                    placed.push((j, col, span));
+                    col += span;
+                    j += 1;
+                } else if pass == 1 && col < columns {
+                    placed.push((usize::MAX, col, 1)); // a missing cell: empty
+                    col += 1;
+                } else {
+                    break;
+                }
+            }
+            for slot in covered.iter_mut().skip(col) {
+                *slot = slot.saturating_sub(1);
+            }
+            widest = widest.max(col);
+            all.push(placed);
+        }
+        if pass == 0 {
+            columns = widest.max(covered.len()).max(1);
+        } else {
+            return (columns, all);
+        }
+    }
+    unreachable!()
 }
 
 /// Right-to-left when the block says so or its first strong letter is
@@ -837,12 +889,12 @@ impl Layout<'_> {
     /// column headers) when the table has more than one row.
     fn table(&mut self, doc: &Document, b: &Block, out: &mut Vec<Node>) {
         let Some(rows) = b.table_rows.as_ref().filter(|r| !r.is_empty()) else { return };
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        let (columns, placements) = table_grid(b, rows);
         let col_w = self.content_width() / columns as f32;
         let pad = 4.0;
         let mut trs = Vec::new();
         for (r, row) in rows.iter().enumerate() {
-            let header = r == 0 && rows.len() > 1;
+            let header = if b.table_header_rows > 0 { (r as i32) < b.table_header_rows } else { r == 0 && rows.len() > 1 };
             // Measure: lay the row out where it is; if it ran past the page
             // end, move it to a new page and lay it out again.
             let start_page = self.page_index();
@@ -854,14 +906,14 @@ impl Layout<'_> {
                 let mut cells = Vec::new();
                 let mut row_bottom = self.y;
                 let top = self.y;
-                for c in 0..columns {
-                    let cell_blocks: &[Block] = row.get(c).map(Vec::as_slice).unwrap_or(&[]);
+                for &(j, c, span) in &placements[r] {
+                    let cell_blocks: &[Block] = row.get(j).map(Vec::as_slice).unwrap_or(&[]);
                     self.y = top + pad;
                     let mut nodes = Vec::new();
                     let saved_left = self.left;
                     let saved_right = self.right;
                     self.left = saved_left + c as f32 * col_w + pad;
-                    self.right = self.page_w - (saved_left + (c + 1) as f32 * col_w) + pad;
+                    self.right = self.page_w - (saved_left + (c + span) as f32 * col_w) + pad;
                     for cb in cell_blocks {
                         let lang = lang_of(cb);
                         let text = plain_text(&cb.runs);
@@ -898,22 +950,43 @@ impl Layout<'_> {
             let top = if attempt > 0 { self.top } else { start_y };
             let height = row_bottom - top;
             // Cell borders: decoration.
-            let borders: Vec<Op> = (0..columns)
-                .filter_map(|c| Rect::from_xywh(self.left + c as f32 * col_w, top, col_w, height.max(1.0)))
+            let borders: Vec<Op> = placements[r]
+                .iter()
+                .filter_map(|&(_, c, span)| Rect::from_xywh(self.left + c as f32 * col_w, top, col_w * span as f32, height.max(1.0)))
                 .map(|rect| Op::Rect { rect, filled: false })
                 .collect();
             self.mark(MarkKind::Artifact(ArtifactType::Layout), borders, false);
             self.y = row_bottom;
             let tds: Vec<Node> = cells
                 .into_iter()
-                .map(|nodes| {
-                    let kind: TagKind = if header { Tag::TH(TableHeaderScope::Column).into() } else { Tag::TD.into() };
+                .zip(&placements[r])
+                .map(|(nodes, &(j, c, span))| {
+                    // Merged cells say how far they reach; with the first column
+                    // as the rows' headers, its body cells are row headers.
+                    let props = b.cell_props(r, j);
+                    let col_span = NonZeroU32::new((props.col_span.max(1) as u32).min(span as u32));
+                    let row_span = NonZeroU32::new(props.row_span.max(1) as u32);
+                    let kind: TagKind = if header {
+                        Tag::TH(TableHeaderScope::Column).with_col_span(col_span).with_row_span(row_span).into()
+                    } else if c == 0 && b.table_first_column_header {
+                        Tag::TH(TableHeaderScope::Row).with_col_span(col_span).with_row_span(row_span).into()
+                    } else {
+                        Tag::TD.with_col_span(col_span).with_row_span(row_span).into()
+                    };
                     Node::Group(kind, nodes)
                 })
                 .collect();
             trs.push(Node::Group(Tag::TR.into(), tds));
         }
-        out.push(Node::Group(with_lang(Tag::Table, lang_of(b)), trs));
+        // The title and description are the table's summary (its alternative text).
+        let summary = match (b.table_title.as_deref().map(str::trim).filter(|t| !t.is_empty()), b.table_description.as_deref().map(str::trim).filter(|t| !t.is_empty())) {
+            (Some(t), Some(d)) => Some(format!("{t}. {d}")),
+            (Some(t), None) => Some(t.to_string()),
+            (None, Some(d)) => Some(d.to_string()),
+            (None, None) => None,
+        };
+        let table_tag = if summary.is_some() { Tag::Table.with_summary(summary) } else { Tag::Table };
+        out.push(Node::Group(with_lang(table_tag, lang_of(b)), trs));
         self.y += 8.0;
     }
 }
@@ -1346,6 +1419,51 @@ mod tests {
         // The text is really there.
         let text = doc.extract_text(&[1]).unwrap();
         assert!(text.contains("Fruit report") && text.contains("Bonjour") && text.contains("Apples"), "{text}");
+    }
+
+    #[test]
+    fn merged_cells_row_headers_and_the_summary_are_tagged() {
+        let Some(fonts) = fonts() else { return };
+        let cell = |t: &str| vec![para(t)];
+        let table = Block {
+            block_kind: BlockType::Table,
+            table_rows: Some(vec![vec![cell("Wide")], vec![cell("Tall"), cell("B"), cell("C")], vec![cell("D"), cell("E")]]),
+            table_cells: Some(vec![
+                vec![crate::dom::CellProps { col_span: 3, ..Default::default() }],
+                vec![crate::dom::CellProps { row_span: 2, ..Default::default() }, Default::default(), Default::default()],
+                vec![Default::default(), Default::default()],
+            ]),
+            table_header_rows: 1,
+            table_first_column_header: true,
+            table_title: Some("Boxes".into()),
+            table_description: Some("Boxes by colour".into()),
+            ..Default::default()
+        };
+        let doc = Document { pages: vec![Page { number: 1, blocks: vec![table], ..Default::default() }], ..Default::default() };
+        let (bytes, _) = export_tagged_pdf_with(&doc, &fonts).expect("export");
+        let pdf = lopdf::Document::load_mem(&bytes).expect("reads back");
+        let mut cells: Vec<(String, i64, i64, String)> = Vec::new();
+        let mut summary = String::new();
+        for d in pdf.objects.values().filter_map(|o| o.as_dict().ok()) {
+            let name = d.get(b"S").and_then(|s| s.as_name()).map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default();
+            let attrs = d.get(b"A").ok().and_then(|a| match a {
+                lopdf::Object::Reference(r) => pdf.get_object(*r).ok().and_then(|o| o.as_dict().ok()),
+                lopdf::Object::Dictionary(dd) => Some(dd),
+                lopdf::Object::Array(items) => items.first().and_then(|o| o.as_dict().ok()),
+                _ => None,
+            });
+            if name == "Table" {
+                summary = attrs.and_then(|a| a.get(b"Summary").ok()).and_then(|s| s.as_str().ok()).map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
+            }
+            if name == "TD" || name == "TH" {
+                let get = |key: &[u8]| attrs.and_then(|a| a.get(key).ok()).and_then(|v| v.as_i64().ok()).unwrap_or(1);
+                let scope = attrs.and_then(|a| a.get(b"Scope").ok()).and_then(|v| v.as_name().ok()).map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default();
+                cells.push((name, get(b"ColSpan"), get(b"RowSpan"), scope));
+            }
+        }
+        assert!(summary.contains("Boxes") && summary.contains("Boxes by colour"), "summary {summary:?}");
+        assert!(cells.iter().any(|c| c.0 == "TH" && c.1 == 3 && c.3 == "Column"), "{cells:?}");
+        assert!(cells.iter().any(|c| c.2 == 2 && c.3 == "Row"), "the tall cell is a row header too: {cells:?}");
     }
 
     #[test]

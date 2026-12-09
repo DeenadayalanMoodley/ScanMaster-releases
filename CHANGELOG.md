@@ -5,6 +5,20 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.68.0] - 2026-12-09
+
+### Added
+
+- **Table properties** (Table > Table Property Settings…): a title, a description (the table's alternative text), the number of header rows, and whether the first column holds the rows' headers. All are kept in the document: in .smdx, Word (caption, description, first-column look), HTML and EPUB (`<caption>`, `title`, `<th scope="row">`), DAISY (caption and summary) and tagged PDF (the table's summary and row-header cells), and read back from HTML, EPUB, Word and .smdx. One undo.
+- **The title and description are spoken** on moving into a table that has them, and first in Read Position in Table.
+- **First Column Is a Header** is now a setting of the table, saved in the document, instead of lasting for the session.
+- **Merged cells in more formats:** RTF is written with merged cells (across and down, and vertical alignment), DAISY and tagged PDF tag them with their column and row span, and Markdown writes the covered cells empty so the columns line up.
+
+### Not done
+
+- RTF and Markdown have nowhere to put the title and description, so they are not written there.
+- In a tagged PDF a cell merged down is drawn one row tall (its tag says how many rows it reaches).
+
 ## [2.67.0] - 2026-12-09
 
 ### Added

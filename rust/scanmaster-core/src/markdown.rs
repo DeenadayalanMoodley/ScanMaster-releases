@@ -251,11 +251,63 @@ fn append_inline(out: &mut String, runs: &[Run]) {
     }
 }
 
+/// A table's cells on a plain grid: Markdown has no merged cells, so a cell
+/// merged across or down keeps its text in the place it starts and the places
+/// it covers are empty cells (the columns still line up).
+fn flatten_merges(b: &Block, rows: &[Vec<Vec<Block>>]) -> Vec<Vec<Vec<Block>>> {
+    let mut covered: Vec<usize> = Vec::new();
+    let mut grid = Vec::with_capacity(rows.len());
+    for (r, row) in rows.iter().enumerate() {
+        let mut out: Vec<Vec<Block>> = Vec::new();
+        let mut j = 0usize;
+        loop {
+            let col = out.len();
+            if covered.get(col).copied().unwrap_or(0) > 0 {
+                covered[col] -= 1;
+                out.push(Vec::new());
+            } else if j < row.len() {
+                let props = b.cell_props(r, j);
+                out.push(row[j].clone());
+                let span = props.col_span.max(1) as usize;
+                if covered.len() < col + span {
+                    covered.resize(col + span, 0);
+                }
+                for k in 1..span {
+                    out.push(Vec::new());
+                    covered[col + k] = (props.row_span.max(1) as usize) - 1;
+                }
+                covered[col] = (props.row_span.max(1) as usize) - 1;
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        // Columns covered from above beyond the row's last cell.
+        for c in out.len()..covered.len() {
+            if covered[c] > 0 {
+                covered[c] -= 1;
+                out.push(Vec::new());
+            } else {
+                break;
+            }
+        }
+        grid.push(out);
+    }
+    grid
+}
+
 fn append_table(out: &mut String, b: &Block) {
     let Some(rows) = &b.table_rows else { return };
     if rows.is_empty() {
         return;
     }
+    let flat;
+    let rows = if b.table_cells.is_some() {
+        flat = flatten_merges(b, rows);
+        &flat
+    } else {
+        rows
+    };
     let cols = rows[0].len();
 
     append_table_row(out, &rows[0]);

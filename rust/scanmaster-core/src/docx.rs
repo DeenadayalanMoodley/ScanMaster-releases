@@ -979,6 +979,18 @@ fn write_table<W: std::io::Write>(
                 }
                 Ok(())
             })?;
+            // The first row / column are headers, and the table's alt text.
+            let look = [
+                ("w:firstRow", if block.table_header_rows > 0 { "1" } else { "0" }),
+                ("w:firstColumn", if block.table_first_column_header { "1" } else { "0" }),
+            ];
+            w.create_element("w:tblLook").with_attributes(look).write_empty()?;
+            if let Some(t) = block.table_title.as_deref().filter(|t| !t.is_empty()) {
+                w.create_element("w:tblCaption").with_attribute(("w:val", t)).write_empty()?;
+            }
+            if let Some(d) = block.table_description.as_deref().filter(|d| !d.is_empty()) {
+                w.create_element("w:tblDescription").with_attribute(("w:val", d)).write_empty()?;
+            }
             Ok(())
         })?;
 
@@ -1285,7 +1297,21 @@ fn convert_table(table: &XmlNode) -> Block {
         props.push(row_props);
     }
     let table_cells = props.iter().flatten().any(|p| !p.is_plain()).then_some(props);
-    Block { block_kind: BlockType::Table, table_rows: Some(rows), table_header_rows, table_cells, ..Default::default() }
+    let pr = table.child("tblPr");
+    let val = |name: &str| pr.and_then(|p| p.child(name)).and_then(|e| e.attr("w:val")).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let table_first_column_header = pr
+        .and_then(|p| p.child("tblLook"))
+        .is_some_and(|l| matches!(l.attr("w:firstColumn"), Some("1" | "true")));
+    Block {
+        block_kind: BlockType::Table,
+        table_rows: Some(rows),
+        table_header_rows,
+        table_cells,
+        table_title: val("tblCaption"),
+        table_description: val("tblDescription"),
+        table_first_column_header,
+        ..Default::default()
+    }
 }
 
 fn build_style_map(styles_el: &XmlNode) -> HashMap<String, Style> {
@@ -2013,6 +2039,70 @@ mod tests {
         assert_eq!(headers(&plain), Some(1));
         let none = crate::html::import_html("<table><tr><td>A</td></tr><tr><td>1</td></tr></table>", "t");
         assert_eq!(headers(&none), Some(0));
+    }
+
+    /// Title, description and "first column is a header" are kept by every
+    /// format that has a place for them, and the merged cells are written by the
+    /// ones that can show them.
+    #[test]
+    fn table_title_description_and_first_column_survive_the_formats() {
+        let cell = |t: &str| vec![Block { runs: vec![Run { text: t.into(), ..Default::default() }], ..Default::default() }];
+        let table = Block {
+            block_kind: BlockType::Table,
+            table_rows: Some(vec![vec![cell("Month"), cell("Sales")], vec![cell("Jan"), cell("5")], vec![cell("Feb"), cell("7")]]),
+            table_header_rows: 1,
+            table_title: Some("Sales & costs".into()),
+            table_description: Some("Monthly \"sales\" in boxes".into()),
+            table_first_column_header: true,
+            ..Default::default()
+        };
+        let mut page = Page::default();
+        page.blocks.push(table);
+        let doc = Document { pages: vec![page], ..Default::default() };
+        let props = |d: &Document| {
+            d.pages.iter().flat_map(|p| &p.blocks).find(|b| b.block_kind == BlockType::Table).map(|b| (b.table_title.clone(), b.table_description.clone(), b.table_first_column_header))
+        };
+        let want = Some((Some("Sales & costs".to_string()), Some("Monthly \"sales\" in boxes".to_string()), true));
+        assert_eq!(props(&crate::smdx::read_smdx(&crate::smdx::write_smdx(&doc).unwrap()).unwrap()), want, "smdx");
+        assert_eq!(props(&read_docx(&write_docx(&doc).unwrap(), "t").unwrap()), want, "docx");
+        let html = crate::html::export_html(&doc);
+        assert!(html.contains("<caption>Sales &amp; costs</caption>") && html.contains("<th scope=\"row\">"), "{html}");
+        assert_eq!(props(&crate::html::import_html(&html, "t")), want, "html");
+        assert_eq!(props(&crate::epub::read_epub(&crate::epub::write_epub(&doc).unwrap(), "t").unwrap()), want, "epub");
+        // A table with none of them says none.
+        let plain = crate::html::import_html("<table><tr><td>A</td><td>B</td></tr><tr><td>1</td><td>2</td></tr></table>", "t");
+        assert_eq!(props(&plain), Some((None, None, false)));
+        // A table with a row of row headers but no header row.
+        let rows = crate::html::import_html("<table><tr><th>Jan</th><td>5</td></tr><tr><th>Feb</th><td>7</td></tr></table>", "t");
+        assert_eq!(props(&rows), Some((None, None, true)));
+    }
+
+    #[test]
+    fn merged_cells_reach_rtf_markdown_and_daisy() {
+        let cell = |t: &str| vec![Block { runs: vec![Run { text: t.into(), ..Default::default() }], ..Default::default() }];
+        // Row 0: "Wide" over three columns. Row 1: "Tall" down two rows, "B", "C". Row 2: (covered), "D", "E".
+        let table = Block {
+            block_kind: BlockType::Table,
+            table_rows: Some(vec![vec![cell("Wide")], vec![cell("Tall"), cell("B"), cell("C")], vec![cell("D"), cell("E")]]),
+            table_cells: Some(vec![
+                vec![CellProps { col_span: 3, ..Default::default() }],
+                vec![CellProps { row_span: 2, valign: "middle".into(), ..Default::default() }, CellProps::default(), CellProps::default()],
+                vec![CellProps::default(), CellProps::default()],
+            ]),
+            ..Default::default()
+        };
+        let mut page = Page::default();
+        page.blocks.push(table);
+        let doc = Document { pages: vec![page], ..Default::default() };
+        let rtf = crate::rtf::export_rtf(&doc);
+        assert!(rtf.contains(r"\clmgf\cellx1800\clmrg\cellx3600\clmrg\cellx5400"), "{rtf}");
+        assert!(rtf.contains(r"\clvmgf\clvertalc\cellx1800") && rtf.contains(r"\clvmrg\cellx1800"), "{rtf}");
+        // The row that was covered has a cell for the column "Tall" runs down.
+        assert_eq!(rtf.matches(r"\cell").count() - rtf.matches(r"\cellx").count(), 3 + 3 + 3, "{rtf}");
+        let md = crate::markdown::export_markdown(&doc);
+        assert!(md.contains("| Wide |  |  |") && md.contains("| Tall | B | C |") && md.contains("|  | D | E |"), "{md}");
+        let daisy_xml: String = crate::daisy::export_fileset(&doc, "book", "id").unwrap().into_iter().map(|(_, bytes)| String::from_utf8_lossy(&bytes).into_owned()).collect();
+        assert!(daisy_xml.contains("colspan=\"3\"") && daisy_xml.contains("rowspan=\"2\""), "{daisy_xml}");
     }
 
     /// Converts SCANMASTER_HTML_TO_SMDX (an .html file) to .smdx beside it,

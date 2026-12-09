@@ -278,7 +278,7 @@ fn append_block(out: &mut String, b: &Block) {
             out.push_str("<hr/>\n");
         }
         BlockType::Table if b.table_rows.is_some() => {
-            out.push_str("<table>\n");
+            out.push_str(&crate::html::table_open_tag(b, ""));
             crate::html::append_table_rows(out, b, append_block);
             out.push_str("</table>\n");
         }

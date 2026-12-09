@@ -474,6 +474,10 @@ QStringList readStyleTable(const QString& html)
 // Block property holding a paragraph's language tag (e.g. "fr-FR");
 // QTextFormat::UserProperty holds the named style.
 constexpr int kLanguageProperty = QTextFormat::UserProperty + 1;
+// A table's title, description and "first column is a header", on its format.
+constexpr int kTableTitleProperty = QTextFormat::UserProperty + 10;
+constexpr int kTableDescriptionProperty = QTextFormat::UserProperty + 11;
+constexpr int kTableFirstColumnProperty = QTextFormat::UserProperty + 12;
 
 // Character property holding a character (inline) style's name - text
 // spoken by one speaker in a dialogue, for example ("Speaker 2").
@@ -580,6 +584,31 @@ void applyCharStyleAnchors(QTextDocument* doc)
 
 // Each table entry is "style" or "style<U+001F>language" (either part may be
 // empty); the host builds it in `build_html_chunks`.
+// `<!--smqh-tables:T|D|F,T|D|F-->`: the title, description and first-column
+// flag of the chunk's top-level tables, in order (percent-escaped fields).
+void applyTableInfo(QTextDocument* doc, const QString& html)
+{
+    const QString prefix = QStringLiteral("<!--smqh-tables:");
+    const int at = html.indexOf(prefix);
+    if (at < 0) return;
+    const int start = at + prefix.size();
+    const int end = html.indexOf(QStringLiteral("-->"), start);
+    if (end < 0) return;
+    const QStringList entries = html.mid(start, end - start).split(QLatin1Char(','));
+    int next = 0;
+    for (QTextFrame* child : doc->rootFrame()->childFrames()) {
+        auto* table = qobject_cast<QTextTable*>(child);
+        if (!table) continue;
+        if (next >= entries.size()) break;
+        const QStringList f = entries[next++].split(QLatin1Char('|'));
+        QTextTableFormat format = table->format();
+        if (f.size() > 0 && !f[0].isEmpty()) format.setProperty(kTableTitleProperty, QUrl::fromPercentEncoding(f[0].toUtf8()));
+        if (f.size() > 1 && !f[1].isEmpty()) format.setProperty(kTableDescriptionProperty, QUrl::fromPercentEncoding(f[1].toUtf8()));
+        if (f.size() > 2 && f[2] == QLatin1String("1")) format.setProperty(kTableFirstColumnProperty, true);
+        table->setFormat(format);
+    }
+}
+
 void applyStyleTable(QTextDocument* doc, const QStringList& names)
 {
     if (names.isEmpty()) return;
@@ -616,6 +645,7 @@ void SmqhEditor::loadHtmlDocument(const wchar_t* html, const smqh_image_t* image
         const QString source = QString::fromWCharArray(html ? html : L"");
         doc->setHtml(source);
         applyStyleTable(doc, readStyleTable(source));
+        applyTableInfo(doc, source);
         applyCharStyleAnchors(doc);
     }
 
@@ -725,6 +755,7 @@ void SmqhEditor::loadWorker()
         if (i == 0) {
             doc->setHtml(m_loadChunks[i]);
             applyStyleTable(doc, styleNames);
+            applyTableInfo(doc, m_loadChunks[i]);
             applyCharStyleAnchors(doc);
         } else {
             QTextCursor cur(doc);
@@ -744,6 +775,7 @@ void SmqhEditor::loadWorker()
             QTextDocument part;
             part.setHtml(c);
             applyStyleTable(&part, styleNames);
+            applyTableInfo(&part, c);
             applyCharStyleAnchors(&part);
             cur.insertFragment(QTextDocumentFragment(&part));
             if (ePos >= 1 && doc->characterAt(ePos) == QLatin1Char('x')) {
@@ -978,6 +1010,7 @@ void SmqhEditor::insertHtmlDocumentAtCaret(const wchar_t* html, const smqh_image
         startsWithTable = second.isValid() && QTextCursor(second).currentTable() != nullptr;
     }
     applyStyleTable(&part, readStyleTable(source));
+    applyTableInfo(&part, source);
     applyCharStyleAnchors(&part);
     if (images && image_count > 0) {
         static int s_next_insert_id = 1;
@@ -2193,10 +2226,37 @@ QString SmqhEditor::tableCellInfo(int position) const
     const auto va = cell.format().verticalAlignment();
     const int vertical = va == QTextCharFormat::AlignMiddle ? 1 : va == QTextCharFormat::AlignBottom ? 2 : 0;
     const QString rowHeader = cell.column() > 0 ? cellText(table->cellAt(cell.row(), 0)) : QString();
-    return QStringLiteral("%1\t%2\t%3\t%4\t%5\t%6\t%7\t%8\t%9\t%10\t%11\t%12")
+    auto oneLine = [](QString s) { return s.replace(QLatin1Char('\t'), QLatin1Char(' ')).replace(QLatin1Char('\n'), QLatin1Char(' ')).replace(QLatin1Char('\r'), QLatin1Char(' ')); };
+    const QTextTableFormat tf = table->format();
+    return QStringLiteral("%1\t%2\t%3\t%4\t%5\t%6\t%7\t%8\t%9\t%10\t%11\t%12\t%13\t%14\t%15")
         .arg(cell.row()).arg(cell.column()).arg(table->rows()).arg(table->columns()).arg(headers)
         .arg(header, cellText(cell))
-        .arg(cell.columnSpan()).arg(cell.rowSpan()).arg(horizontal).arg(vertical).arg(rowHeader);
+        .arg(cell.columnSpan()).arg(cell.rowSpan()).arg(horizontal).arg(vertical).arg(rowHeader)
+        .arg(oneLine(tf.property(kTableTitleProperty).toString()), oneLine(tf.property(kTableDescriptionProperty).toString()))
+        .arg(tf.property(kTableFirstColumnProperty).toBool() ? 1 : 0);
+}
+
+// Table Properties: the title, description and first-column flag of the
+// table the cursor is in, and (when `headerRows` is not negative) how many of
+// its first rows are header rows. 1 done, 0 not in a table, -1 read only,
+// -3 more header rows than the table has.
+int SmqhEditor::setTableProperties(const QString& title, const QString& description, bool firstColumn, int headerRows)
+{
+    if (!m_edit) return 0;
+    const QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return 0;
+    if (m_edit->isReadOnly()) return -1;
+    if (headerRows > table->rows()) return -3;
+    QTextTableFormat format = table->format();
+    if (title.isEmpty()) format.clearProperty(kTableTitleProperty); else format.setProperty(kTableTitleProperty, title);
+    if (description.isEmpty()) format.clearProperty(kTableDescriptionProperty); else format.setProperty(kTableDescriptionProperty, description);
+    if (firstColumn) format.setProperty(kTableFirstColumnProperty, true); else format.clearProperty(kTableFirstColumnProperty);
+    if (headerRows >= 0) format.setHeaderRowCount(headerRows);
+    const int before = c.position();
+    table->setFormat(format);
+    recordTableStep(before, before);
+    return 1;
 }
 
 // Tab / Shift+Tab in a table: the cursor to the start of the next (or
@@ -3945,7 +4005,12 @@ void appendFrame(QString& out, QTextFrame* frame, bool inCell);
 
 void appendTable(QString& out, QTextTable* table)
 {
-    out += QStringLiteral("<table>\n");
+    const QString description = table->format().property(kTableDescriptionProperty).toString();
+    const QString title = table->format().property(kTableTitleProperty).toString();
+    const bool firstColumnHeader = table->format().property(kTableFirstColumnProperty).toBool();
+    out += description.isEmpty() ? QStringLiteral("<table>\n")
+                                 : QStringLiteral("<table title=\"%1\">\n").arg(description.toHtmlEscaped());
+    if (!title.isEmpty()) out += QStringLiteral("<caption>%1</caption>\n").arg(title.toHtmlEscaped());
     // Header rows (screen readers' column headers) in <thead>.
     const int headers = qBound(0, table->format().headerRowCount(), table->rows());
     for (int r = 0; r < table->rows(); ++r) {
@@ -3955,7 +4020,8 @@ void appendTable(QString& out, QTextTable* table)
         for (int c = 0; c < table->columns(); ++c) {
             const QTextTableCell cell = table->cellAt(r, c);
             if (cell.row() != r || cell.column() != c) continue; // covered by a span
-            out += QStringLiteral("<td");
+            const bool rowHeaderCell = firstColumnHeader && c == 0 && r >= headers;
+            out += rowHeaderCell ? QStringLiteral("<th scope=\"row\"") : QStringLiteral("<td");
             if (cell.columnSpan() > 1) out += QStringLiteral(" colspan=\"%1\"").arg(cell.columnSpan());
             if (cell.rowSpan() > 1) out += QStringLiteral(" rowspan=\"%1\"").arg(cell.rowSpan());
             const auto vertical = cell.format().verticalAlignment();
@@ -3966,7 +4032,7 @@ void appendTable(QString& out, QTextTable* table)
                 if (QTextFrame* child = it.currentFrame()) appendFrame(out, child, true);
                 else if (it.currentBlock().isValid()) appendParagraph(out, it.currentBlock(), true);
             }
-            out += QStringLiteral("</td>");
+            out += rowHeaderCell ? QStringLiteral("</th>") : QStringLiteral("</td>");
         }
         out += QStringLiteral("</tr>\n");
     }

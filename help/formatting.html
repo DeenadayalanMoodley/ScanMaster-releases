@@ -47,6 +47,7 @@
 <li><a href="#converting-between-tables-and-text">Converting between tables and text</a></li>
 <li><a href="#copying-cutting-and-pasting-table-cells">Copying, cutting and pasting rows, columns and cells</a></li>
 <li><a href="#reading-where-you-are-in-a-table">Reading where you are in a table</a></li>
+<li><a href="#table-properties">Table properties: title, description, header rows, first column</a></li>
 <li><a href="#moving-around-a-table">Going to a cell, and reading a row or column</a></li>
 <li><a href="#splitting-a-table">Splitting a table</a></li>
 <li><a href="#tables-in-tables">Tables inside tables</a></li>
@@ -299,7 +300,25 @@ with the table&rsquo;s size, the cell&rsquo;s column header (the header row&rsqu
 whether it is merged or aligned: &ldquo;Row 3 of 8, column 2 of 4, Age: 31, merged across 2 columns.&rdquo; A cell in
 the header row says so. It is spoken the way other messages are, so NVDA, JAWS and Narrator say it. Outside a table
 it says &ldquo;Not in a table.&rdquo; <strong>Table &rsaquo; First Column Is a Header On or Off</strong> makes it also
-name the first cell of the row (&ldquo;row header Ann&rdquo;); that choice lasts until you close Scan Master.</p>
+name the first cell of the row (&ldquo;row header Ann&rdquo;). That choice is kept in the table, in the document
+(see below), not just for the session. If the table has a title or description, Read Position says them first.</p>
+<h3 id="table-properties">Table properties: title, description, header rows, first column</h3>
+<p><strong>Table &rsaquo; Table Property Settings&hellip;</strong> (no shortcut to start with; give it one in the
+<a href="keyboard_manager.html">Keyboard Manager</a>) opens a form for the table the cursor is in. Its title bar says the table&rsquo;s
+size. <strong>Title</strong> is a short name and <strong>Description</strong> says what the table shows; they are the
+table&rsquo;s alternative text. <strong>Header rows</strong> is how many of the first rows are headers (0 for none) and
+<strong>First column is a header</strong> says the first cell of each row names that row. One undo takes the changes back.</p>
+<p>When the cursor moves into a table that has a title or description, Scan Master says them (&ldquo;Table Sales.
+Monthly figures.&rdquo;). A table with neither says nothing extra, and your screen reader still says its size.</p>
+<p>The title, description and first-column setting are saved in Scan Master documents (.smdx), Word (.docx; the table
+caption, description and first-column look), HTML and EPUB (a <code>&lt;caption&gt;</code>, the description as the table&rsquo;s
+<code>title</code>, and <code>&lt;th scope=&quot;row&quot;&gt;</code> cells), DAISY (a caption and the table&rsquo;s summary) and
+tagged PDF (the table&rsquo;s summary, and row-header cells). They are read back from HTML, EPUB, Word and Scan Master files.
+RTF and Markdown have no place for them, so they are left out there.</p>
+<p><strong>Merged cells in other formats.</strong> Word, HTML, EPUB and Scan Master files keep merged cells and read them back.
+RTF is written with merged cells (Word reads them), and so are DAISY and tagged PDF (a cell tagged as reaching so many columns or
+rows; in a tagged PDF a cell merged down is drawn one row tall). Markdown has no merged cells: the text stays in the cell where the
+merge starts and the cells it covers are written empty, so the columns still line up.</p>
 
 <h3 id="moving-around-a-table">Going to a cell, and reading a row or column</h3>
 <p><strong>Table &rsaquo; Go To and Read</strong> has <strong>Go to Cell&hellip;</strong> (asks for the row and column,

@@ -1721,15 +1721,33 @@ impl<'a> DtbWriter<'a> {
             return;
         }
         let header = (b.table_header_rows.max(0) as usize).min(rows.len());
-        let mut s = String::from("<table>\n");
+        // The description is the table's summary (its alternative text).
+        let mut s = match b.table_description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) => format!("<table summary=\"{}\">\n", html::esc_attr(d)),
+            None => String::from("<table>\n"),
+        };
         if let Some(c) = caption {
             let t = self.inline(&c.runs);
             s.push_str(&format!("<caption>{t}</caption>\n"));
+        } else if let Some(t) = b.table_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            s.push_str(&format!("<caption>{}</caption>\n", html::esc_attr(t)));
         }
-        let mut row_xml = |w: &mut Self, row: &Vec<Vec<Block>>, th: bool| -> String {
+        let mut row_xml = |w: &mut Self, row: &Vec<Vec<Block>>, th: bool, r_index: usize| -> String {
             let mut r = String::from("<tr>");
-            for cell in row {
-                let tag = if th { "th" } else { "td" };
+            for (j, cell) in row.iter().enumerate() {
+                let row_header = !th && j == 0 && b.table_first_column_header;
+                let tag = if th || row_header { "th" } else { "td" };
+                let props = b.cell_props(r_index, j);
+                let mut attrs = String::new();
+                if row_header {
+                    attrs.push_str(" scope=\"row\"");
+                }
+                if props.col_span > 1 {
+                    attrs.push_str(&format!(" colspan=\"{}\"", props.col_span));
+                }
+                if props.row_span > 1 {
+                    attrs.push_str(&format!(" rowspan=\"{}\"", props.row_span));
+                }
                 let mut inner = String::new();
                 let paragraphs: Vec<&Block> = cell.iter().filter(|c| c.block_kind != BlockType::Table).collect();
                 for (i, p) in paragraphs.iter().enumerate() {
@@ -1738,23 +1756,24 @@ impl<'a> DtbWriter<'a> {
                     }
                     inner.push_str(&w.inline(&p.runs));
                 }
-                r.push_str(&format!("<{tag}>{inner}</{tag}>"));
+                r.push_str(&format!("<{tag}{attrs}>{inner}</{tag}>"));
             }
             r.push_str("</tr>\n");
             r
         };
         if header > 0 {
             s.push_str("<thead>\n");
-            for row in &rows[..header] {
-                let r = row_xml(self, row, true);
+            for (i, row) in rows[..header].iter().enumerate() {
+                let r = row_xml(self, row, true, i);
                 s.push_str(&r);
             }
             s.push_str("</thead>\n");
         }
         s.push_str("<tbody>\n");
         let body = if header < rows.len() { &rows[header..] } else { &rows[rows.len() - 1..] };
-        for row in body {
-            let r = row_xml(self, row, false);
+        let body_start = if header < rows.len() { header } else { rows.len() - 1 };
+        for (i, row) in body.iter().enumerate() {
+            let r = row_xml(self, row, false, body_start + i);
             s.push_str(&r);
         }
         s.push_str("</tbody>\n</table>\n");

@@ -76,6 +76,26 @@ function Launch {
   return $p
 }
 
+# A table with a title, a description and row headers: kept through opening and saving, and said.
+$plainDoc = Get-Content $doc -Raw
+Set-Content $doc '<html><body><table title="Who is how old"><caption>Ages</caption><thead><tr><th scope="col">Name</th><th scope="col">Age</th></tr></thead><tbody><tr><th scope="row">Ann</th><td>31</td></tr></tbody></table><p>after</p></body></html>' -Encoding utf8
+$proc = Launch
+try {
+  Key 0x27                        # Right: from the empty line above into the table
+  Command 1380                    # Read Position in Table
+  $html = Saved
+  Check 'the title is kept' ($html -match '<caption>Ages</caption>') $html
+  Check 'the description is kept' ($html -match 'title="Who is how old"') $html
+  Check 'the first column is kept as row headers' ($html -match '<th scope="row"[^>]*>\s*<p>(<strong>)?Ann') $html
+} finally {
+  if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+  Get-Process ScanMaster -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst*" } | Stop-Process -Force
+}
+Start-Sleep -Seconds 2
+$said = (Get-ChildItem $dst -Recurse -Include scanmaster.log,scanmaster.old | ForEach-Object { Get-Content $_.FullName -Raw }) -join ' '
+Check 'the title and description are said with the position' ($said -match 'WhereAmI: Table Ages\. Who is how old\. Row 1 of 2')
+Check 'moving into the table says them' ($said -match 'Table Ages\. Who is how old\.')
+Set-Content $doc $plainDoc -Encoding utf8
 $proc = Launch
 try {
   Command 1340                    # outside the table: says so, inserts nothing

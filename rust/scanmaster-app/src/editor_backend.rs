@@ -210,6 +210,7 @@ impl EditorBackend for QtEditorRef {
     fn move_cell(&self, direction: i32) -> bool { self.0.move_cell(direction) }
     fn table_command(&self, place: TableCommand) -> i32 { self.0.table_command(place) }
     fn table_action(&self, place: TableCommand, a: i32, b: i32) -> i32 { self.0.table_action(place, a, b) }
+    fn set_table_properties(&self, title: &str, description: &str, first_column: bool, header_rows: i32) -> i32 { self.0.set_table_properties(title, description, first_column, header_rows) }
     fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
     fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
     fn set_link(&self, url: Option<&str>) { self.0.set_link(url) }
@@ -325,11 +326,16 @@ pub(crate) struct TableCell {
     pub v_align: i32,
     /// The text of the first cell of the cell's row (empty in the first column).
     pub row_header: String,
+    /// The table's title and description (alternative text), and whether its
+    /// first column holds the rows' headers.
+    pub title: String,
+    pub description: String,
+    pub first_column_header: bool,
 }
 
 impl TableCell {
     pub(crate) fn parse(s: &str) -> Option<Self> {
-        let mut p = s.splitn(12, '\t');
+        let mut p = s.splitn(15, '\t');
         let mut num = || p.next()?.trim().parse::<i32>().ok();
         let (row, column, rows, columns, header_rows) = (num()?, num()?, num()?, num()?, num()?);
         let header = p.next().unwrap_or("").to_string();
@@ -339,7 +345,22 @@ impl TableCell {
         let h_align = p.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         let v_align = p.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         let row_header = p.next().unwrap_or("").to_string();
-        Some(TableCell { row, column, rows, columns, header_rows, header, text, column_span, row_span, h_align, v_align, row_header })
+        let title = p.next().unwrap_or("").to_string();
+        let description = p.next().unwrap_or("").to_string();
+        let first_column_header = p.next().is_some_and(|v| v.trim() == "1");
+        Some(TableCell { row, column, rows, columns, header_rows, header, text, column_span, row_span, h_align, v_align, row_header, title, description, first_column_header })
+    }
+
+    /// What is said on reaching the table: "Table Sales. Monthly figures." (its
+    /// title and description), or nothing when it has neither.
+    pub(crate) fn intro(&self) -> Option<String> {
+        let (title, description) = (self.title.trim(), self.description.trim());
+        match (title.is_empty(), description.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(format!("Table {title}.")),
+            (true, false) => Some(format!("Table. {description}.")),
+            (false, false) => Some(format!("Table {title}. {description}.")),
+        }
     }
 
     /// What is said on request (Table > Read Position in Table):
@@ -347,7 +368,8 @@ impl TableCell {
     /// header (the first cell of the row) is only named when `row_headers`.
     pub(crate) fn position_report(&self, row_headers: bool) -> String {
         let text = if self.text.trim().is_empty() { "blank" } else { self.text.trim() };
-        let mut out = format!("Row {} of {}, column {} of {}", self.row + 1, self.rows, self.column + 1, self.columns);
+        let mut out = self.intro().map(|i| format!("{i} ")).unwrap_or_default();
+        out.push_str(&format!("Row {} of {}, column {} of {}", self.row + 1, self.rows, self.column + 1, self.columns));
         let in_header = self.row < self.header_rows;
         let mut names = Vec::new();
         if in_header {
@@ -984,9 +1006,20 @@ pub(crate) fn build_html_chunks<'a>(
                 names.len() - 1
             }))
         }
-        fn block_html(block: &Block, page_dir: Option<&str>, out: &mut String, names: &mut Vec<String>) {
+        fn block_html(block: &Block, page_dir: Option<&str>, out: &mut String, names: &mut Vec<String>, tables: &mut Vec<String>) {
             if let (BlockType::Table, Some(rows)) = (&block.block_kind, &block.table_rows) {
-                if !rows.is_empty() { table_html(block, rows, block.table_header_rows, out); }
+                if !rows.is_empty() {
+                    table_html(block, rows, block.table_header_rows, out);
+                    // Title, description and first-column flag go in a comment
+                    // (Qt's HTML reader drops what it doesn't know); one entry per table.
+                    let field = |s: Option<&str>| escape_table_field(s.unwrap_or(""));
+                    tables.push(format!(
+                        "{}|{}|{}",
+                        field(block.table_title.as_deref()),
+                        field(block.table_description.as_deref()),
+                        u8::from(block.table_first_column_header)
+                    ));
+                }
                 return;
             }
             let mut inner = String::new();
@@ -1034,6 +1067,15 @@ pub(crate) fn build_html_chunks<'a>(
         let mut images: Vec<(&Block, &[u8])> = Vec::new();
         let mut open_list: Option<&str> = None;
         let mut style_names: Vec<String> = Vec::new();
+        let mut chunk_tables: Vec<String> = Vec::new();
+        // Ends a chunk: the tables' comment (if any table has properties), then the closing tags.
+        fn close_chunk(html: &mut String, tables: &mut Vec<String>, close: &str) {
+            if tables.iter().any(|t| t != "||0") {
+                html.push_str(&format!("<!--smqh-tables:{}-->", tables.join(",")));
+            }
+            tables.clear();
+            html.push_str(close);
+        }
         fn set_list(html: &mut String, open: &mut Option<&str>, want: Option<&'static str>) {
             if *open == want { return; }
             if let Some(t) = open.take() { html.push_str(&format!("</{t}>")); }
@@ -1044,7 +1086,7 @@ pub(crate) fn build_html_chunks<'a>(
             for block in &page.blocks {
                 if in_chunk >= max_blocks {
                     set_list(&mut html, &mut open_list, None);
-                    html.push_str(CLOSE);
+                    close_chunk(&mut html, &mut chunk_tables, CLOSE);
                     chunks.push(std::mem::replace(&mut html, String::from(OPEN)));
                     in_chunk = 0;
                 }
@@ -1078,7 +1120,7 @@ pub(crate) fn build_html_chunks<'a>(
                             }
                         }
                     }
-                    _ => block_html(block, page.direction.as_deref(), &mut html, &mut style_names),
+                    _ => block_html(block, page.direction.as_deref(), &mut html, &mut style_names, &mut chunk_tables),
                 }
             }
             set_list(&mut html, &mut open_list, None);
@@ -1086,7 +1128,7 @@ pub(crate) fn build_html_chunks<'a>(
                 html.push_str("<p>&#12;</p>");
             }
         }
-        html.push_str(CLOSE);
+        close_chunk(&mut html, &mut chunk_tables, CLOSE);
         chunks.push(html);
         if !style_names.is_empty() {
             let table = style_names.iter().map(|n| escape_style_name(n)).collect::<Vec<_>>().join("|");
@@ -1101,6 +1143,16 @@ const STYLE_TABLE_PREFIX: &str = "smqh-styles:";
 
 /// Percent-escapes the characters that would break the table comment
 /// (`%`, `-` so no `-->`, `>`, and the `|` separator).
+/// A table title or description in the `smqh-tables` comment: nothing that could
+/// end the comment or split the entry survives unescaped.
+fn escape_table_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b == b' ' || b == b'.' || b == b'_' { out.push(b as char) } else { out.push_str(&format!("%{b:02X}")) }
+    }
+    out
+}
+
 fn escape_style_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
@@ -1857,6 +1909,8 @@ pub trait EditorBackend {
     /// step. How many went in; 0 outside a table, -1 if read-only.
     fn table_command(&self, _place: TableCommand) -> i32 { 0 }
     fn table_action(&self, _place: TableCommand, _a: i32, _b: i32) -> i32 { 0 }
+    /// Table Properties of the table at the cursor (see the shim): 1 done, 0 not in a table, negative refusals.
+    fn set_table_properties(&self, _title: &str, _description: &str, _first_column: bool, _header_rows: i32) -> i32 { 0 }
     /// Every equation (text carrying MathML): (start, end). Only the Qt
     /// editor keeps equations.
     fn math_ranges(&self) -> Vec<(i32, i32)> { Vec::new() }
@@ -2148,6 +2202,7 @@ impl EditorBackend for QtEditor {
     fn move_cell(&self, direction: i32) -> bool { self.inner.move_cell(direction) }
     fn table_command(&self, place: TableCommand) -> i32 { self.inner.table_command(place as i32) }
     fn table_action(&self, place: TableCommand, a: i32, b: i32) -> i32 { self.inner.table_action(place as i32, a, b) }
+    fn set_table_properties(&self, title: &str, description: &str, first_column: bool, header_rows: i32) -> i32 { self.inner.set_table_properties(title, description, first_column, header_rows) }
     fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
     fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
     fn set_link(&self, url: Option<&str>) { self.inner.set_link(url); }
@@ -2594,7 +2649,7 @@ mod table_command_tests {
     use super::{TableCell, TableCommand};
 
     fn cell(row: i32, column: i32, header_rows: i32, header: &str) -> TableCell {
-        TableCell { row, column, rows: 4, columns: 3, header_rows, header: header.to_string(), text: String::new(), column_span: 1, row_span: 1, h_align: 0, v_align: 0, row_header: String::new() }
+        TableCell { row, column, rows: 4, columns: 3, header_rows, header: header.to_string(), text: String::new(), column_span: 1, row_span: 1, h_align: 0, v_align: 0, row_header: String::new(), title: String::new(), description: String::new(), first_column_header: false }
     }
 
     fn said(command: TableCommand, result: i32, now: TableCell) -> String {
@@ -2632,6 +2687,22 @@ mod table_command_tests {
         // An older editor sends fewer; they default.
         let old = TableCell::parse("1	2	8	4	1	Age	31").unwrap();
         assert_eq!((old.column_span, old.h_align, old.row_header.as_str()), (1, 0, ""));
+    }
+
+    #[test]
+    fn the_title_and_description_are_said_on_reaching_a_table_and_when_reading_the_position() {
+        let info = "1\t0\t4\t3\t1\tAge\t31\t1\t1\t0\t0\tAnn\tSales\tBy month\t1";
+        let cell = TableCell::parse(info).expect("parses");
+        assert_eq!((cell.title.as_str(), cell.description.as_str(), cell.first_column_header), ("Sales", "By month", true));
+        assert_eq!(cell.intro().as_deref(), Some("Table Sales. By month."));
+        assert!(cell.position_report(true).starts_with("Table Sales. By month. Row 2 of 4, column 1 of 3"), "{}", cell.position_report(true));
+        let only_title = TableCell { description: String::new(), ..cell.clone() };
+        assert_eq!(only_title.intro().as_deref(), Some("Table Sales."));
+        let plain = TableCell::parse("0\t0\t2\t2\t0\t\tx\t1\t1\t0\t0\t\t\t\t0").expect("parses");
+        assert_eq!(plain.intro(), None);
+        assert!(plain.position_report(false).starts_with("Row 1 of 2"), "{}", plain.position_report(false));
+        // An older shim's twelve fields still read.
+        assert!(TableCell::parse("0\t0\t2\t2\t0\t\tx\t1\t1\t0\t0\t").is_some());
     }
 
     #[test]

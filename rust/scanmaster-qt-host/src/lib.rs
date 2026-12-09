@@ -84,6 +84,7 @@ type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i
 type FnGetAtStr = unsafe extern "system" fn(*mut SmqhEditor, i32, *mut u16, i32) -> i32;
 type FnMoveToCell = unsafe extern "system" fn(*mut SmqhEditor, i32) -> i32;
 type FnTableAction = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32) -> i32;
+type FnSetTableProperties = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const u16, i32, i32) -> i32;
 type FnSet2Str = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const u16) -> c_int;
 type FnPrintBegin = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32, i32) -> i32;
 type FnPrintPageDom = unsafe extern "system" fn(*mut SmqhEditor, i32) -> i32;
@@ -247,6 +248,7 @@ struct RawFns {
     move_cell: FnMoveToCell,
     table_command: FnMoveToCell,
     table_action: FnTableAction,
+    set_table_properties: FnSetTableProperties,
     get_math_at: FnGetAtStr,
     insert_math: FnSet2Str,
     set_link: FnSetStr,
@@ -415,6 +417,7 @@ impl QtHost {
         let move_cell = sym!(FnMoveToCell, "smqh_editor_move_cell");
         let table_command = sym!(FnMoveToCell, "smqh_editor_table_command");
         let table_action = sym!(FnTableAction, "smqh_editor_table_action");
+        let set_table_properties = sym!(FnSetTableProperties, "smqh_editor_set_table_properties");
         let get_math_at = sym!(FnGetAtStr, "smqh_editor_get_math_at");
         let insert_math = sym!(FnSet2Str, "smqh_editor_insert_math");
         let set_link = sym!(FnSetStr, "smqh_editor_set_link");
@@ -486,7 +489,7 @@ impl QtHost {
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
-                undo, redo, cut, delete_action, set_char_style, apply_char_styles, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_link, print_begin, print_page_dom, print_render, print_end, get_link_ranges, get_link_at, insert_link, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, table_command, table_action, copy, paste, select_all,
+                undo, redo, cut, delete_action, set_char_style, apply_char_styles, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_comment, get_comment_ranges, get_comment_at, set_link, print_begin, print_page_dom, print_render, print_end, get_link_ranges, get_link_at, insert_link, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, table_command, table_action, set_table_properties, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
             }),
@@ -1185,6 +1188,14 @@ impl Editor {
     /// table, -1 if read-only.
     pub fn table_command(&self, place: i32) -> i32 {
         unsafe { (self.host.fns.table_command)(self.raw, place) }
+    }
+
+    /// Table Properties of the table the cursor is in (see
+    /// `smqh_editor_set_table_properties`); `header_rows` -1 leaves them.
+    pub fn set_table_properties(&self, title: &str, description: &str, first_column: bool, header_rows: i32) -> i32 {
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let (t, d) = (wide(title), wide(description));
+        unsafe { (self.host.fns.set_table_properties)(self.raw, t.as_ptr(), d.as_ptr(), i32::from(first_column), header_rows) }
     }
 
     /// A table command that takes two numbers (see `smqh_editor_table_action`).

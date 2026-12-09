@@ -30,12 +30,25 @@ pub(crate) enum FormField {
     Number { label: &'static str, default: i32, min: i32, max: i32 },
     /// A drop-down list; the result is the position of the item chosen.
     Choice { label: &'static str, options: Vec<&'static str>, default: usize },
+    /// Free text (read back with `show_form_text`).
+    Text { label: &'static str, default: String },
 }
 
 thread_local! {
     static RESULT: std::cell::RefCell<Option<Vec<i32>>> = const { std::cell::RefCell::new(None) };
     static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FIELDS: std::cell::RefCell<Vec<(i32, i32, i32, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Which fields are text, and what OK read from each (numbers and lists as text too).
+    static TEXT_FIELDS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TEXT_RESULT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Like `show_form`, for a form with text fields: every field's answer as text
+/// (a number as its digits, a list as the position of the item chosen).
+pub(crate) fn show_form_text(owner: HWND, title: &str, fields: &[FormField]) -> Option<Vec<String>> {
+    TEXT_RESULT.with(|c| c.borrow_mut().clear());
+    show_form(owner, title, fields)?;
+    Some(TEXT_RESULT.with(|c| c.borrow().clone()))
 }
 
 /// Shows the form and waits. See the module notes.
@@ -49,9 +62,11 @@ pub(crate) fn show_form(owner: HWND, title: &str, fields: &[FormField]) -> Optio
             .map(|f| match f {
                 FormField::Number { default, min, max, .. } => (*default, *min, *max, false),
                 FormField::Choice { options, default, .. } => (*default as i32, 0, options.len() as i32 - 1, true),
+                FormField::Text { .. } => (0, 0, 0, false),
             })
             .collect()
     });
+    TEXT_FIELDS.with(|c| *c.borrow_mut() = fields.iter().map(|f| matches!(f, FormField::Text { .. })).collect());
     let instance = framework::module_handle();
     register_class(instance);
     let class_w = framework::to_wide(WINDOW_CLASS_NAME);
@@ -137,6 +152,10 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE, 
                 framework::control(hwnd, instance, &static_class, label, 0, 12, y + 2, 190, 18, 0);
                 framework::control(hwnd, instance, &edit_class, &default.to_string(), framework::EDIT_STYLE, 206, y, 170, 22, id);
             }
+            FormField::Text { label, default } => {
+                framework::control(hwnd, instance, &static_class, label, 0, 12, y + 2, 190, 18, 0);
+                framework::control(hwnd, instance, &edit_class, default, framework::EDIT_STYLE, 206, y, 170, 22, id);
+            }
             FormField::Choice { label, options, default } => {
                 framework::control(hwnd, instance, &static_class, label, 0, 12, y + 2, 190, 18, 0);
                 let style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */ | 0x0020_0000 /* WS_VSCROLL */;
@@ -159,22 +178,34 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE, 
 }
 
 fn do_ok(hwnd: HWND) {
+    let is_text = TEXT_FIELDS.with(|c| c.borrow().clone());
+    let mut texts: Vec<String> = Vec::new();
     let answers = FIELDS.with(|c| {
         c.borrow()
             .iter()
             .enumerate()
             .map(|(i, &(default, min, max, list))| {
                 let id = FIRST_FIELD_ID + i as i32;
-                let Ok(child) = (unsafe { GetDlgItem(Some(hwnd), id) }) else { return default };
-                if list {
+                let Ok(child) = (unsafe { GetDlgItem(Some(hwnd), id) }) else {
+                    texts.push(default.to_string());
+                    return default;
+                };
+                if is_text.get(i).copied().unwrap_or(false) {
+                    texts.push(framework::get_control_text(child));
+                    return 0;
+                }
+                let value = if list {
                     let at = unsafe { SendMessageW(child, CB_GETCURSEL, None, None).0 };
                     if at < 0 { default } else { at as i32 }
                 } else {
                     framework::get_control_text(child).trim().parse::<i32>().ok().filter(|v| *v >= min && *v <= max).unwrap_or(default)
-                }
+                };
+                texts.push(value.to_string());
+                value
             })
             .collect::<Vec<i32>>()
     });
+    TEXT_RESULT.with(|c| *c.borrow_mut() = texts);
     RESULT.with(|c| *c.borrow_mut() = Some(answers));
     DONE.with(|c| c.set(true));
     unsafe {

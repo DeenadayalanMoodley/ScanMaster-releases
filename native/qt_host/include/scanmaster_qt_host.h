@@ -440,6 +440,12 @@ SMQH_API int32_t SMQH_CALL smqh_editor_table_command(smqh_editor_t* editor, int3
 // (31) or down (32), sum the cells above (33) or to the left (34). Negative
 // results are refusals the app words (see TableCommand in editor_backend.rs).
 SMQH_API int32_t SMQH_CALL smqh_editor_table_action(smqh_editor_t* editor, int32_t where, int32_t a, int32_t b);
+
+// Table Properties for the table the cursor is in: its title and description
+// (alternative text), whether its first column holds the rows' headers, and
+// (unless negative) how many of its first rows are header rows. 1 done, 0 not
+// in a table, -1 read only, -3 more header rows than rows.
+SMQH_API int32_t SMQH_CALL smqh_editor_set_table_properties(smqh_editor_t* editor, const wchar_t* title, const wchar_t* description, int32_t first_column, int32_t header_rows);
 SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);

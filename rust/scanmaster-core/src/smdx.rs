@@ -442,6 +442,17 @@ fn write_block<W: std::io::Write>(writer: &mut Writer<W>, b: &Block) -> std::io:
     if b.block_kind == BlockType::Table && b.table_header_rows > 0 {
         attrs.push(("header-rows".to_string(), b.table_header_rows.to_string()));
     }
+    if b.block_kind == BlockType::Table {
+        if let Some(t) = b.table_title.as_deref().filter(|t| !t.is_empty()) {
+            attrs.push(("table-title".to_string(), t.to_string()));
+        }
+        if let Some(d) = b.table_description.as_deref().filter(|d| !d.is_empty()) {
+            attrs.push(("table-description".to_string(), d.to_string()));
+        }
+        if b.table_first_column_header {
+            attrs.push(("first-column-header".to_string(), "1".to_string()));
+        }
+    }
 
     writer
         .create_element(block_tag(b.block_kind))
@@ -801,6 +812,9 @@ fn parse_block(e: &XmlNode) -> Option<Block> {
         table_rows,
         table_header_rows: attr_int(e, "header-rows", 0),
         table_cells,
+        table_title: e.attr("table-title").map(str::to_string),
+        table_description: e.attr("table-description").map(str::to_string),
+        table_first_column_header: e.attr("first-column-header") == Some("1"),
         break_type: e.attr("break-type").unwrap_or("page").to_string(),
         runs: parse_runs(e),
     })
