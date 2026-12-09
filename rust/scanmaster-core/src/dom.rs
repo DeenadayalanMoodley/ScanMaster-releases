@@ -153,17 +153,19 @@ pub struct CellProps {
     pub col_span: i32,
     pub row_span: i32,
     pub valign: String,
+    /// The cell's background colour as `RRGGBB` (empty for none).
+    pub shade: String,
 }
 
 impl Default for CellProps {
     fn default() -> Self {
-        Self { col_span: 1, row_span: 1, valign: String::new() }
+        Self { col_span: 1, row_span: 1, valign: String::new(), shade: String::new() }
     }
 }
 
 impl CellProps {
     pub fn is_plain(&self) -> bool {
-        self.col_span <= 1 && self.row_span <= 1 && self.valign.is_empty()
+        self.col_span <= 1 && self.row_span <= 1 && self.valign.is_empty() && self.shade.is_empty()
     }
 }
 
@@ -240,6 +242,16 @@ pub struct Block {
     /// The first column holds the rows' headers (`<th scope="row">`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub table_first_column_header: bool,
+    /// Column widths in twips (0 = as wide as the contents need); `None` when
+    /// no column has a set width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_col_widths: Option<Vec<i32>>,
+    /// `"center"` or `"right"`; `None` for the left margin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_align: Option<String>,
+    /// The table has no borders.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub table_no_borders: bool,
 
     /// `"page" | "section" | "column"` (block_kind == Break).
     pub break_type: String,
@@ -275,6 +287,9 @@ impl Default for Block {
             table_title: None,
             table_description: None,
             table_first_column_header: false,
+            table_col_widths: None,
+            table_align: None,
+            table_no_borders: false,
             break_type: "page".to_string(),
             runs: Vec::new(),
         }

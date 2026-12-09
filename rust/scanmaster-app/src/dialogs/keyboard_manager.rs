@@ -176,6 +176,12 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("table.maximum_left", "", "Maximum of the cells to the left in a table", "Table"),
     ("table.fill_down", "", "Fill table cells down", "Table"),
     ("table.fill_right", "", "Fill table cells right", "Table"),
+    ("table.column_width", "", "Set the table column width", "Table"),
+    ("table.distribute_columns", "", "Distribute the table columns evenly", "Table"),
+    ("table.autofit", "", "AutoFit the table to its contents", "Table"),
+    ("table.alignment", "", "Align the table left, center or right", "Table"),
+    ("table.borders", "", "Table borders on or off", "Table"),
+    ("table.shading", "", "Shade the selected table cells", "Table"),
 
     ("insert.datetime", "Alt+Shift+D", "Insert date/time", "Insert"),
     ("insert.bookmark", "", "Insert bookmark", "Insert"),

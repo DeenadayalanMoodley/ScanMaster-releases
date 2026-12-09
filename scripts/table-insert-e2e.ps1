@@ -78,7 +78,7 @@ function Launch {
 
 # A table with a title, a description and row headers: kept through opening and saving, and said.
 $plainDoc = Get-Content $doc -Raw
-Set-Content $doc '<html><body><table title="Who is how old"><caption>Ages</caption><thead><tr><th scope="col">Name</th><th scope="col">Age</th></tr></thead><tbody><tr><th scope="row">Ann</th><td>31</td></tr></tbody></table><p>after</p></body></html>' -Encoding utf8
+Set-Content $doc '<html><body><table title="Who is how old" style="margin-left:auto;margin-right:auto" border="0"><caption>Ages</caption><colgroup><col style="width:144pt"/><col/></colgroup><thead><tr><th scope="col">Name</th><th scope="col">Age</th></tr></thead><tbody><tr><th scope="row">Ann</th><td style="background-color:#FFFFCC">31</td></tr></tbody></table><p>after</p></body></html>' -Encoding utf8
 $proc = Launch
 try {
   Key 0x27                        # Right: from the empty line above into the table
@@ -87,6 +87,12 @@ try {
   Check 'the title is kept' ($html -match '<caption>Ages</caption>') $html
   Check 'the description is kept' ($html -match 'title="Who is how old"') $html
   Check 'the first column is kept as row headers' ($html -match '<th scope="row"[^>]*>\s*<p>(<strong>)?Ann') $html
+  Check 'the look is kept: centred, no borders, a column width and shading' ($html -match 'border="0"' -and $html -match 'margin-left:auto;margin-right:auto' -and $html -match '<col style="width:144pt"/>' -and $html -match 'background-color:#FFFFCC') $html
+  Command 1471                    # Distribute Columns Evenly
+  $html = Saved
+  Check 'columns distributed: both have a width' (([regex]::Matches($html, '<col style="width:')).Count -eq 2) $html
+  Command 1472                    # AutoFit to Contents
+  Check 'autofit takes the widths off' (-not ((Saved) -match '<colgroup>'))
 } finally {
   if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
   Get-Process ScanMaster -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst*" } | Stop-Process -Force

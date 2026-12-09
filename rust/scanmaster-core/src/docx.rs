@@ -973,9 +973,16 @@ fn write_table<W: std::io::Write>(
     let Some(rows) = &block.table_rows else { return Ok(()) };
     writer.create_element("w:tbl").write_inner_content(|w| {
         w.create_element("w:tblPr").write_inner_content(|w| {
+            // The table's alignment goes before its borders (the order Word's schema asks for).
+            match block.table_align.as_deref() {
+                Some("center") => { w.create_element("w:jc").with_attribute(("w:val", "center")).write_empty()?; }
+                Some("right") => { w.create_element("w:jc").with_attribute(("w:val", "right")).write_empty()?; }
+                _ => {}
+            }
+            let border = if block.table_no_borders { ("w:val", "none") } else { ("w:val", "single") };
             w.create_element("w:tblBorders").write_inner_content(|w| {
-                for tag in ["w:top", "w:bottom", "w:left", "w:right", "w:insideH", "w:insideV"] {
-                    w.create_element(tag).with_attributes([("w:val", "single"), ("w:sz", "4")]).write_empty()?;
+                for tag in ["w:top", "w:left", "w:bottom", "w:right", "w:insideH", "w:insideV"] {
+                    w.create_element(tag).with_attributes([border, ("w:sz", "4")]).write_empty()?;
                 }
                 Ok(())
             })?;
@@ -994,6 +1001,15 @@ fn write_table<W: std::io::Write>(
             Ok(())
         })?;
 
+        // The columns' widths: a grid, the width a column has when it was set.
+        if let Some(widths) = block.table_col_widths.as_ref().filter(|w| w.iter().any(|x| *x > 0)) {
+            w.create_element("w:tblGrid").write_inner_content(|w| {
+                for x in widths {
+                    w.create_element("w:gridCol").with_attribute(("w:w", x.max(&0).to_string().as_str())).write_empty()?;
+                }
+                Ok(())
+            })?;
+        }
         let mut pending: Vec<(i32, i32)> = Vec::new(); // by column: rows still to cover, columns wide
         for (row_index, row) in rows.iter().enumerate() {
             w.create_element("w:tr").write_inner_content(|w| {
@@ -1045,6 +1061,9 @@ fn write_table<W: std::io::Write>(
                             }
                             if down > 1 {
                                 w.create_element("w:vMerge").with_attribute(("w:val", "restart")).write_empty()?;
+                            }
+                            if !props.shade.is_empty() {
+                                w.create_element("w:shd").with_attributes([("w:val", "clear"), ("w:color", "auto"), ("w:fill", props.shade.as_str())]).write_empty()?;
                             }
                             match props.valign.as_str() {
                                 "middle" => w.create_element("w:vAlign").with_attribute(("w:val", "center")).write_empty()?,
@@ -1290,7 +1309,14 @@ fn convert_table(table: &XmlNode) -> Block {
                 open.remove(&col);
             }
             row.push(cell_blocks);
-            row_props.push(CellProps { col_span: span, row_span: 1, valign: valign.to_string() });
+            let shade = pr
+                .and_then(|p| p.child("shd"))
+                .filter(|s| s.attr("w:val") != Some("nil"))
+                .and_then(|s| s.attr("w:fill"))
+                .filter(|f| f.len() == 6 && f.chars().all(|c| c.is_ascii_hexdigit()))
+                .map(str::to_ascii_uppercase)
+                .unwrap_or_default();
+            row_props.push(CellProps { col_span: span, row_span: 1, valign: valign.to_string(), shade });
             col += span as usize;
         }
         rows.push(row);
@@ -1307,6 +1333,17 @@ fn convert_table(table: &XmlNode) -> Block {
         table_rows: Some(rows),
         table_header_rows,
         table_cells,
+        table_col_widths: {
+            let widths: Vec<i32> = table.child("tblGrid").map(|g| g.children_named("gridCol").map(|c| c.attr("w:w").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0).max(0)).collect()).unwrap_or_default();
+            // A grid Word wrote for itself has every column's width; a set one is the same, so both are widths.
+            (widths.iter().any(|x| *x > 0)).then_some(widths)
+        },
+        table_align: match pr.and_then(|p| p.child("jc")).and_then(|j| j.attr("w:val")) {
+            Some("center") => Some("center".to_string()),
+            Some("right" | "end") => Some("right".to_string()),
+            _ => None,
+        },
+        table_no_borders: pr.and_then(|p| p.child("tblBorders")).and_then(|b| b.child("top")).is_some_and(|t| t.attr("w:val") == Some("nil") || t.attr("w:val") == Some("none")),
         table_title: val("tblCaption"),
         table_description: val("tblDescription"),
         table_first_column_header,
@@ -2075,6 +2112,44 @@ mod tests {
         // A table with a row of row headers but no header row.
         let rows = crate::html::import_html("<table><tr><th>Jan</th><td>5</td></tr><tr><th>Feb</th><td>7</td></tr></table>", "t");
         assert_eq!(props(&rows), Some((None, None, true)));
+    }
+
+    #[test]
+    fn column_widths_alignment_borders_and_shading_survive_the_formats() {
+        let cell = |t: &str| vec![Block { runs: vec![Run { text: t.into(), ..Default::default() }], ..Default::default() }];
+        let table = Block {
+            block_kind: BlockType::Table,
+            table_rows: Some(vec![vec![cell("A"), cell("B")], vec![cell("1"), cell("2")]]),
+            table_cells: Some(vec![
+                vec![CellProps::default(), CellProps { shade: "FFFF00".into(), ..Default::default() }],
+                vec![CellProps::default(), CellProps::default()],
+            ]),
+            table_col_widths: Some(vec![2880, 0]),
+            table_align: Some("center".into()),
+            table_no_borders: true,
+            ..Default::default()
+        };
+        let mut page = Page::default();
+        page.blocks.push(table);
+        let doc = Document { pages: vec![page], ..Default::default() };
+        let look = |d: &Document| {
+            d.pages.iter().flat_map(|p| &p.blocks).find(|b| b.block_kind == BlockType::Table).map(|b| (b.table_col_widths.clone(), b.table_align.clone(), b.table_no_borders, b.cell_props(0, 1).shade))
+        };
+        let want = Some((Some(vec![2880, 0]), Some("center".to_string()), true, "FFFF00".to_string()));
+        assert_eq!(look(&crate::smdx::read_smdx(&crate::smdx::write_smdx(&doc).unwrap()).unwrap()), want, "smdx");
+        assert_eq!(look(&read_docx(&write_docx(&doc).unwrap(), "t").unwrap()), want, "docx");
+        let html = crate::html::export_html(&doc);
+        assert!(html.contains("<col style=\"width:144pt\"/>") && html.contains("border=\"0\"") && html.contains("margin-left:auto;margin-right:auto") && html.contains("background-color:#FFFF00"), "{html}");
+        assert_eq!(look(&crate::html::import_html(&html, "t")), want, "html");
+        assert_eq!(look(&crate::epub::read_epub(&crate::epub::write_epub(&doc).unwrap(), "t").unwrap()).map(|l| (l.0, l.1, l.3)), want.clone().map(|l| (l.0, l.1, l.3)), "epub");
+        let rtf = crate::rtf::export_rtf(&doc);
+        assert!(rtf.contains(r"\trqc") && rtf.contains(r"\cellx2880\cellx4680"), "{rtf}");
+        // A plain table says none of it.
+        let plain = crate::html::import_html("<table border=\"1\"><tr><td>A</td></tr></table>", "t");
+        assert_eq!(look(&plain), Some((None, None, false, String::new())));
+        // Widths in other units, and the old `bgcolor` / `align` attributes.
+        let old = crate::html::import_html("<table align=\"right\" border=\"0\"><col width=\"96\"/><col style=\"width:1in\"/><tr><td>A</td><td bgcolor=\"#0f0\">B</td></tr></table>", "t");
+        assert_eq!(look(&old), Some((Some(vec![1440, 1440]), Some("right".to_string()), true, "00FF00".to_string())));
     }
 
     #[test]

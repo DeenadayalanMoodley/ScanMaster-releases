@@ -48,6 +48,7 @@
 <li><a href="#copying-cutting-and-pasting-table-cells">Copying, cutting and pasting rows, columns and cells</a></li>
 <li><a href="#reading-where-you-are-in-a-table">Reading where you are in a table</a></li>
 <li><a href="#table-properties">Table properties: title, description, header rows, first column</a></li>
+<li><a href="#table-look">Column widths, alignment, borders and shading</a></li>
 <li><a href="#moving-around-a-table">Going to a cell, and reading a row or column</a></li>
 <li><a href="#splitting-a-table">Splitting a table</a></li>
 <li><a href="#tables-in-tables">Tables inside tables</a></li>
@@ -315,6 +316,23 @@ caption, description and first-column look), HTML and EPUB (a <code>&lt;caption&
 <code>title</code>, and <code>&lt;th scope=&quot;row&quot;&gt;</code> cells), DAISY (a caption and the table&rsquo;s summary) and
 tagged PDF (the table&rsquo;s summary, and row-header cells). They are read back from HTML, EPUB, Word and Scan Master files.
 RTF and Markdown have no place for them, so they are left out there.</p>
+<h3 id="table-look">Column widths, alignment, borders and shading</h3>
+<p><strong>Table &rsaquo; Look and Size</strong> has these, for the table the cursor is in:</p>
+<ul>
+<li><strong>Column Width&hellip;</strong> asks for a width in points (72 points is an inch; 0 means as wide as the contents need)
+and sets it for the column the cursor is in, or for every column the selected cells are in.</li>
+<li><strong>Distribute Columns Evenly</strong> gives the selected columns (all of them if you have only one column selected) the same
+width: the width the columns share now if each has one, otherwise six inches shared out.</li>
+<li><strong>AutoFit to Contents</strong> takes every set width off.</li>
+<li><strong>Table Alignment&hellip;</strong> puts the table at the left, the center or the right (you only see it when the table is
+narrower than the page).</li>
+<li><strong>Borders&hellip;</strong> turns the table&rsquo;s borders on or off.</li>
+<li><strong>Shading&hellip;</strong> gives the selected cells a background colour from a short list, or takes it off.</li>
+</ul>
+<p>Alignment and borders are also in <strong>Table Property Settings</strong>. All of them are saved in Scan Master documents (.smdx),
+Word (.docx), HTML and EPUB, and read back from them; RTF is written with the column widths and the alignment (not the borders
+or shading), and DAISY, tagged PDF and Markdown leave them out. Row heights are not offered: the editor cannot hold a set row
+height, so a row is always as tall as its text. Shading is a visual cue only: nothing says it aloud.</p>
 <p><strong>Merged cells in other formats.</strong> Word, HTML, EPUB and Scan Master files keep merged cells and read them back.
 RTF is written with merged cells (Word reads them), and so are DAISY and tagged PDF (a cell tagged as reaching so many columns or
 rows; in a tagged PDF a cell merged down is drawn one row tall). Markdown has no merged cells: the text stays in the cell where the

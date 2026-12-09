@@ -338,6 +338,12 @@ const ID_TABLE_CUT_ROWS: usize = 1378;
 const ID_TABLE_CUT_COLUMNS: usize = 1379;
 const ID_TABLE_WHERE: usize = 1380; // speaks the cell's position (not an editor command)
 const ID_TABLE_FIRST_COLUMN: usize = 1381; // the first column is a header (kept in the table)
+const ID_TABLE_COLUMN_WIDTH: usize = 1470; // 1470-1475 are shim commands 61-66 (number + 1409)
+const ID_TABLE_DISTRIBUTE: usize = 1471;
+const ID_TABLE_AUTOFIT: usize = 1472;
+const ID_TABLE_ALIGN: usize = 1473;
+const ID_TABLE_BORDERS: usize = 1474;
+const ID_TABLE_SHADING: usize = 1475;
 const ID_TABLE_PROPERTIES: usize = 1469; // title, description, header rows, first column
 // The editor's commands 43..=59 are these ids - 1407 (49 is not used).
 const ID_TABLE_GOTO: usize = 1450;
@@ -782,7 +788,7 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
         ID_INSERT_TABLE | ID_TABLE_ROWS_ABOVE | ID_TABLE_ROWS_BELOW | ID_TABLE_COLUMNS_LEFT | ID_TABLE_COLUMNS_RIGHT
         | ID_TABLE_CELLS_RIGHT | ID_TABLE_CELLS_DOWN
-        | ID_TABLE_SELECT_CELL..=ID_TABLE_FIRST_COLUMN | ID_TABLE_GOTO..=ID_TABLE_PROPERTIES => ("Tables", |c| c.tables),
+        | ID_TABLE_SELECT_CELL..=ID_TABLE_FIRST_COLUMN | ID_TABLE_GOTO..=ID_TABLE_SHADING => ("Tables", |c| c.tables),
         ID_INSERT_FOOTNOTE | ID_INSERT_ENDNOTE => ("Footnotes and endnotes", |c| c.notes),
         _ => return None,
     })
@@ -2697,6 +2703,8 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("table.minimum_above", ID_TABLE_MIN_ABOVE), ("table.minimum_left", ID_TABLE_MIN_LEFT),
     ("table.maximum_above", ID_TABLE_MAX_ABOVE), ("table.maximum_left", ID_TABLE_MAX_LEFT),
     ("table.fill_down", ID_TABLE_FILL_DOWN), ("table.fill_right", ID_TABLE_FILL_RIGHT),
+    ("table.column_width", ID_TABLE_COLUMN_WIDTH), ("table.distribute_columns", ID_TABLE_DISTRIBUTE), ("table.autofit", ID_TABLE_AUTOFIT),
+    ("table.alignment", ID_TABLE_ALIGN), ("table.borders", ID_TABLE_BORDERS), ("table.shading", ID_TABLE_SHADING),
     ("insert.bookmark", ID_INSERT_BOOKMARK_INSERT),
     ("insert.next_bookmark", ID_INSERT_BOOKMARK_NEXT),
     ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
@@ -2985,6 +2993,14 @@ fn table_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_popup(menu, paste, "&Cut and Paste");
         append_sep(menu);
         append_str(menu, ID_TABLE_WHERE, "&Read Position in Table");
+        let look = CreatePopupMenu_checked();
+        append_str(look, ID_TABLE_COLUMN_WIDTH, "Column &Width…");
+        append_str(look, ID_TABLE_DISTRIBUTE, "&Distribute Columns Evenly");
+        append_str(look, ID_TABLE_AUTOFIT, "&AutoFit to Contents");
+        append_str(look, ID_TABLE_ALIGN, "Table A&lignment…");
+        append_str(look, ID_TABLE_BORDERS, "&Borders…");
+        append_str(look, ID_TABLE_SHADING, "&Shading…");
+        append_popup(menu, look, "Loo&k and Size");
         append_str(menu, ID_TABLE_PROPERTIES, "Table Propert&y Settings…");
         append_str(menu, ID_TABLE_FIRST_COLUMN, "First Colum&n Is a Header On or Off");
         append_sep(menu);
@@ -6370,6 +6386,24 @@ fn do_table_with_choices(hwnd: HWND, command: editor_backend::TableCommand) {
                 (a, b)
             })
         }
+        (ColumnWidth, Some(c)) => show_form(hwnd, "Column Width", &[
+            FormField::Number { label: "&Width in points (0 for as wide as the contents need):", default: c.column_width / 20, min: 0, max: 1500 },
+        ])
+        .map(|v| (v[0] * 20, 0)),
+        (TableAlign, Some(c)) => show_form(hwnd, "Table Alignment", &[
+            FormField::Choice { label: "&Align the table:", options: vec!["Left", "Center", "Right"], default: c.align.clamp(0, 2) as usize },
+        ])
+        .map(|v| (v[0], 0)),
+        (TableBorders, Some(c)) => show_form(hwnd, "Table Borders", &[
+            FormField::Choice { label: "&Borders:", options: vec!["Off", "On"], default: usize::from(c.borders) },
+        ])
+        .map(|v| (v[0], 0)),
+        (Shading, Some(c)) => {
+            let names: Vec<&'static str> = editor_backend::SHADES.iter().map(|s| s.0).collect();
+            let current = editor_backend::SHADES.iter().position(|s| s.1 >= 0 && format!("{:06X}", s.1) == c.shade).unwrap_or(0);
+            show_form(hwnd, "Cell Shading", &[FormField::Choice { label: "&Shade the cells:", options: names, default: current }])
+                .map(|v| (editor_backend::SHADES[v[0].clamp(0, 6) as usize].1, 0))
+        }
         (ToText, Some(_)) => show_form(hwnd, "Convert Table to Text", &[
             FormField::Choice { label: "&Separate cells with:", options: separators(), default: 0 },
         ])
@@ -6415,6 +6449,8 @@ fn do_table_properties(hwnd: HWND) {
         FormField::Text { label: "&Description:", default: cell.description.clone() },
         FormField::Number { label: "&Header rows (0 for none):", default: cell.header_rows, min: 0, max: cell.rows },
         FormField::Choice { label: "&First column is a header:", options: vec!["No", "Yes"], default: usize::from(cell.first_column_header) },
+        FormField::Choice { label: "&Alignment:", options: vec!["Left", "Center", "Right"], default: cell.align.clamp(0, 2) as usize },
+        FormField::Choice { label: "&Borders:", options: vec!["Off", "On"], default: usize::from(cell.borders) },
     ]) else {
         return;
     };
@@ -6422,7 +6458,9 @@ fn do_table_properties(hwnd: HWND) {
     let new_description = answers[1].trim().to_string();
     let header_rows: i32 = answers[2].parse().unwrap_or(cell.header_rows);
     let first_column = answers[3] == "1";
-    let result = with_active_editor(|e| e.set_table_properties(&new_title, &new_description, first_column, header_rows)).unwrap_or(0);
+    let align: i32 = answers[4].parse().unwrap_or(0);
+    let borders: i32 = answers[5].parse().unwrap_or(1);
+    let result = with_active_editor(|e| e.set_table_properties(&new_title, &new_description, first_column, header_rows, align, borders)).unwrap_or(0);
     let said = match result {
         1 => {
             with_active_editor(|e| e.mark_dirty());
@@ -10161,6 +10199,11 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TABLE_WHERE => do_table_where(),
         ID_TABLE_READ_ROW => do_table_read(true),
         ID_TABLE_READ_COLUMN => do_table_read(false),
+        ID_TABLE_COLUMN_WIDTH..=ID_TABLE_SHADING => {
+            if let Some(command) = editor_backend::TableCommand::from_number((id - 1409) as i32) {
+                do_table_with_choices(hwnd, command);
+            }
+        }
         ID_TABLE_GOTO..=ID_TABLE_FILL_RIGHT => {
             if let Some(command) = editor_backend::TableCommand::from_number((id - 1407) as i32) {
                 do_table_with_choices(hwnd, command);
@@ -10173,7 +10216,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
                 None => "Not in a table.".to_string(),
                 Some(c) => {
                     let on = !c.first_column_header;
-                    match with_active_editor(|e| e.set_table_properties(&c.title, &c.description, on, -1)).unwrap_or(0) {
+                    match with_active_editor(|e| e.set_table_properties(&c.title, &c.description, on, -1, -1, -1)).unwrap_or(0) {
                         1 => {
                             with_active_editor(|e| e.mark_dirty());
                             if on {
@@ -12676,7 +12719,7 @@ mod table_menu_tests {
     fn the_table_menu_has_a_letter_for_every_item_and_none_twice_in_a_menu() {
         let mut ids = Vec::new();
         check_menu(table_menu(), "Table", &mut ids);
-        assert_eq!(ids.len(), 62, "one item for each of the 62 table commands");
+        assert_eq!(ids.len(), 68, "one item for each of the 68 table commands");
         // The menu bar's Table menu also starts with Insert Table.
         let mut bar_letters = vec!['t'];
         bar_letters.extend(items(table_menu()).iter().filter_map(|(l, ..)| letter(l)));

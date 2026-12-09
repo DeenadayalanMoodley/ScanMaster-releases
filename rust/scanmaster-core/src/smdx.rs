@@ -452,6 +452,15 @@ fn write_block<W: std::io::Write>(writer: &mut Writer<W>, b: &Block) -> std::io:
         if b.table_first_column_header {
             attrs.push(("first-column-header".to_string(), "1".to_string()));
         }
+        if let Some(w) = b.table_col_widths.as_ref().filter(|w| w.iter().any(|x| *x > 0)) {
+            attrs.push(("col-widths".to_string(), w.iter().map(i32::to_string).collect::<Vec<_>>().join(",")));
+        }
+        if let Some(a) = b.table_align.as_deref().filter(|a| !a.is_empty()) {
+            attrs.push(("table-align".to_string(), a.to_string()));
+        }
+        if b.table_no_borders {
+            attrs.push(("no-borders".to_string(), "1".to_string()));
+        }
     }
 
     writer
@@ -475,6 +484,9 @@ fn write_block<W: std::io::Write>(writer: &mut Writer<W>, b: &Block) -> std::io:
                                     }
                                     if !props.valign.is_empty() {
                                         cell_attrs.push(("valign", props.valign.as_str()));
+                                    }
+                                    if !props.shade.is_empty() {
+                                        cell_attrs.push(("shade", props.shade.as_str()));
                                     }
                                     w.create_element("td")
                                         .with_attributes(cell_attrs)
@@ -780,6 +792,7 @@ fn parse_block(e: &XmlNode) -> Option<Block> {
                         col_span: attr_int(td, "colspan", 1).max(1),
                         row_span: attr_int(td, "rowspan", 1).max(1),
                         valign: td.attr("valign").unwrap_or("").to_string(),
+                        shade: td.attr("shade").unwrap_or("").to_string(),
                     })
                     .collect()
             })
@@ -815,6 +828,9 @@ fn parse_block(e: &XmlNode) -> Option<Block> {
         table_title: e.attr("table-title").map(str::to_string),
         table_description: e.attr("table-description").map(str::to_string),
         table_first_column_header: e.attr("first-column-header") == Some("1"),
+        table_col_widths: e.attr("col-widths").map(|w| w.split(',').map(|x| x.trim().parse::<i32>().unwrap_or(0)).collect()),
+        table_align: e.attr("table-align").filter(|a| !a.is_empty()).map(str::to_string),
+        table_no_borders: e.attr("no-borders") == Some("1"),
         break_type: e.attr("break-type").unwrap_or("page").to_string(),
         runs: parse_runs(e),
     })

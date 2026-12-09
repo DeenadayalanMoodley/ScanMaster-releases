@@ -744,7 +744,8 @@ Second line of the sample.").ok();
             report.check("row above the header is saved in the header, bold",
                 html.split("</thead>").next().is_some_and(|h| h.matches("<tr>").count() == 2 && (h.contains("<b>Title</b>") || h.contains("<strong>Title</strong>"))), || html.clone());
             // Saved, loaded and saved again: the same table.
-            editor.load_html_document(&html, &[]).ok();
+            // (The app's own loader writes the border attribute a bare <table> lacks; Qt reads a bare one as borderless.)
+            editor.load_html_document(&html.replace("<table>", "<table border=\"1\">"), &[]).ok();
             pump(&host, 3);
             report.check("saved table reopens the same", size() == (4, 2, 2) && table_of(&editor.structured_html()) == table_of(&html),|| format!("size={:?}
 {}", size(), editor.structured_html()));
@@ -1318,25 +1319,70 @@ Second line of the sample.").ok();
             load();
             put(1, 0);
             let before_props = editor.structured_html();
-            let n = editor.set_table_properties("Ages & names", "Who is how old", true, -1);
+            let n = editor.set_table_properties("Ages & names", "Who is how old", true, -1, -1, -1);
             let html = editor.structured_html();
             report.check("properties: set", n == 1 && html.contains("<table title=\"Who is how old\">") && html.contains("<caption>Ages &amp; names</caption>"), || html.replace('\n', ""));
             report.check("properties: the first column's body cells are row headers", html.replace('\n', "").contains("<th scope=\"row\"><p style=\"text-align:right\"><i>Ann</i></p></th>") && !html.contains("<th scope=\"row\"><p><b>Name"), || html.replace('\n', ""));
             report.check("properties: read back in the cell info", field(1, 1, 12).as_deref() == Some("Ages & names") && field(1, 1, 13).as_deref() == Some("Who is how old") && field(1, 1, 14).as_deref() == Some("1"), || format!("{:?}", editor.table_cell_at(editor.selection().0)));
             let with_props = editor.structured_html();
             undo_redo("table properties", &mut report, &with_props, &before_props);
-            let n = editor.set_table_properties("", "", false, 0);
+            let n = editor.set_table_properties("", "", false, 0, -1, -1);
             let html = editor.structured_html();
             report.check("properties: cleared, header rows set", n == 1 && !html.contains("<caption>") && !html.contains("title=") && !html.contains("<thead>"), || html.replace('\n', ""));
-            report.check("properties: too many header rows", editor.set_table_properties("", "", false, 99) == -3, || String::new());
+            report.check("properties: too many header rows", editor.set_table_properties("", "", false, 99, -1, -1) == -3, || String::new());
             put(0, 0);
             editor.set_selection(editor.document_length(), editor.document_length());
-            report.check("properties: outside a table does nothing", editor.set_table_properties("x", "y", false, -1) == 0, || String::new());
+            report.check("properties: outside a table does nothing", editor.set_table_properties("x", "y", false, -1, -1, -1) == 0, || String::new());
             // Loaded from the app's HTML: the comment carries them in.
             editor.load_html_document("<html><body><p>Before</p><table border=\"1\"><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table><p>Mid</p><table><tr><td>E</td></tr></table><!--smqh-tables:Sales%20%26%20costs|By%20month|1,||0--></body></html>", &[]).unwrap();
             pump(&host, 3);
             let html = editor.structured_html();
             report.check("properties: loaded from the document", html.contains("<table title=\"By month\">") && html.contains("<caption>Sales &amp; costs</caption>") && html.replace('\n', "").contains("<th scope=\"row\"><p>C</p></th>") && html.matches("<caption>").count() == 1, || html.replace('\n', ""));
+
+            // Look: column widths, alignment, borders, shading.
+            load();
+            put(1, 1);
+            let original = editor.structured_html();
+            let n = step(61, 2880, 0);
+            let html = editor.structured_html();
+            report.check("width: the column is 144 points wide", n == 1 && html.contains("<colgroup><col/><col style=\"width:144pt\"/></colgroup>") && field(1, 1, 15).as_deref() == Some("2880") && field(1, 0, 15).as_deref() == Some("0"), || format!("n={n} {} {:?}", html.replace('\n', ""), field(1, 1, 15)));
+            undo_redo("width", &mut report, &html, &original);
+            let n = step(62, 0, 0);
+            let html = editor.structured_html();
+            report.check("distribute: the two columns the same width", n == 2 && html.matches("<col style=\"width:").count() == 2 && field(1, 0, 15) == field(1, 1, 15) && field(1, 0, 15).as_deref() != Some("0"), || format!("n={n} {}", html.replace('\n', "")));
+            let n = step(63, 0, 0);
+            report.check("autofit: no widths left", n == 2 && !editor.structured_html().contains("<colgroup>"), || editor.structured_html().replace('\n', ""));
+            let before = editor.structured_html();
+            let n = step(64, 1, 0);
+            let html = editor.structured_html();
+            report.check("align: centred", n == 1 && html.contains("margin-left:auto;margin-right:auto") && field(1, 0, 16).as_deref() == Some("1"), || html.replace('\n', ""));
+            undo_redo("align", &mut report, &html, &before);
+            let n = step(64, 2, 0);
+            report.check("align: right", n == 1 && editor.structured_html().contains("style=\"margin-left:auto\"") && field(1, 0, 16).as_deref() == Some("2"), || editor.structured_html().replace('\n', ""));
+            step(64, 0, 0);
+            report.check("align: left again says nothing", !editor.structured_html().contains("margin-left"), || editor.structured_html().replace('\n', ""));
+            let before = editor.structured_html();
+            let n = step(65, 0, 0);
+            let html = editor.structured_html();
+            report.check("borders: off", n == 1 && html.contains("<table border=\"0\"") && field(1, 0, 17).as_deref() == Some("0"), || html.replace('\n', ""));
+            undo_redo("borders", &mut report, &html, &before);
+            step(65, 1, 0);
+            report.check("borders: on again", !editor.structured_html().contains("border=\"0\"") && field(1, 0, 17).as_deref() == Some("1"), || editor.structured_html().replace('\n', ""));
+            let before = editor.structured_html();
+            let n = step(66, 0xFFFFCC, 0);
+            let html = editor.structured_html();
+            report.check("shading: one cell yellow", n == 1 && html.matches("background-color:#FFFFCC").count() == 1 && field(1, 1, 18).as_deref() == Some("FFFFCC") && field(1, 0, 18).as_deref() == Some(""), || html.replace('\n', ""));
+            undo_redo("shading", &mut report, &html, &before);
+            range(1, 0, 2, 1);
+            let n = step(66, 0xCCE5FF, 0);
+            report.check("shading: a block of cells", n == 4 && editor.structured_html().matches("background-color:#CCE5FF").count() == 4, || format!("n={n} {}", editor.structured_html().replace('\n', "")));
+            let n = step(66, -1, 0);
+            report.check("shading: taken off", n == 4 && !editor.structured_html().contains("background-color"), || editor.structured_html().replace('\n', ""));
+            // Loaded: the comment carries the widths, alignment and borders; bgcolor the shading.
+            editor.load_html_document("<html><body><table border=\"1\"><tr><td bgcolor=\"#CCE5FF\">A</td><td>B</td></tr></table><!--smqh-tables:||0|2880;0|1|1--></body></html>", &[]).unwrap();
+            pump(&host, 3);
+            let html = editor.structured_html();
+            report.check("look: loaded from the document", html.contains("<table border=\"0\" style=\"margin-left:auto;margin-right:auto\">") && html.contains("<colgroup><col style=\"width:144pt\"/><col/></colgroup>") && html.contains("background-color:#CCE5FF"), || html.replace('\n', ""));
 
             // Formulas.
             let numbers = || {

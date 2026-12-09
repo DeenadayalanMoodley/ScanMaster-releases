@@ -255,16 +255,115 @@ pub(crate) fn cell_attrs(p: &CellProps) -> String {
     if matches!(p.valign.as_str(), "middle" | "bottom") {
         s.push_str(&format!(" valign=\"{}\"", p.valign));
     }
+    if !p.shade.is_empty() {
+        s.push_str(&format!(" style=\"background-color:#{}\"", p.shade));
+    }
     s
+}
+
+/// Twips as the points of a CSS length ("72pt" for 1440).
+fn css_points(twips: i32) -> String {
+    let pt = f64::from(twips) / 20.0;
+    if (pt - pt.round()).abs() < 0.005 { format!("{}pt", pt.round() as i64) } else { format!("{pt:.1}pt") }
+}
+
+/// A CSS or HTML length as twips ("72pt", "96px", "1in", "2cm", or a bare number of pixels).
+fn parse_length_twips(v: &str) -> Option<i32> {
+    let v = v.trim().to_ascii_lowercase();
+    let end = v.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(v.len());
+    let n: f64 = v[..end].parse().ok()?;
+    let twips = match v[end..].trim() {
+        "" | "px" => n * 15.0,
+        "pt" => n * 20.0,
+        "in" => n * 1440.0,
+        "cm" => n * 566.929,
+        "mm" => n * 56.6929,
+        _ => return None, // percentages and the like: the contents decide
+    };
+    (twips >= 1.0 && twips < 1_000_000.0).then_some(twips.round() as i32)
+}
+
+/// The value of one declaration of a `style` attribute.
+fn style_value<'a>(style: &'a str, property: &str) -> Option<&'a str> {
+    style.split(';').find_map(|d| {
+        let (k, v) = d.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(property).then_some(v.trim())
+    })
+}
+
+/// `RRGGBB` of "#rrggbb" or "#rgb" (nothing for anything else).
+fn parse_hex_colour(v: &str) -> Option<String> {
+    let h = v.trim().strip_prefix('#')?;
+    let full = match h.len() {
+        6 => h.to_string(),
+        3 => h.chars().flat_map(|c| [c, c]).collect(),
+        _ => return None,
+    };
+    full.chars().all(|c| c.is_ascii_hexdigit()).then(|| full.to_ascii_uppercase())
+}
+
+/// What `<table>` says about its look: (column widths, alignment, borderless).
+fn table_look(table: &HtmlNode) -> (Option<Vec<i32>>, Option<String>, bool) {
+    let mut widths: Vec<i32> = Vec::new();
+    for group in direct_children_named(table, "colgroup") {
+        for col in direct_children_named(group, "col") {
+            let w = attr_of(col, "style").and_then(|s| style_value(s, "width")).or_else(|| attr_of(col, "width")).and_then(parse_length_twips).unwrap_or(0);
+            let span = attr_of(col, "span").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+            widths.extend(std::iter::repeat(w).take(span));
+        }
+    }
+    for col in direct_children_named(table, "col") {
+        widths.push(attr_of(col, "style").and_then(|s| style_value(s, "width")).or_else(|| attr_of(col, "width")).and_then(parse_length_twips).unwrap_or(0));
+    }
+    let widths = widths.iter().any(|w| *w > 0).then_some(widths);
+    let style = attr_of(table, "style").unwrap_or("");
+    let align = match attr_of(table, "align").map(|a| a.trim().to_ascii_lowercase()).as_deref() {
+        Some("center") => Some("center".to_string()),
+        Some("right") => Some("right".to_string()),
+        _ => {
+            let left = style_value(style, "margin-left").unwrap_or("").to_ascii_lowercase();
+            let right = style_value(style, "margin-right").unwrap_or("").to_ascii_lowercase();
+            match (left == "auto", right == "auto") {
+                (true, true) => Some("center".to_string()),
+                (true, false) => Some("right".to_string()),
+                _ => None,
+            }
+        }
+    };
+    let no_borders = attr_of(table, "border").is_some_and(|b| b.trim() == "0");
+    (widths, align, no_borders)
+}
+
+/// The `<table>` attributes for a table's alignment and borders, and its columns' widths as `<colgroup>`.
+fn table_look_attrs(b: &Block) -> String {
+    let mut s = String::new();
+    match b.table_align.as_deref() {
+        Some("center") => s.push_str(" style=\"margin-left:auto;margin-right:auto\""),
+        Some("right") => s.push_str(" style=\"margin-left:auto\""),
+        _ => {}
+    }
+    s
+}
+
+fn colgroup(b: &Block) -> String {
+    match b.table_col_widths.as_ref() {
+        Some(w) if w.iter().any(|x| *x > 0) => {
+            let cols: String = w.iter().map(|x| if *x > 0 { format!("<col style=\"width:{}\"/>", css_points(*x)) } else { "<col/>".to_string() }).collect();
+            format!("<colgroup>{cols}</colgroup>\n")
+        }
+        _ => String::new(),
+    }
 }
 
 /// `<table>` with its description as `title` (what screen readers give a
 /// table as its description; `summary` is obsolete and not valid in EPUB).
 pub(crate) fn table_open_tag(b: &Block, extra: &str) -> String {
     let description = b.table_description.as_deref().filter(|d| !d.trim().is_empty());
+    let extra = if b.table_no_borders { extra.replace("border=\"1\"", "border=\"0\"") } else { extra.to_string() };
+    let look = table_look_attrs(b);
     match description {
-        Some(d) => format!("<table{extra} title=\"{}\">\n", esc_attr(d)),
-        None => format!("<table{extra}>\n"),
+        Some(d) => format!("<table{extra}{look} title=\"{}\">\n", esc_attr(d)),
+        None => format!("<table{extra}{look}>\n"),
     }
 }
 
@@ -279,6 +378,7 @@ pub(crate) fn append_table_rows(out: &mut String, b: &Block, append_block: fn(&m
     if let Some(title) = b.table_title.as_deref().filter(|t| !t.trim().is_empty()) {
         out.push_str(&format!("<caption>{}</caption>\n", esc(title)));
     }
+    out.push_str(&colgroup(b));
     let headers = (b.table_header_rows.max(0) as usize).min(rows.len());
     for (i, row) in rows.iter().enumerate() {
         if i == 0 && headers > 0 {
@@ -1206,6 +1306,7 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                 let table_title = direct_children_named(el, "caption").first().map(|c| element_value(c).trim().to_string()).filter(|t| !t.is_empty());
                 let table_description = attr_of(el, "title").or_else(|| attr_of(el, "summary")).map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
                 let table_first_column_header = first_column_is_header(el, table_header_rows as usize);
+                let (table_col_widths, table_align, table_no_borders) = table_look(el);
                 blocks.push(Block {
                     block_kind: BlockType::Table,
                     table_rows: Some(rows),
@@ -1214,6 +1315,9 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                     table_title,
                     table_description,
                     table_first_column_header,
+                    table_col_widths,
+                    table_align,
+                    table_no_borders,
                     ..Default::default()
                 });
             }
@@ -1325,7 +1429,12 @@ fn table_rows(table: &HtmlNode) -> (Vec<Vec<Vec<Block>>>, Vec<Vec<CellProps>>) {
                 .iter()
                 .map(|c| {
                     let valign = attr_of(c, "valign").map(|v| v.trim().to_ascii_lowercase()).filter(|v| v == "middle" || v == "bottom").unwrap_or_default();
-                    CellProps { col_span: span(c, "colspan"), row_span: span(c, "rowspan"), valign }
+                    let shade = attr_of(c, "style")
+                        .and_then(|s| style_value(s, "background-color").or_else(|| style_value(s, "background")))
+                        .or_else(|| attr_of(c, "bgcolor"))
+                        .and_then(parse_hex_colour)
+                        .unwrap_or_default();
+                    CellProps { col_span: span(c, "colspan"), row_span: span(c, "rowspan"), valign, shade }
                 })
                 .collect(),
         );

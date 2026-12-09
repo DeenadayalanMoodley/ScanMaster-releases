@@ -210,7 +210,7 @@ impl EditorBackend for QtEditorRef {
     fn move_cell(&self, direction: i32) -> bool { self.0.move_cell(direction) }
     fn table_command(&self, place: TableCommand) -> i32 { self.0.table_command(place) }
     fn table_action(&self, place: TableCommand, a: i32, b: i32) -> i32 { self.0.table_action(place, a, b) }
-    fn set_table_properties(&self, title: &str, description: &str, first_column: bool, header_rows: i32) -> i32 { self.0.set_table_properties(title, description, first_column, header_rows) }
+    fn set_table_properties(&self, title: &str, description: &str, first_column: bool, header_rows: i32, alignment: i32, borders: i32) -> i32 { self.0.set_table_properties(title, description, first_column, header_rows, alignment, borders) }
     fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
     fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
     fn set_link(&self, url: Option<&str>) { self.0.set_link(url) }
@@ -331,11 +331,18 @@ pub(crate) struct TableCell {
     pub title: String,
     pub description: String,
     pub first_column_header: bool,
+    /// The width of the cell's column in twips (0 when the contents decide),
+    /// the table's alignment (0 left, 1 centre, 2 right), whether it has
+    /// borders, and the cell's background colour as `RRGGBB` (empty for none).
+    pub column_width: i32,
+    pub align: i32,
+    pub borders: bool,
+    pub shade: String,
 }
 
 impl TableCell {
     pub(crate) fn parse(s: &str) -> Option<Self> {
-        let mut p = s.splitn(15, '\t');
+        let mut p = s.splitn(19, '\t');
         let mut num = || p.next()?.trim().parse::<i32>().ok();
         let (row, column, rows, columns, header_rows) = (num()?, num()?, num()?, num()?, num()?);
         let header = p.next().unwrap_or("").to_string();
@@ -348,7 +355,11 @@ impl TableCell {
         let title = p.next().unwrap_or("").to_string();
         let description = p.next().unwrap_or("").to_string();
         let first_column_header = p.next().is_some_and(|v| v.trim() == "1");
-        Some(TableCell { row, column, rows, columns, header_rows, header, text, column_span, row_span, h_align, v_align, row_header, title, description, first_column_header })
+        let column_width = p.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let align = p.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let borders = p.next().is_none_or(|v| v.trim() != "0");
+        let shade = p.next().unwrap_or("").trim().to_string();
+        Some(TableCell { row, column, rows, columns, header_rows, header, text, column_span, row_span, h_align, v_align, row_header, title, description, first_column_header, column_width, align, borders, shade })
     }
 
     /// What is said on reaching the table: "Table Sales. Monthly figures." (its
@@ -473,20 +484,54 @@ pub(crate) enum TableCommand {
     MaximumLeft = 57,
     FillDown = 58,
     FillRight = 59,
+    /// The width of the selected columns (`a` in twips, 0 as the contents need).
+    ColumnWidth = 61,
+    DistributeColumns = 62,
+    AutoFit = 63,
+    /// `a`: 0 left, 1 centre, 2 right.
+    TableAlign = 64,
+    /// `a`: 1 borders, 0 none.
+    TableBorders = 65,
+    /// `a`: 0xRRGGBB, or -1 for none.
+    Shading = 66,
 }
+
+/// Twips as points for speech: "144 points", "1 point", "36.5 points".
+pub(crate) fn points_text(twips: i32) -> String {
+    let pt = f64::from(twips) / 20.0;
+    if (pt - 1.0).abs() < 0.005 {
+        "1 point".to_string()
+    } else if (pt - pt.round()).abs() < 0.005 {
+        format!("{} points", pt.round() as i64)
+    } else {
+        format!("{pt:.1} points")
+    }
+}
+
+/// The colours Table > Shading offers: (name, 0xRRGGBB); the first is none.
+pub(crate) const SHADES: [(&str, i32); 7] = [
+    ("None", -1),
+    ("Light yellow", 0xFFFFCC),
+    ("Light blue", 0xCCE5FF),
+    ("Light green", 0xD5F5D5),
+    ("Light red", 0xFFD6D6),
+    ("Light grey", 0xE6E6E6),
+    ("Dark grey", 0x808080),
+];
 
 impl TableCommand {
     /// The command with the shim's number `n`.
     pub(crate) fn from_number(n: i32) -> Option<Self> {
         use TableCommand::*;
-        const ALL: [TableCommand; 58] = [
+        const ALL: [TableCommand; 64] = [
             RowsAbove, RowsBelow, ColumnsLeft, ColumnsRight, CellsRight, CellsDown, SelectCell, SelectRow, SelectColumn, SelectTable,
             DeleteCellsLeft, DeleteCellsUp, DeleteRows, DeleteColumns, DeleteTable, Merge, Split, AlignTopLeft, AlignTopCenter,
             AlignTopRight, AlignMiddleLeft, AlignMiddleCenter, AlignMiddleRight, AlignBottomLeft, AlignBottomCenter, AlignBottomRight,
             HeaderRow, ToText, FromText, Sort, MoveRowUp, MoveRowDown, SumAbove, SumLeft, PasteRowsAbove, PasteRowsBelow,
             PasteColumnsLeft, PasteColumnsRight, PasteCells, CutRows, CutColumns, ClipKind, GoToCell, FirstInRow, LastInRow,
             FirstInColumn, LastInColumn, SplitTable, AverageAbove, AverageLeft, CountAbove, CountLeft, MinimumAbove,
-            MinimumLeft, MaximumAbove, MaximumLeft, FillDown, FillRight,
+            MinimumLeft, MaximumAbove, MaximumLeft, FillDown, FillRight, ColumnWidth, DistributeColumns, AutoFit, TableAlign,
+            TableBorders, Shading,
         ];
         ALL.iter().copied().find(|c| *c as i32 == n && *c != ClipKind)
     }
@@ -597,6 +642,18 @@ impl TableCommand {
             AverageAbove | AverageLeft | CountAbove | CountLeft | MinimumAbove | MinimumLeft | MaximumAbove | MaximumLeft => {
                 let (name, way) = self.formula_parts().unwrap_or(("Result", "above"));
                 return format!("{name} {} inserted, from {} {way}.", cell.text.trim(), many_n(result, "number"));
+            }
+            ColumnWidth => {
+                let columns = many_n(result, "column");
+                return if a <= 0 { format!("{columns} as wide as the contents need.") } else { format!("{columns} {} wide.", points_text(a)) };
+            }
+            DistributeColumns => return format!("{} spread to the same width.", many_n(result, "column")),
+            AutoFit => return "The table is as wide as its contents need.".to_string(),
+            TableAlign => return format!("Table aligned {}.", ["left", "center", "right"][a.clamp(0, 2) as usize]),
+            TableBorders => return if a != 0 { "Table borders on.".to_string() } else { "Table borders off.".to_string() },
+            Shading => {
+                let name = SHADES.iter().find(|s| s.1 == a).map_or("that colour", |s| s.0).to_lowercase();
+                return if a < 0 { format!("Shading taken off {}.", many_n(result, "cell")) } else { format!("{} shaded {name}.", many_n(result, "cell")) };
             }
             FillDown | FillRight => {
                 let way = if self == FillDown { "down" } else { "right" };
@@ -954,6 +1011,7 @@ pub(crate) fn build_html_chunks<'a>(
                     if p.col_span > 1 { out.push_str(&format!(" colspan=\"{}\"", p.col_span)); }
                     if p.row_span > 1 { out.push_str(&format!(" rowspan=\"{}\"", p.row_span)); }
                     if matches!(p.valign.as_str(), "middle" | "bottom") { out.push_str(&format!(" valign=\"{}\"", p.valign)); }
+                    if !p.shade.is_empty() { out.push_str(&format!(" bgcolor=\"#{}\"", p.shade)); }
                     out.push('>');
                     // Each paragraph stays a paragraph (a <div>, which Qt gives no
                     // margins) so its alignment survives; one plain paragraph is
@@ -1013,11 +1071,16 @@ pub(crate) fn build_html_chunks<'a>(
                     // Title, description and first-column flag go in a comment
                     // (Qt's HTML reader drops what it doesn't know); one entry per table.
                     let field = |s: Option<&str>| escape_table_field(s.unwrap_or(""));
+                    let widths = block.table_col_widths.as_ref().filter(|w| w.iter().any(|x| *x > 0)).map(|w| w.iter().map(|x| x.max(&0).to_string()).collect::<Vec<_>>().join(";")).unwrap_or_default();
+                    let align = match block.table_align.as_deref() { Some("center") => 1, Some("right") => 2, _ => 0 };
                     tables.push(format!(
-                        "{}|{}|{}",
+                        "{}|{}|{}|{}|{}|{}",
                         field(block.table_title.as_deref()),
                         field(block.table_description.as_deref()),
-                        u8::from(block.table_first_column_header)
+                        u8::from(block.table_first_column_header),
+                        widths,
+                        align,
+                        u8::from(block.table_no_borders)
                     ));
                 }
                 return;
@@ -1070,7 +1133,7 @@ pub(crate) fn build_html_chunks<'a>(
         let mut chunk_tables: Vec<String> = Vec::new();
         // Ends a chunk: the tables' comment (if any table has properties), then the closing tags.
         fn close_chunk(html: &mut String, tables: &mut Vec<String>, close: &str) {
-            if tables.iter().any(|t| t != "||0") {
+            if tables.iter().any(|t| t != "||0|||0|0") {
                 html.push_str(&format!("<!--smqh-tables:{}-->", tables.join(",")));
             }
             tables.clear();
@@ -1909,8 +1972,9 @@ pub trait EditorBackend {
     /// step. How many went in; 0 outside a table, -1 if read-only.
     fn table_command(&self, _place: TableCommand) -> i32 { 0 }
     fn table_action(&self, _place: TableCommand, _a: i32, _b: i32) -> i32 { 0 }
-    /// Table Properties of the table at the cursor (see the shim): 1 done, 0 not in a table, negative refusals.
-    fn set_table_properties(&self, _title: &str, _description: &str, _first_column: bool, _header_rows: i32) -> i32 { 0 }
+    /// Table Properties of the table at the cursor (see the shim; alignment and
+    /// borders -1 leave them): 1 done, 0 not in a table, negative refusals.
+    fn set_table_properties(&self, _title: &str, _description: &str, _first_column: bool, _header_rows: i32, _alignment: i32, _borders: i32) -> i32 { 0 }
     /// Every equation (text carrying MathML): (start, end). Only the Qt
     /// editor keeps equations.
     fn math_ranges(&self) -> Vec<(i32, i32)> { Vec::new() }
@@ -2202,7 +2266,7 @@ impl EditorBackend for QtEditor {
     fn move_cell(&self, direction: i32) -> bool { self.inner.move_cell(direction) }
     fn table_command(&self, place: TableCommand) -> i32 { self.inner.table_command(place as i32) }
     fn table_action(&self, place: TableCommand, a: i32, b: i32) -> i32 { self.inner.table_action(place as i32, a, b) }
-    fn set_table_properties(&self, title: &str, description: &str, first_column: bool, header_rows: i32) -> i32 { self.inner.set_table_properties(title, description, first_column, header_rows) }
+    fn set_table_properties(&self, title: &str, description: &str, first_column: bool, header_rows: i32, alignment: i32, borders: i32) -> i32 { self.inner.set_table_properties(title, description, first_column, header_rows, alignment, borders) }
     fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
     fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
     fn set_link(&self, url: Option<&str>) { self.inner.set_link(url); }
@@ -2649,7 +2713,7 @@ mod table_command_tests {
     use super::{TableCell, TableCommand};
 
     fn cell(row: i32, column: i32, header_rows: i32, header: &str) -> TableCell {
-        TableCell { row, column, rows: 4, columns: 3, header_rows, header: header.to_string(), text: String::new(), column_span: 1, row_span: 1, h_align: 0, v_align: 0, row_header: String::new(), title: String::new(), description: String::new(), first_column_header: false }
+        TableCell { row, column, rows: 4, columns: 3, header_rows, header: header.to_string(), text: String::new(), column_span: 1, row_span: 1, h_align: 0, v_align: 0, row_header: String::new(), title: String::new(), description: String::new(), first_column_header: false, column_width: 0, align: 0, borders: true, shade: String::new() }
     }
 
     fn said(command: TableCommand, result: i32, now: TableCell) -> String {
@@ -2687,6 +2751,29 @@ mod table_command_tests {
         // An older editor sends fewer; they default.
         let old = TableCell::parse("1	2	8	4	1	Age	31").unwrap();
         assert_eq!((old.column_span, old.h_align, old.row_header.as_str()), (1, 0, ""));
+    }
+
+    #[test]
+    fn the_look_commands_say_what_they_did() {
+        let info = "1\t1\t4\t3\t1\tAge\t31\t1\t1\t0\t0\tAnn\t\t\t0\t2880\t1\t0\tFFFFCC";
+        let cell = TableCell::parse(info).expect("parses");
+        assert_eq!((cell.column_width, cell.align, cell.borders, cell.shade.as_str()), (2880, 1, false, "FFFFCC"));
+        // An older shim's fifteen fields: borders on, nothing else.
+        let old = TableCell::parse("1\t1\t4\t3\t1\tAge\t31\t1\t1\t0\t0\tAnn\t\t\t0").expect("parses");
+        assert_eq!((old.column_width, old.align, old.borders, old.shade.as_str()), (0, 0, true, ""));
+        let say = |c: TableCommand, result: i32, a: i32| c.announcement_with(result, &cell, Some(&cell), a, 0);
+        assert_eq!(say(TableCommand::ColumnWidth, 1, 2880), "1 column 144 points wide.");
+        assert_eq!(say(TableCommand::ColumnWidth, 2, 30), "2 columns 1.5 points wide.");
+        assert_eq!(say(TableCommand::ColumnWidth, 1, 0), "1 column as wide as the contents need.");
+        assert_eq!(say(TableCommand::DistributeColumns, 3, 0), "3 columns spread to the same width.");
+        assert_eq!(say(TableCommand::TableAlign, 1, 1), "Table aligned center.");
+        assert_eq!(say(TableCommand::TableBorders, 1, 0), "Table borders off.");
+        assert_eq!(say(TableCommand::Shading, 4, 0xFFFFCC), "4 cells shaded light yellow.");
+        assert_eq!(say(TableCommand::Shading, 1, -1), "Shading taken off 1 cell.");
+        assert_eq!(TableCommand::from_number(66), Some(TableCommand::Shading));
+        assert_eq!(TableCommand::from_number(60), None);
+        assert_eq!(super::points_text(20), "1 point");
+        assert_eq!(super::points_text(1440), "72 points");
     }
 
     #[test]

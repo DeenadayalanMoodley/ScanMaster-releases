@@ -84,7 +84,7 @@ type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i
 type FnGetAtStr = unsafe extern "system" fn(*mut SmqhEditor, i32, *mut u16, i32) -> i32;
 type FnMoveToCell = unsafe extern "system" fn(*mut SmqhEditor, i32) -> i32;
 type FnTableAction = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32) -> i32;
-type FnSetTableProperties = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const u16, i32, i32) -> i32;
+type FnSetTableProperties = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const u16, i32, i32, i32, i32) -> i32;
 type FnSet2Str = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const u16) -> c_int;
 type FnPrintBegin = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32, i32) -> i32;
 type FnPrintPageDom = unsafe extern "system" fn(*mut SmqhEditor, i32) -> i32;
@@ -1192,10 +1192,10 @@ impl Editor {
 
     /// Table Properties of the table the cursor is in (see
     /// `smqh_editor_set_table_properties`); `header_rows` -1 leaves them.
-    pub fn set_table_properties(&self, title: &str, description: &str, first_column: bool, header_rows: i32) -> i32 {
+    pub fn set_table_properties(&self, title: &str, description: &str, first_column: bool, header_rows: i32, alignment: i32, borders: i32) -> i32 {
         let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
         let (t, d) = (wide(title), wide(description));
-        unsafe { (self.host.fns.set_table_properties)(self.raw, t.as_ptr(), d.as_ptr(), i32::from(first_column), header_rows) }
+        unsafe { (self.host.fns.set_table_properties)(self.raw, t.as_ptr(), d.as_ptr(), i32::from(first_column), header_rows, alignment, borders) }
     }
 
     /// A table command that takes two numbers (see `smqh_editor_table_action`).

@@ -445,7 +445,12 @@ SMQH_API int32_t SMQH_CALL smqh_editor_table_action(smqh_editor_t* editor, int32
 // (alternative text), whether its first column holds the rows' headers, and
 // (unless negative) how many of its first rows are header rows. 1 done, 0 not
 // in a table, -1 read only, -3 more header rows than rows.
-SMQH_API int32_t SMQH_CALL smqh_editor_set_table_properties(smqh_editor_t* editor, const wchar_t* title, const wchar_t* description, int32_t first_column, int32_t header_rows);
+SMQH_API int32_t SMQH_CALL smqh_editor_set_table_properties(smqh_editor_t* editor, const wchar_t* title, const wchar_t* description, int32_t first_column, int32_t header_rows, int32_t alignment, int32_t borders);
+// `alignment` 0 left, 1 centre, 2 right and `borders` 1 or 0 (negative leaves
+// them). Table commands 61-66 of smqh_editor_table_action: column width in
+// twips (a; 0 as the contents need), distribute the columns evenly, autofit to
+// the contents, table alignment (a), borders (a 1 or 0), cell shading (a is
+// 0xRRGGBB or -1 for none).
 SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);

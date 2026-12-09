@@ -161,7 +161,7 @@ public:
     QString markAt(int offset, int position) const;
     QString formatAt(int position) const;
     QString tableCellInfo(int position) const;
-    int setTableProperties(const QString& title, const QString& description, bool firstColumn, int headerRows);
+    int setTableProperties(const QString& title, const QString& description, bool firstColumn, int headerRows, int alignment, int borders);
     bool moveToCell(bool forward);
     bool moveCellDirection(int direction);
     // `where`: 1 rows above, 2 rows below, 3 columns left, 4 columns right,

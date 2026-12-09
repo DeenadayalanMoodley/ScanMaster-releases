@@ -241,10 +241,17 @@ fn append_block_body(out: &mut String, b: &Block) {
             // Merged cells: a cell merged across is a first cell (`\clmgf`) and
             // continuing ones (`\clmrg`); merged down, `\clvmgf` then `\clvmrg`
             // in the rows below, where the covered cells are written empty.
-            let cell_width = 1800;
+            let widths = b.table_col_widths.clone().unwrap_or_default();
+            // Where the column ends (twips from the left): the sum of the widths up to it.
+            let right_edge = |col: usize| -> i32 { (0..=col).map(|c| widths.get(c).copied().filter(|w| *w > 0).unwrap_or(1800)).sum() };
             let mut covered: Vec<(i32, i32)> = Vec::new(); // by column: rows still to cover, columns wide
             for (row_index, row) in b.table_rows.as_ref().unwrap().iter().enumerate() {
                 out.push_str(r"{\trowd");
+                match b.table_align.as_deref() {
+                    Some("center") => out.push_str(r"\trqc"),
+                    Some("right") => out.push_str(r"\trqr"),
+                    _ => {}
+                }
                 // A header row (repeated on each page; Word's column headers).
                 if (row_index as i32) < b.table_header_rows {
                     out.push_str(r"\trhdr");
@@ -292,7 +299,7 @@ fn append_block_body(out: &mut String, b: &Block) {
                         } else if flags.contains(r"\clvmgf") {
                             out.push_str(r"\clvmgf");
                         }
-                        let right = cell_width * ((c + k) as i32 + 1);
+                        let right = right_edge(c + k);
                         out.push_str(&format!(r"\cellx{right}"));
                     }
                 }

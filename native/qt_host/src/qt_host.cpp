@@ -605,6 +605,18 @@ void applyTableInfo(QTextDocument* doc, const QString& html)
         if (f.size() > 0 && !f[0].isEmpty()) format.setProperty(kTableTitleProperty, QUrl::fromPercentEncoding(f[0].toUtf8()));
         if (f.size() > 1 && !f[1].isEmpty()) format.setProperty(kTableDescriptionProperty, QUrl::fromPercentEncoding(f[1].toUtf8()));
         if (f.size() > 2 && f[2] == QLatin1String("1")) format.setProperty(kTableFirstColumnProperty, true);
+        // Column widths (twips, `;`-separated, 0 for as the contents need), alignment and borders.
+        if (f.size() > 3 && !f[3].isEmpty()) {
+            QList<QTextLength> widths;
+            for (const QString& w : f[3].split(QLatin1Char(';'))) {
+                const int twips = w.toInt();
+                widths.append(twips > 0 ? QTextLength(QTextLength::FixedLength, twips / 15.0) : QTextLength());
+            }
+            if (widths.size() == table->columns()) format.setColumnWidthConstraints(widths);
+        }
+        if (f.size() > 4 && f[4] == QLatin1String("1")) format.setAlignment(Qt::AlignHCenter);
+        else if (f.size() > 4 && f[4] == QLatin1String("2")) format.setAlignment(Qt::AlignRight);
+        if (f.size() > 5 && f[5] == QLatin1String("1")) format.setBorder(0);
         table->setFormat(format);
     }
 }
@@ -2228,19 +2240,29 @@ QString SmqhEditor::tableCellInfo(int position) const
     const QString rowHeader = cell.column() > 0 ? cellText(table->cellAt(cell.row(), 0)) : QString();
     auto oneLine = [](QString s) { return s.replace(QLatin1Char('\t'), QLatin1Char(' ')).replace(QLatin1Char('\n'), QLatin1Char(' ')).replace(QLatin1Char('\r'), QLatin1Char(' ')); };
     const QTextTableFormat tf = table->format();
-    return QStringLiteral("%1\t%2\t%3\t%4\t%5\t%6\t%7\t%8\t%9\t%10\t%11\t%12\t%13\t%14\t%15")
+    // Then: the width of the cell's column in twips (0 when the contents decide),
+    // the table's alignment (0 left, 1 centre, 2 right), 1 when it has borders,
+    // and the cell's background colour as RRGGBB (empty for none).
+    const QList<QTextLength> widthList = tf.columnWidthConstraints();
+    const QTextLength columnWidth = cell.column() < widthList.size() ? widthList[cell.column()] : QTextLength();
+    const int widthTwips = columnWidth.type() == QTextLength::FixedLength ? qRound(columnWidth.rawValue() * 15) : 0;
+    const int tableAlign = (tf.alignment() & Qt::AlignHCenter) ? 1 : (tf.alignment() & Qt::AlignRight) ? 2 : 0;
+    const QBrush shadeBrush = cell.format().background();
+    const QString shade = shadeBrush.style() == Qt::NoBrush ? QString() : shadeBrush.color().name().mid(1).toUpper();
+    return QStringLiteral("%1\t%2\t%3\t%4\t%5\t%6\t%7\t%8\t%9\t%10\t%11\t%12\t%13\t%14\t%15\t%16\t%17\t%18\t%19")
         .arg(cell.row()).arg(cell.column()).arg(table->rows()).arg(table->columns()).arg(headers)
         .arg(header, cellText(cell))
         .arg(cell.columnSpan()).arg(cell.rowSpan()).arg(horizontal).arg(vertical).arg(rowHeader)
         .arg(oneLine(tf.property(kTableTitleProperty).toString()), oneLine(tf.property(kTableDescriptionProperty).toString()))
-        .arg(tf.property(kTableFirstColumnProperty).toBool() ? 1 : 0);
+        .arg(tf.property(kTableFirstColumnProperty).toBool() ? 1 : 0)
+        .arg(widthTwips).arg(tableAlign).arg(tf.border() > 0 ? 1 : 0).arg(shade);
 }
 
 // Table Properties: the title, description and first-column flag of the
 // table the cursor is in, and (when `headerRows` is not negative) how many of
 // its first rows are header rows. 1 done, 0 not in a table, -1 read only,
 // -3 more header rows than the table has.
-int SmqhEditor::setTableProperties(const QString& title, const QString& description, bool firstColumn, int headerRows)
+int SmqhEditor::setTableProperties(const QString& title, const QString& description, bool firstColumn, int headerRows, int alignment, int borders)
 {
     if (!m_edit) return 0;
     const QTextCursor c = m_edit->textCursor();
@@ -2253,6 +2275,8 @@ int SmqhEditor::setTableProperties(const QString& title, const QString& descript
     if (description.isEmpty()) format.clearProperty(kTableDescriptionProperty); else format.setProperty(kTableDescriptionProperty, description);
     if (firstColumn) format.setProperty(kTableFirstColumnProperty, true); else format.clearProperty(kTableFirstColumnProperty);
     if (headerRows >= 0) format.setHeaderRowCount(headerRows);
+    if (alignment >= 0) format.setAlignment(alignment == 1 ? Qt::AlignHCenter : alignment == 2 ? Qt::AlignRight : Qt::AlignLeft);
+    if (borders >= 0) format.setBorder(borders ? 1 : 0);
     const int before = c.position();
     table->setFormat(format);
     recordTableStep(before, before);
@@ -2413,7 +2437,7 @@ void copyCellContents(const QTextTableCell& from, QTextTableCell to)
 // outside a table, -1 if read-only.
 int SmqhEditor::tableCommand(int where, int a, int b)
 {
-    if (!m_edit || where < 1 || where > 59) return 0;
+    if (!m_edit || where < 1 || where > 66) return 0;
     if (where >= 50) return tableAction(where, a, b);
     if (where == 48) return splitTableAtRow();
     if (where >= 43) return tableGo(where, a, b);
@@ -3079,6 +3103,60 @@ int SmqhEditor::tableAction(int what, int a, int b)
             }
         edit.endEditBlock();
         return count;
+    }
+
+    if (what >= 61 && what <= 66) { // look: widths, alignment, borders, shading
+        QTextTableFormat format = table->format();
+        int result = 0;
+        if (what == 61 || what == 62) {
+            QList<QTextLength> widths = format.columnWidthConstraints();
+            while (widths.size() < table->columns()) widths.append(QTextLength());
+            if (what == 61) { // the width in twips of the selected columns (0: as the contents need)
+                for (int col = block.column; col < block.column + block.columns && col < widths.size(); ++col)
+                    widths[col] = a > 0 ? QTextLength(QTextLength::FixedLength, a / 15.0) : QTextLength();
+                result = block.columns;
+            } else { // the selected columns (all of them when one is selected) the same width
+                int first = block.column, count = block.columns;
+                if (count < 2) { first = 0; count = table->columns(); }
+                qreal total = 0;
+                bool allFixed = true;
+                for (int col = first; col < first + count; ++col) {
+                    if (widths[col].type() == QTextLength::FixedLength) total += widths[col].rawValue(); else allFixed = false;
+                }
+                if (!allFixed) total = 6.0 * 96; // six inches of the page
+                for (int col = first; col < first + count; ++col) widths[col] = QTextLength(QTextLength::FixedLength, qRound(total / count));
+                result = count;
+            }
+            format.setColumnWidthConstraints(widths);
+        } else if (what == 63) { // autofit to the contents
+            format.setColumnWidthConstraints(QList<QTextLength>());
+            result = table->columns();
+        } else if (what == 64) {
+            format.setAlignment(a == 1 ? Qt::AlignHCenter : a == 2 ? Qt::AlignRight : Qt::AlignLeft);
+            result = 1;
+        } else if (what == 65) {
+            format.setBorder(a ? 1 : 0);
+            result = 1;
+        }
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        if (what == 66) { // a background colour (0xRRGGBB, or -1 for none) on the selected cells
+            for (int r = block.row; r < block.row + block.rows; ++r)
+                for (int col = block.column; col < block.column + block.columns; ++col) {
+                    QTextTableCell one = table->cellAt(r, col);
+                    if (!one.isValid() || one.row() != r || one.column() != col) continue;
+                    QTextCharFormat cf = one.format();
+                    if (a < 0) cf.setBackground(QBrush());
+                    else cf.setBackground(QBrush(QColor((a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF)));
+                    one.setFormat(cf);
+                    ++result;
+                }
+        } else {
+            table->setFormat(format);
+        }
+        edit.endEditBlock();
+        recordTableStep(before, before);
+        return result;
     }
 
     if (what == 27) { // header row on/off
@@ -4008,9 +4086,29 @@ void appendTable(QString& out, QTextTable* table)
     const QString description = table->format().property(kTableDescriptionProperty).toString();
     const QString title = table->format().property(kTableTitleProperty).toString();
     const bool firstColumnHeader = table->format().property(kTableFirstColumnProperty).toBool();
-    out += description.isEmpty() ? QStringLiteral("<table>\n")
-                                 : QStringLiteral("<table title=\"%1\">\n").arg(description.toHtmlEscaped());
+    const QTextTableFormat tableFormat = table->format();
+    QString look;
+    if (tableFormat.border() <= 0) look += QStringLiteral(" border=\"0\"");
+    if (tableFormat.alignment() & Qt::AlignHCenter) look += QStringLiteral(" style=\"margin-left:auto;margin-right:auto\"");
+    else if (tableFormat.alignment() & Qt::AlignRight) look += QStringLiteral(" style=\"margin-left:auto\"");
+    out += QStringLiteral("<table") + look
+        + (description.isEmpty() ? QString() : QStringLiteral(" title=\"%1\"").arg(description.toHtmlEscaped()))
+        + QStringLiteral(">\n");
     if (!title.isEmpty()) out += QStringLiteral("<caption>%1</caption>\n").arg(title.toHtmlEscaped());
+    {
+        const QList<QTextLength> widths = tableFormat.columnWidthConstraints();
+        bool any = false;
+        for (const QTextLength& w : widths) if (w.type() == QTextLength::FixedLength) any = true;
+        if (any && widths.size() == table->columns()) {
+            out += QStringLiteral("<colgroup>");
+            for (const QTextLength& w : widths) {
+                if (w.type() != QTextLength::FixedLength) { out += QStringLiteral("<col/>"); continue; }
+                const int twips = qRound(w.rawValue() * 15);
+                out += QStringLiteral("<col style=\"width:%1pt\"/>").arg(twips % 20 == 0 ? QString::number(twips / 20) : QString::number(twips / 20.0, 'f', 1));
+            }
+            out += QStringLiteral("</colgroup>\n");
+        }
+    }
     // Header rows (screen readers' column headers) in <thead>.
     const int headers = qBound(0, table->format().headerRowCount(), table->rows());
     for (int r = 0; r < table->rows(); ++r) {
@@ -4024,6 +4122,9 @@ void appendTable(QString& out, QTextTable* table)
             out += rowHeaderCell ? QStringLiteral("<th scope=\"row\"") : QStringLiteral("<td");
             if (cell.columnSpan() > 1) out += QStringLiteral(" colspan=\"%1\"").arg(cell.columnSpan());
             if (cell.rowSpan() > 1) out += QStringLiteral(" rowspan=\"%1\"").arg(cell.rowSpan());
+            const QBrush shadeBrush = cell.format().background();
+            if (shadeBrush.style() != Qt::NoBrush)
+                out += QStringLiteral(" style=\"background-color:%1\"").arg(shadeBrush.color().name().toUpper());
             const auto vertical = cell.format().verticalAlignment();
             if (vertical == QTextCharFormat::AlignMiddle) out += QStringLiteral(" valign=\"middle\"");
             else if (vertical == QTextCharFormat::AlignBottom) out += QStringLiteral(" valign=\"bottom\"");
