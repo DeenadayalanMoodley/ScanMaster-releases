@@ -5,6 +5,26 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.66.0] - 2026-12-09
+
+### Added
+
+- **Cut and paste of table rows, columns and cells.** Copy or cut selected cells, a row or a column and they are kept as cells. Table > Cut and Paste has Paste Rows Above and Below, Paste Columns Left and Right, Paste Cells (over the cells from the cursor, adding rows at the end if needed), and Cut Rows and Cut Columns, which really remove the row or column. Each is one undo step and says what it did or why not. Merged cells, cell alignment and formatting go with the copy.
+- **Ctrl+V in a table** now does the right thing when the clipboard holds cells copied from a table: whole rows go in as rows above the cursor's row (as in Word), other cells go over the cells from the cursor on. Everything else, and everything outside a table, pastes as before.
+- **Read Position in Table** (Ctrl+Alt+Shift+T, Table menu and the table context menu): says "Row 3 of 8, column 2 of 4, Age: 31, merged across 2 columns", with the column header, any alignment, and "Not in a table." outside one. Table > First Column Is a Header On or Off adds the row's first cell as a row header for the rest of the session.
+
+### Fixed
+
+- A row copied from a table and pasted outside one became a table whose only row was a header row. It is now an ordinary row unless the header row was copied.
+- A merged cell's size (columns and rows covered) was not reported to the table commands' messages; it is now.
+
+### Not done (found on the way)
+
+- Plain Cut with cells selected still only empties them (use Cut Rows or Cut Columns to remove).
+- Pasting into a table from another program's table still puts the text into the one cell.
+- Column widths and borders do not travel with a copy: tables do not store them yet.
+- Moving between cells does not name the row header; only Read Position does.
+
 ## [2.65.0] - 2026-12-09
 
 ### Changed
