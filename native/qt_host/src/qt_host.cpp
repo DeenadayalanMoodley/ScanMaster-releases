@@ -2353,7 +2353,10 @@ void copyCellContents(const QTextTableCell& from, QTextTableCell to)
 // outside a table, -1 if read-only.
 int SmqhEditor::tableCommand(int where, int a, int b)
 {
-    if (!m_edit || where < 1 || where > 42) return 0;
+    if (!m_edit || where < 1 || where > 59) return 0;
+    if (where >= 50) return tableAction(where, a, b);
+    if (where == 48) return splitTableAtRow();
+    if (where >= 43) return tableGo(where, a, b);
     if (where >= 35) return where <= 39 || where == 42 ? pasteTableParts(where) : cutTableLines(where);
     if (where >= 16) return tableAction(where, a, b);
     if (where >= 11) return deleteInTable(where);
@@ -2755,7 +2758,44 @@ bool anyMerged(QTextTable* table, int firstRow, int lastRow)
     return false;
 }
 
+bool anyMergedIn(QTextTable* table, int firstRow, int rows, int firstColumn, int columns)
+{
+    for (int r = firstRow; r < firstRow + rows; ++r)
+        for (int c = firstColumn; c < firstColumn + columns; ++c) {
+            const QTextTableCell one = table->cellAt(r, c);
+            if (!one.isValid() || one.rowSpan() > 1 || one.columnSpan() > 1) return true;
+        }
+    return false;
+}
+
 } // namespace
+
+// Go to a cell (43: row a, column b, counted from 0), the first or last cell
+// of the cursor's row (44, 45) or column (46, 47). Moves the cursor only.
+// Returns 1 when it moved or is already there, 0 outside a table, -17 when
+// the cell asked for isn't in the table.
+int SmqhEditor::tableGo(int what, int a, int b)
+{
+    const QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return 0;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return 0;
+    int row = cell.row(), column = cell.column();
+    switch (what) {
+    case 43: row = a; column = b; break;
+    case 44: column = 0; break;
+    case 45: column = table->columns() - 1; break;
+    case 46: row = 0; break;
+    default: row = table->rows() - 1; break;
+    }
+    if (row < 0 || column < 0 || row >= table->rows() || column >= table->columns()) return -17;
+    const QTextTableCell target = table->cellAt(row, column);
+    if (!target.isValid()) return -17;
+    m_edit->setTextCursor(target.firstCursorPosition());
+    m_edit->ensureCursorVisible();
+    return 1;
+}
 
 // The commands that take the cells' look or contents further than adding or
 // removing them (see tableCommand's numbers).
@@ -3046,39 +3086,64 @@ int SmqhEditor::tableAction(int what, int a, int b)
         QList<int> order; // order[i] = the row whose content goes to row `lo + i`
         int lo = 0, hi = 0, landRow = cell.row();
         if (what == 30) {
-            if (anyMerged(table, 0, rows - 1)) return -2;
+            // Up to three keys: a holds their columns (the first alone, or
+            // the first | (second + 1) << 8 | (third + 1) << 16); b holds each
+            // key's descending and number bits (bits 0-1, 2-3, 4-5) and, as bit
+            // 6, "only the selected rows".
+            struct Key { int column; bool descending, numbers; };
+            QList<Key> keys;
+            const int first = a < 0 ? cell.column() : (a & 0xFF);
+            keys.append({ qBound(0, first, columns - 1), bool(b & 1), bool(b & 2) });
+            for (int k = 1; k < 3 && a > 0; ++k) {
+                const int stored = (a >> (8 * k)) & 0xFF;
+                if (stored > 0) keys.append({ qBound(0, stored - 1, columns - 1), bool(b & (1 << (2 * k))), bool(b & (2 << (2 * k))) });
+            }
             lo = headers;
             hi = rows - 1;
+            if ((b & 64) && block.rows >= 2) {
+                lo = qMax(headers, block.row);
+                hi = block.row + block.rows - 1;
+            }
             if (hi - lo < 1) return -12;
-            const int keyColumn = qBound(0, a < 0 ? cell.column() : a, columns - 1);
-            const bool descending = b & 1, numbers = b & 2;
+            if (anyMerged(table, lo, hi)) return -2;
             QList<int> ids;
-            QList<QString> texts;
-            QList<double> values;
-            QList<bool> numeric;
+            QList<QList<QString>> texts;
+            QList<QList<double>> values;
+            QList<QList<bool>> numeric;
             for (int r = lo; r <= hi; ++r) {
                 ids.append(r);
-                const QString text = plainCellText(table->cellAt(r, keyColumn));
-                texts.append(text);
-                double v = 0;
-                int decimals = 0;
-                numeric.append(parseTableNumber(text, &v, &decimals));
+                QList<QString> t;
+                QList<double> v;
+                QList<bool> n;
+                for (const Key& key : keys) {
+                    const QString text = plainCellText(table->cellAt(r, key.column));
+                    double value = 0;
+                    int decimals = 0;
+                    t.append(text);
+                    n.append(parseTableNumber(text, &value, &decimals));
+                    v.append(value);
+                }
+                texts.append(t);
                 values.append(v);
+                numeric.append(n);
             }
             QCollator collator;
             collator.setCaseSensitivity(Qt::CaseInsensitive);
             std::vector<int> index(ids.size());
             for (int i = 0; i < ids.size(); ++i) index[i] = i;
             std::stable_sort(index.begin(), index.end(), [&](int x, int y) {
-                int cmp;
-                if (numbers) {
-                    // Cells that aren't numbers go last whichever way.
-                    if (numeric[x] != numeric[y]) return numeric[x];
-                    cmp = values[x] < values[y] ? -1 : values[x] > values[y] ? 1 : 0;
-                } else {
-                    cmp = collator.compare(texts[x], texts[y]);
+                for (int k = 0; k < keys.size(); ++k) {
+                    int cmp;
+                    if (keys[k].numbers) {
+                        // Cells that aren't numbers go last whichever way.
+                        if (numeric[x][k] != numeric[y][k]) return numeric[x][k];
+                        cmp = values[x][k] < values[y][k] ? -1 : values[x][k] > values[y][k] ? 1 : 0;
+                    } else {
+                        cmp = collator.compare(texts[x][k], texts[y][k]);
+                    }
+                    if (cmp != 0) return keys[k].descending ? cmp > 0 : cmp < 0;
                 }
-                return descending ? cmp > 0 : cmp < 0;
+                return false;
             });
             for (int i : index) order.append(ids[i]);
             landRow = cell.row();
@@ -3117,10 +3182,13 @@ int SmqhEditor::tableAction(int what, int a, int b)
         return what == 30 ? hi - lo + 1 : block.rows;
     }
 
-    if (what == 33 || what == 34) { // sum of the cells above / to the left
-        const bool above = what == 33;
-        double total = 0;
-        int count = 0, decimals = 0;
+    if (what == 33 || what == 34 || (what >= 50 && what <= 57)) { // sum, average, count, minimum, maximum
+        // 33/34 add the numbers above / to the left; 50.. are average, count,
+        // minimum and maximum, each above then left.
+        const bool above = what <= 34 ? what == 33 : (what - 50) % 2 == 0;
+        const int op = what <= 34 ? 0 : (what - 50) / 2 + 1; // 0 sum, 1 average, 2 count, 3 minimum, 4 maximum
+        QList<double> numbers;
+        int decimals = 0;
         for (int i = (above ? cell.row() : cell.column()) - 1; i >= 0; --i) {
             const QTextTableCell one = above ? table->cellAt(i, cell.column()) : table->cellAt(cell.row(), i);
             const QString text = plainCellText(one);
@@ -3128,18 +3196,69 @@ int SmqhEditor::tableAction(int what, int a, int b)
             double v = 0;
             int d = 0;
             if (!parseTableNumber(text, &v, &d)) continue;
-            total += v;
+            numbers.append(v);
             decimals = qMax(decimals, d);
-            ++count;
         }
-        if (count == 0) return -7;
+        if (numbers.isEmpty()) return -7;
+        double result = 0;
+        QString shown;
+        switch (op) {
+        case 0: for (double v : numbers) result += v; break;
+        case 1: for (double v : numbers) result += v; result /= numbers.size(); break;
+        case 2: result = numbers.size(); break;
+        case 3: result = *std::min_element(numbers.begin(), numbers.end()); break;
+        default: result = *std::max_element(numbers.begin(), numbers.end()); break;
+        }
+        if (op == 2) {
+            shown = QString::number(numbers.size());
+        } else if (op == 1) {
+            shown = QString::number(result, 'f', 6);
+            while (shown.contains(QLatin1Char('.')) && (shown.endsWith(QLatin1Char('0')) || shown.endsWith(QLatin1Char('.')))) {
+                const bool dot = shown.endsWith(QLatin1Char('.'));
+                shown.chop(1);
+                if (dot) break;
+            }
+        } else {
+            shown = QString::number(result, 'f', qMin(decimals, 8));
+        }
         QTextCursor edit(doc);
         edit.beginEditBlock();
         emptyCell(cell);
-        cell.firstCursorPosition().insertText(QString::number(total, 'f', qMin(decimals, 8)));
+        cell.firstCursorPosition().insertText(shown);
         edit.endEditBlock();
         land(cell.row(), cell.column());
-        return count;
+        return numbers.size();
+    }
+
+    if (what == 58 || what == 59) { // fill down / fill right
+        const bool down = what == 58;
+        int fromRow = block.row, fromColumn = block.column, rows = block.rows, columns = block.columns;
+        const bool single = rows * columns == 1;
+        if (single) {
+            // One cell: the cell above (or to the left) is copied into it.
+            if (down ? fromRow == 0 : fromColumn == 0) return -16;
+            if (down) --fromRow; else --fromColumn;
+            if (down) rows = 2; else columns = 2;
+        }
+        if (anyMergedIn(table, fromRow, rows, fromColumn, columns)) return -2;
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        int filled = 0;
+        if (down) {
+            for (int col = fromColumn; col < fromColumn + columns; ++col) {
+                const CellSnap source = snapCell(table->cellAt(fromRow, col));
+                for (int r = fromRow + 1; r < fromRow + rows; ++r) { putCell(source, table->cellAt(r, col)); ++filled; }
+            }
+        } else {
+            for (int r = fromRow; r < fromRow + rows; ++r) {
+                const CellSnap source = snapCell(table->cellAt(r, fromColumn));
+                for (int col = fromColumn + 1; col < fromColumn + columns; ++col) { putCell(source, table->cellAt(r, col)); ++filled; }
+            }
+        }
+        edit.endEditBlock();
+        if (filled == 0) return -16;
+        land(cell.row(), cell.column());
+        return filled;
     }
     return 0;
 }
@@ -3358,6 +3477,63 @@ int SmqhEditor::pasteTableParts(int what)
         recordTableStep(before, target.firstPosition());
     }
     return result;
+}
+
+// Split Table (48): the rows from the cursor's row down become a new table
+// below, with an empty paragraph between, as Word's Ctrl+Shift+Enter. The
+// cursor ends in that paragraph. -3 when the cursor is in the first row, or
+// among the header rows, -2 when a merged cell reaches over the split.
+int SmqhEditor::splitTableAtRow()
+{
+    QTextCursor c = m_edit->textCursor();
+    QTextTable* table = c.currentTable();
+    if (!table) return 0;
+    const QTextTableCell cell = table->cellAt(c);
+    if (!cell.isValid()) return 0;
+    if (m_edit->isReadOnly()) return -1;
+    const int at = cell.row();
+    const int headers = qBound(0, table->format().headerRowCount(), table->rows());
+    if (at == 0 || at < headers) return -3;
+    for (int col = 0; col < table->columns(); ++col) {
+        const QTextTableCell one = table->cellAt(at, col);
+        if (one.isValid() && one.row() < at) return -2;
+    }
+    const int before = c.position();
+    QTextDocument* doc = m_edit->document();
+    const int columns = table->columns(), moved = table->rows() - at;
+    auto clip = makeClip(table, at, moved, 0, columns);
+    QTextTableFormat format = table->format();
+    format.setHeaderRowCount(0);
+
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    table->removeRows(at, moved);
+    QTextCursor insertAt(doc);
+    insertAt.setPosition(table->lastPosition() + 1);
+    insertAt.insertBlock();
+    insertAt.insertBlock();
+    const int gapStart = table->lastPosition() + 1;
+    QTextCursor second(doc);
+    second.setPosition(gapStart + 1);
+    QTextTable* made = second.insertTable(moved, columns, format);
+    fillFromClip(made, *clip, 0, 0);
+    // Qt leaves an empty paragraph after the new table; the one before it is
+    // the gap between the two.
+    const QTextBlock after = doc->findBlock(made->lastPosition() + 1);
+    if (after.isValid() && after.length() <= 1 && after.next().isValid()) {
+        QTextCursor drop(doc);
+        drop.setPosition(after.position());
+        drop.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor);
+        drop.removeSelectedText();
+    }
+    edit.endEditBlock();
+
+    QTextCursor land(doc);
+    land.setPosition(gapStart);
+    m_edit->setTextCursor(land);
+    m_edit->ensureCursorVisible();
+    recordTableStep(before, land.position());
+    return moved;
 }
 
 // What the text at `position` looks like, as "key=value" lines: the

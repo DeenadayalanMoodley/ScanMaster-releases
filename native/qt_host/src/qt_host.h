@@ -241,6 +241,8 @@ private:
     int deleteInTable(int what);
     int tableAction(int what, int a, int b);
     int pasteTableParts(int what);
+    int tableGo(int what, int a, int b);
+    int splitTableAtRow();
     int cutTableLines(int what);
     void captureTableClip();
     std::shared_ptr<SmqhTableClip> m_tableClip;

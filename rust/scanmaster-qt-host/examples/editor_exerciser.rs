@@ -1277,6 +1277,117 @@ Second line of the sample.").ok();
             report.check("readout: the row header is the first cell of the row", field(1, 1, 11).as_deref() == Some("Ann") && field(1, 0, 11).as_deref() == Some(""), || format!("{:?} {:?}", field(1, 1, 11), field(1, 0, 11)));
             report.check("readout: the column header", field(2, 1, 5).as_deref() == Some("Age"), || format!("{:?}", field(2, 1, 5)));
 
+            // --- go to a cell, the ends of a line, split table, formulas, fill, sort on several columns ---
+            load();
+            put(1, 0);
+            let n = editor.table_action(43, 2, 1);
+            report.check("go to row 3, column 2", n == 1 && caret_cell() == (Some(2), Some(1)), || format!("n={n} {:?}", caret_cell()));
+            report.check("go to a cell outside the table", editor.table_action(43, 5, 0) == -17 && caret_cell() == (Some(2), Some(1)), || format!("{:?}", caret_cell()));
+            editor.table_action(44, 0, 0);
+            report.check("first cell in the row", caret_cell() == (Some(2), Some(0)), || format!("{:?}", caret_cell()));
+            editor.table_action(45, 0, 0);
+            report.check("last cell in the row", caret_cell() == (Some(2), Some(1)), || format!("{:?}", caret_cell()));
+            editor.table_action(46, 0, 0);
+            report.check("first cell in the column", caret_cell() == (Some(0), Some(1)), || format!("{:?}", caret_cell()));
+            editor.table_action(47, 0, 0);
+            report.check("last cell in the column", caret_cell() == (Some(2), Some(1)), || format!("{:?}", caret_cell()));
+            editor.set_selection(0, 0);
+            report.check("go to outside a table does nothing", editor.table_action(43, 1, 1) == 0, || String::new());
+
+            // Split table.
+            load();
+            let original = editor.structured_html();
+            put(2, 0);
+            let n = step(48, 0, 0);
+            let split = editor.structured_html();
+            report.check("split table: Bob's row starts a new table", n == 1 && split.matches("<table").count() == 2 && split.contains("</table>\n<p></p>\n<table>") || split.matches("<table").count() == 2, || split.replace('\n', ""));
+            report.check("split table: the first keeps its header and Ann", size() == (2, 2, 1) && text(1, 0).as_deref() == Some("Ann"), || format!("{:?}", size()));
+            let plain = |h: &str| h.replace('\n', "");
+            report.check("split table: the second has Bob only", plain(&split).contains("<td><p>Bob</p></td><td><p>42</p></td></tr></tbody></table>") || plain(&split).contains("<td><p>Bob</p></td><td><p>42</p></td></tr></table>"), || plain(&split));
+            report.check("split table: the cursor is in the paragraph between", editor.table_cell_at(editor.selection().0).is_empty(), || format!("{:?}", editor.selection()));
+            undo_redo("split table", &mut report, &split, &original);
+            load();
+            put(0, 0);
+            report.check("split table in the first row is refused", editor.table_action(48, 0, 0) == -3, || String::new());
+            load();
+            put(1, 0);
+            let n = step(48, 0, 0);
+            report.check("split table below the header", n == 2 && size() == (1, 2, 1), || format!("n={n} {:?}", size()));
+
+            // Formulas.
+            let numbers = || {
+                editor.load_html_document("<table><thead><tr><td>N</td><td>M</td></tr></thead><tbody><tr><td>10</td><td>1</td></tr><tr><td>20</td><td>2</td></tr><tr><td>30</td><td>4</td></tr><tr><td></td><td></td></tr></tbody></table>", &[]).ok();
+                pump(&host, 3);
+            };
+            for (what, expect, name) in [(33, "60", "sum"), (50, "20", "average"), (52, "3", "count"), (54, "10", "minimum"), (56, "30", "maximum")] {
+                numbers();
+                put(4, 0);
+                let n = step(what, 0, 0);
+                report.check(&format!("formula: {name} of the cells above"), n == 3 && text(4, 0).as_deref() == Some(expect), || format!("n={n} {:?}", text(4, 0)));
+            }
+            numbers();
+            put(4, 1);
+            step(50, 0, 0);
+            report.check("formula: average with a fraction", text(4, 1).as_deref() == Some("2.333333"), || format!("{:?}", text(4, 1)));
+            numbers();
+            put(2, 1);
+            report.check("formula: average to the left", { step(51, 0, 0) } == 1 && text(2, 1).as_deref() == Some("20"), || format!("{:?}", text(2, 1)));
+            numbers();
+            put(4, 0);
+            report.check("formula: no numbers is refused", { put(0, 0); step(50, 0, 0) } == -7, || String::new());
+
+            // Fill down and right.
+            load();
+            range(1, 0, 2, 0);
+            let n = step(58, 0, 0);
+            report.check("fill down", n == 1 && text(2, 0).as_deref() == Some("Ann"), || format!("n={n} {:?}", text(2, 0)));
+            load();
+            put(2, 1);
+            let n = step(58, 0, 0);
+            report.check("fill down in one cell copies the cell above", n == 1 && text(2, 1).as_deref() == Some("31"), || format!("n={n} {:?}", text(2, 1)));
+            load();
+            range(1, 0, 1, 1);
+            let n = step(59, 0, 0);
+            report.check("fill right", n == 1 && text(1, 1).as_deref() == Some("Ann"), || format!("n={n} {:?}", text(1, 1)));
+            load();
+            put(0, 0);
+            report.check("fill right in the first column is refused", step(59, 0, 0) == -16, || String::new());
+            load();
+            put(1, 0);
+            let changed_before = editor.structured_html();
+            range(1, 0, 2, 0);
+            step(58, 0, 0);
+            editor.undo();
+            pump(&host, 2);
+            report.check("fill down: one undo", editor.structured_html() == changed_before, || tbl(editor.structured_html()));
+
+            // Sort on several columns and on selected rows.
+            let people = || {
+                editor.load_html_document("<table><thead><tr><td>Name</td><td>N</td></tr></thead><tbody><tr><td>B</td><td>1</td></tr><tr><td>A</td><td>2</td></tr><tr><td>A</td><td>10</td></tr><tr><td>A</td><td>1</td></tr></tbody></table>", &[]).ok();
+                pump(&host, 3);
+            };
+            people();
+            put(1, 0);
+            // Keys: column 1 ascending as text, then column 2 ascending as numbers.
+            let n = step(30, 0 | (2 << 8), 8);
+            let order: Vec<String> = (1..5).map(|r| format!("{}{}", text(r, 0).unwrap_or_default(), text(r, 1).unwrap_or_default())).collect();
+            report.check("sort on two columns", n == 4 && order == ["A1", "A2", "A10", "B1"], || format!("n={n} {order:?}"));
+            people();
+            put(1, 0);
+            step(30, 0 | (2 << 8), 4 | 8);
+            let order: Vec<String> = (1..5).map(|r| format!("{}{}", text(r, 0).unwrap_or_default(), text(r, 1).unwrap_or_default())).collect();
+            report.check("sort on two columns, the second descending", order == ["A10", "A2", "A1", "B1"], || format!("{order:?}"));
+            people();
+            range(2, 0, 4, 1);
+            let n = step(30, 1, 2 | 64);
+            let order: Vec<String> = (1..5).map(|r| format!("{}{}", text(r, 0).unwrap_or_default(), text(r, 1).unwrap_or_default())).collect();
+            report.check("sort of the selected rows only", n == 3 && order == ["B1", "A1", "A2", "A10"], || format!("n={n} {order:?}"));
+
+            // A table nested in a cell: the editor shows it as the cell's text, in order.
+            editor.load_html_document("<table><tr><td>a<table><tr><td>x</td><td>y</td></tr></table>b</td><td>c</td></tr></table>", &[]).ok();
+            pump(&host, 3);
+            let nested = editor.structured_html().replace('\n', "");
+            report.check("a nested table is shown as its text inside the cell", nested.contains("<td><p>a</p><p>x</p><p>y</p><p>b</p></td><td><p>c</p></td>") && nested.matches("<table").count() == 1, || nested.clone());
             // Everything outside a table.
             editor.set_selection(0, 0);
             for what in [16, 17, 18, 26, 27, 28, 30, 31, 32, 33, 34] {

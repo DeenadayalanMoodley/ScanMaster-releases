@@ -129,6 +129,11 @@ try {
   Check 'cut row removes it: 2x2' ((Grid-Size) -eq '2x2') (Grid-Size)
   Command 1101
   Check 'one undo brings the cut row back' ((Grid-Size) -eq '3x2') (Grid-Size)
+  Command 1467                    # read the row (checked in the log)
+  Command 1455                    # split the table at the cursor's row: the cursor ends between the tables
+  Check 'split table: the cursor is between the two tables' ((Grid-Size) -eq '(not in a table)') (Grid-Size)
+  Command 1101
+  Check 'one undo joins the tables: 3x2' ((Grid-Size) -eq '3x2') (Grid-Size)
   Command 1101                    # and the row inserted at the start: 2x2, the cursor in the header row
   # Merge, alignment: the cursor is back in the header's first cell, in a 2x2 table.
   Command 1346; Command 1354      # select the row the cursor is in, merge its cells
@@ -153,7 +158,7 @@ try {
   Get-Process ScanMaster -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst*" } | Stop-Process -Force
 }
 $log = Get-ChildItem $dst -Recurse -Filter scanmaster.log | Select-Object -First 1
-if ($log) { $all = (Get-ChildItem $dst -Recurse -Include scanmaster.log,scanmaster.old | ForEach-Object { Get-Content $_.FullName -Raw }) -join ' '; Check 'the position is read out' ($all -match 'WhereAmI: Row 3 of 3, column 2 of 2, Age: blank') }
+if ($log) { $all = (Get-ChildItem $dst -Recurse -Include scanmaster.log,scanmaster.old | ForEach-Object { Get-Content $_.FullName -Raw }) -join ' '; Check 'the position is read out' ($all -match 'WhereAmI: Row 3 of 3, column 2 of 2, Age: blank'); Check 'the row is read out' ($all -match 'Read: Row \d of 3:'); Check 'the split is said' ($all -match 'SplitTable: Table split') }
 if ($log) { Get-Content $log.FullName | Select-String 'Tables' | ForEach-Object { Write-Host ('  log: ' + $_.Line) } }
 Write-Host "failed: $script:failed"
 exit $script:failed

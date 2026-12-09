@@ -47,6 +47,9 @@
 <li><a href="#converting-between-tables-and-text">Converting between tables and text</a></li>
 <li><a href="#copying-cutting-and-pasting-table-cells">Copying, cutting and pasting rows, columns and cells</a></li>
 <li><a href="#reading-where-you-are-in-a-table">Reading where you are in a table</a></li>
+<li><a href="#moving-around-a-table">Going to a cell, and reading a row or column</a></li>
+<li><a href="#splitting-a-table">Splitting a table</a></li>
+<li><a href="#tables-in-tables">Tables inside tables</a></li>
 </ul></li>
 <li><a href="#footnotes-and-endnotes">Footnotes and endnotes</a></li>
 <li><a href="#colour-highlighting-and-case">Colour, highlighting, and case</a></li>
@@ -245,13 +248,20 @@ turns it off again; with the first rows selected, that many rows become header r
   <li><strong>Table &rsaquo; Sort&hellip;</strong> sorts the rows below the header row by a column, ascending or
       descending, as text or as numbers. Numbers may have a currency sign, thousands commas, a percent sign or
       brackets for a negative; cells that aren&rsquo;t numbers go last. If the first row is a header, turn Header
-      Row on first so it stays where it is.</li>
+      Row on first so it stays where it is. You can add a second and a third column to sort by when the first
+      has equal cells, each with its own order and type, and choose &ldquo;Selected rows only&rdquo; to sort just
+      the rows you have selected (the dialog offers it when the selection covers more than one row).</li>
   <li><strong>Move Row Up</strong> and <strong>Move Row Down</strong> swap the row (or the selected rows) with the
       one above or below, keeping the cursor in the same column; you hear the row it is now. A row can&rsquo;t move
       into or out of the header rows.</li>
   <li><strong>Formula &rsaquo; Sum of Cells Above</strong> or <strong>to the Left</strong> puts the total of the
       numbers above (or to the left) in the cell, as Word&rsquo;s =SUM(ABOVE) and =SUM(LEFT), stopping at the first blank
-      cell. It is plain text: it doesn&rsquo;t change if the numbers do.</li>
+      cell. The same menu has <strong>Average</strong>, <strong>Count</strong>, <strong>Minimum</strong> and
+      <strong>Maximum</strong>, each of the cells above or to the left. The result is plain text: it doesn&rsquo;t
+      change if the numbers do.</li>
+  <li><strong>Fill &rsaquo; Fill Down</strong> and <strong>Fill Right</strong> copy the first cell of each selected column
+      (or row) into the cells below it (or to its right), with its look. In one cell with nothing selected they copy
+      the cell above (or to the left) into it. They refuse when merged cells are in the way.</li>
 </ul>
 
 <h3 id="converting-between-tables-and-text">Converting between tables and text</h3>
@@ -290,6 +300,27 @@ whether it is merged or aligned: &ldquo;Row 3 of 8, column 2 of 4, Age: 31, merg
 the header row says so. It is spoken the way other messages are, so NVDA, JAWS and Narrator say it. Outside a table
 it says &ldquo;Not in a table.&rdquo; <strong>Table &rsaquo; First Column Is a Header On or Off</strong> makes it also
 name the first cell of the row (&ldquo;row header Ann&rdquo;); that choice lasts until you close Scan Master.</p>
+
+<h3 id="moving-around-a-table">Going to a cell, and reading a row or column</h3>
+<p><strong>Table &rsaquo; Go To and Read</strong> has <strong>Go to Cell&hellip;</strong> (asks for the row and column,
+counted from 1; <kbd>Ctrl+Alt+Shift+G</kbd>), <strong>First Cell in Row</strong> and <strong>Last Cell in Row</strong>
+(<kbd>Alt+Home</kbd>, <kbd>Alt+End</kbd>), <strong>First Cell in Column</strong> and <strong>Last Cell in
+Column</strong> (<kbd>Alt+Shift+PageUp</kbd>, <kbd>Alt+Shift+PageDown</kbd>), and <strong>Read Row</strong> and
+<strong>Read Column</strong> (<kbd>Ctrl+Alt+Shift+R</kbd>, <kbd>Ctrl+Alt+Shift+C</kbd>), which say every cell of the row (with
+its column headers) or of the column without moving the cursor. Moving only moves the cursor and says the cell you land in.</p>
+<h3 id="splitting-a-table">Splitting a table</h3>
+<p><strong>Table &rsaquo; Split Table</strong> (<kbd>Ctrl+Shift+Enter</kbd>, as in Word) makes the cursor&rsquo;s row and
+the rows below it a new table under the first, with an empty paragraph between them, and puts the cursor in that
+paragraph so you can type there. It refuses in the first row, among the header rows, and when a merged cell reaches over
+the split. One undo joins them again. The new table has no header row.</p>
+<h3 id="tables-in-tables">Tables inside tables</h3>
+<p>The editor can&rsquo;t put a table inside a table cell yet. <strong>Insert Table</strong> in a cell says so and
+does nothing, because Qt would flatten the new table to its text. A document that already has a table inside a cell
+(a Word or web page one) is shown in the editor as the text of the inner table, in order, inside the cell, and that
+is what is kept if you save it from the editor.</p>
+<p>Default shortcuts: <kbd>Ctrl+Alt+Shift+Up</kbd> and <kbd>Ctrl+Alt+Shift+Down</kbd> move the row up and down
+(<kbd>Alt+Shift+Up</kbd> and <kbd>Down</kbd> are Previous and Next Paragraph in Speech). Change any of them in the
+<a href="keyboard_manager.html">Keyboard Manager</a> under Table.</p>
 
 <p>Tables are real tables for your screen reader. With NVDA, moving into a table says its size, moving
 between cells says the row and column (and the column header). <kbd>Ctrl+Alt+arrow keys</kbd> move left,

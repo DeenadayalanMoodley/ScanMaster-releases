@@ -338,6 +338,25 @@ const ID_TABLE_CUT_ROWS: usize = 1378;
 const ID_TABLE_CUT_COLUMNS: usize = 1379;
 const ID_TABLE_WHERE: usize = 1380; // speaks the cell's position (not an editor command)
 const ID_TABLE_FIRST_COLUMN: usize = 1381; // the first column is a header, for this session
+// The editor's commands 43..=59 are these ids - 1407 (49 is not used).
+const ID_TABLE_GOTO: usize = 1450;
+const ID_TABLE_FIRST_IN_ROW: usize = 1451;
+const ID_TABLE_LAST_IN_ROW: usize = 1452;
+const ID_TABLE_FIRST_IN_COLUMN: usize = 1453;
+const ID_TABLE_LAST_IN_COLUMN: usize = 1454;
+const ID_TABLE_SPLIT_TABLE: usize = 1455;
+const ID_TABLE_AVERAGE_ABOVE: usize = 1457;
+const ID_TABLE_AVERAGE_LEFT: usize = 1458;
+const ID_TABLE_COUNT_ABOVE: usize = 1459;
+const ID_TABLE_COUNT_LEFT: usize = 1460;
+const ID_TABLE_MIN_ABOVE: usize = 1461;
+const ID_TABLE_MIN_LEFT: usize = 1462;
+const ID_TABLE_MAX_ABOVE: usize = 1463;
+const ID_TABLE_MAX_LEFT: usize = 1464;
+const ID_TABLE_FILL_DOWN: usize = 1465;
+const ID_TABLE_FILL_RIGHT: usize = 1466;
+const ID_TABLE_READ_ROW: usize = 1467; // speak the row / the column (not editor commands)
+const ID_TABLE_READ_COLUMN: usize = 1468;
 
 // Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
 // REAL toggles (read current formatting via `get_selection_formatting`/
@@ -762,7 +781,7 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
         ID_INSERT_TABLE | ID_TABLE_ROWS_ABOVE | ID_TABLE_ROWS_BELOW | ID_TABLE_COLUMNS_LEFT | ID_TABLE_COLUMNS_RIGHT
         | ID_TABLE_CELLS_RIGHT | ID_TABLE_CELLS_DOWN
-        | ID_TABLE_SELECT_CELL..=ID_TABLE_FIRST_COLUMN => ("Tables", |c| c.tables),
+        | ID_TABLE_SELECT_CELL..=ID_TABLE_FIRST_COLUMN | ID_TABLE_GOTO..=ID_TABLE_READ_COLUMN => ("Tables", |c| c.tables),
         ID_INSERT_FOOTNOTE | ID_INSERT_ENDNOTE => ("Footnotes and endnotes", |c| c.notes),
         _ => return None,
     })
@@ -2669,6 +2688,14 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("table.paste_columns_left", ID_TABLE_PASTE_COLUMNS_LEFT), ("table.paste_columns_right", ID_TABLE_PASTE_COLUMNS_RIGHT),
     ("table.paste_cells", ID_TABLE_PASTE_CELLS), ("table.cut_rows", ID_TABLE_CUT_ROWS), ("table.cut_columns", ID_TABLE_CUT_COLUMNS),
     ("table.where_am_i", ID_TABLE_WHERE), ("table.first_column_header", ID_TABLE_FIRST_COLUMN),
+    ("table.go_to_cell", ID_TABLE_GOTO), ("table.first_cell_in_row", ID_TABLE_FIRST_IN_ROW), ("table.last_cell_in_row", ID_TABLE_LAST_IN_ROW),
+    ("table.first_cell_in_column", ID_TABLE_FIRST_IN_COLUMN), ("table.last_cell_in_column", ID_TABLE_LAST_IN_COLUMN),
+    ("table.split_table", ID_TABLE_SPLIT_TABLE), ("table.read_row", ID_TABLE_READ_ROW), ("table.read_column", ID_TABLE_READ_COLUMN),
+    ("table.average_above", ID_TABLE_AVERAGE_ABOVE), ("table.average_left", ID_TABLE_AVERAGE_LEFT),
+    ("table.count_above", ID_TABLE_COUNT_ABOVE), ("table.count_left", ID_TABLE_COUNT_LEFT),
+    ("table.minimum_above", ID_TABLE_MIN_ABOVE), ("table.minimum_left", ID_TABLE_MIN_LEFT),
+    ("table.maximum_above", ID_TABLE_MAX_ABOVE), ("table.maximum_left", ID_TABLE_MAX_LEFT),
+    ("table.fill_down", ID_TABLE_FILL_DOWN), ("table.fill_right", ID_TABLE_FILL_RIGHT),
     ("insert.bookmark", ID_INSERT_BOOKMARK_INSERT),
     ("insert.next_bookmark", ID_INSERT_BOOKMARK_NEXT),
     ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
@@ -2898,6 +2925,7 @@ fn table_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(menu);
         append_str(menu, ID_TABLE_MERGE, "&Merge Cells");
         append_str(menu, ID_TABLE_SPLIT, "S&plit Cells…");
+        append_str(menu, ID_TABLE_SPLIT_TABLE, "Split Tabl&e");
         let align = CreatePopupMenu_checked();
         for (i, name) in [
             "&Top Left", "Top &Center", "Top &Right", "&Middle Left", "Middle Ce&nter",
@@ -2915,9 +2943,35 @@ fn table_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(menu, ID_TABLE_MOVE_UP, "Move Row &Up");
         append_str(menu, ID_TABLE_MOVE_DOWN, "Move Row Do&wn");
         let formula = CreatePopupMenu_checked();
-        append_str(formula, ID_TABLE_SUM_ABOVE, "Sum of Cells &Above");
-        append_str(formula, ID_TABLE_SUM_LEFT, "Sum of Cells to the &Left");
+        for (id, name) in [
+            (ID_TABLE_SUM_ABOVE, "&Sum of Cells Above"),
+            (ID_TABLE_SUM_LEFT, "Sum of Cells to the &Left"),
+            (ID_TABLE_AVERAGE_ABOVE, "&Average of Cells Above"),
+            (ID_TABLE_AVERAGE_LEFT, "Average of Cells to the L&eft"),
+            (ID_TABLE_COUNT_ABOVE, "&Count of Cells Above"),
+            (ID_TABLE_COUNT_LEFT, "Count of Cells to the Le&ft"),
+            (ID_TABLE_MIN_ABOVE, "M&inimum of Cells Above"),
+            (ID_TABLE_MIN_LEFT, "Minimum of Cells to the Lef&t"),
+            (ID_TABLE_MAX_ABOVE, "Ma&ximum of Cells Above"),
+            (ID_TABLE_MAX_LEFT, "&Maximum of Cells to the Left"),
+        ] {
+            append_str(formula, id, name);
+        }
         append_popup(menu, formula, "&Formula");
+        let fill = CreatePopupMenu_checked();
+        append_str(fill, ID_TABLE_FILL_DOWN, "Fill &Down");
+        append_str(fill, ID_TABLE_FILL_RIGHT, "Fill &Right");
+        append_popup(menu, fill, "Fi&ll");
+        let go = CreatePopupMenu_checked();
+        append_str(go, ID_TABLE_GOTO, "Go to &Cell…");
+        append_str(go, ID_TABLE_FIRST_IN_ROW, "&First Cell in Row");
+        append_str(go, ID_TABLE_LAST_IN_ROW, "&Last Cell in Row");
+        append_str(go, ID_TABLE_FIRST_IN_COLUMN, "First Cell in Colu&mn");
+        append_str(go, ID_TABLE_LAST_IN_COLUMN, "Last Cell in Col&umn");
+        append_sep(go);
+        append_str(go, ID_TABLE_READ_ROW, "Read &Row");
+        append_str(go, ID_TABLE_READ_COLUMN, "Read Colum&n");
+        append_popup(menu, go, "&Go To and Read");
         let paste = CreatePopupMenu_checked();
         append_str(paste, ID_TABLE_PASTE_ROWS_ABOVE, "Paste Rows &Above");
         append_str(paste, ID_TABLE_PASTE_ROWS_BELOW, "Paste Rows &Below");
@@ -6215,6 +6269,12 @@ fn do_insert_note(hwnd: HWND, endnote: bool) {
 }
 
 fn do_insert_table(hwnd: HWND) {
+    // The editor can't hold a table inside a cell (Qt flattens it to the
+    // cell's text): say so instead of quietly losing the structure.
+    if with_active_editor(|e| e.table_cell_at(e.selection().start).is_some()) == Some(true) {
+        announce_for_screen_reader("The editor can't put a table inside a table cell yet. Move the cursor out of the table first.".to_string());
+        return;
+    }
     let Some((rows, cols, header_row)) = dialogs::table::show_table_dialog(hwnd) else {
         println!("[scanmaster-app] Insert > Table cancelled");
         return;
@@ -6272,12 +6332,42 @@ fn do_table_with_choices(hwnd: HWND, command: editor_backend::TableCommand) {
             ])
             .map(|v| (v[0], v[1]))
         }
-        (Sort, Some(c)) => show_form(hwnd, "Sort", &[
-            FormField::Number { label: "Sort by &column:", default: c.column + 1, min: 1, max: c.columns.max(1) },
-            FormField::Choice { label: "&Order:", options: vec!["Ascending", "Descending"], default: 0 },
-            FormField::Choice { label: "&Type:", options: vec!["Text", "Number"], default: 0 },
+        (GoToCell, Some(c)) => show_form(hwnd, "Go to Cell", &[
+            FormField::Number { label: "&Row:", default: c.row + 1, min: 1, max: c.rows.max(1) },
+            FormField::Number { label: "&Column:", default: c.column + 1, min: 1, max: c.columns.max(1) },
         ])
-        .map(|v| (v[0] - 1, v[1] | (v[2] << 1))),
+        .map(|v| (v[0] - 1, v[1] - 1)),
+        (Sort, Some(c)) => {
+            // Rows that are selected, over more than one row, can be sorted alone.
+            let several_rows = with_active_editor(|e| {
+                let sel = e.selection();
+                match (e.table_cell_at(sel.start), e.table_cell_at(sel.end)) {
+                    (Some(first), Some(last)) => first.row != last.row,
+                    _ => false,
+                }
+            })
+            .unwrap_or(false);
+            let order = || vec!["Ascending", "Descending"];
+            let kind = || vec!["Text", "Number"];
+            let max = c.columns.max(1);
+            show_form(hwnd, "Sort", &[
+                FormField::Number { label: "Sort by &column:", default: c.column + 1, min: 1, max },
+                FormField::Choice { label: "&Order:", options: order(), default: 0 },
+                FormField::Choice { label: "&Type:", options: kind(), default: 0 },
+                FormField::Number { label: "&Second column (0 for none):", default: 0, min: 0, max },
+                FormField::Choice { label: "O&rder of second:", options: order(), default: 0 },
+                FormField::Choice { label: "Type o&f second:", options: kind(), default: 0 },
+                FormField::Number { label: "T&hird column (0 for none):", default: 0, min: 0, max },
+                FormField::Choice { label: "Order of thir&d:", options: order(), default: 0 },
+                FormField::Choice { label: "Type of th&ird:", options: kind(), default: 0 },
+                FormField::Choice { label: "R&ows:", options: vec!["All rows below the header", "Selected rows only"], default: usize::from(several_rows) },
+            ])
+            .map(|v| {
+                let a = (v[0] - 1) | (v[3] << 8) | (v[6] << 16);
+                let b = (v[1] | (v[2] << 1)) | ((v[4] | (v[5] << 1)) << 2) | ((v[7] | (v[8] << 1)) << 4) | (v[9] << 6);
+                (a, b)
+            })
+        }
         (ToText, Some(_)) => show_form(hwnd, "Convert Table to Text", &[
             FormField::Choice { label: "&Separate cells with:", options: separators(), default: 0 },
         ])
@@ -6296,7 +6386,9 @@ fn do_table_with_choices(hwnd: HWND, command: editor_backend::TableCommand) {
         if result <= 0 {
             return command.refusal(result).to_string();
         }
-        editor.mark_dirty();
+        if command.changes_the_table() {
+            editor.mark_dirty();
+        }
         let now = editor.table_cell_at(editor.selection().start);
         let Some(before) = before.or_else(|| now.clone()) else { return "Done.".to_string() };
         command.announcement_with(result, &before, now.as_ref(), a, b)
@@ -6321,6 +6413,40 @@ fn do_table_where() {
     });
     if let Some(said) = said {
         scanmaster_core::logging::log_info("Tables", &format!("WhereAmI: {said}"));
+        announce_for_screen_reader(said);
+    }
+}
+
+/// Table > Read Row / Read Column: speaks the cells of the cursor's row or
+/// column. The caret is moved cell by cell to read them and put back.
+fn do_table_read(by_row: bool) {
+    use editor_backend::TableCommand::GoToCell;
+    let said = with_active_editor(|editor| {
+        let saved = editor.selection();
+        let Some(here) = editor.table_cell_at(saved.start) else { return "Not in a table.".to_string() };
+        let count = if by_row { here.columns } else { here.rows };
+        let mut parts = Vec::new();
+        for i in 0..count {
+            let (row, column) = if by_row { (here.row, i) } else { (i, here.column) };
+            if editor.table_action(GoToCell, row, column) <= 0 {
+                continue;
+            }
+            let Some(cell) = editor.table_cell_at(editor.selection().start) else { continue };
+            if cell.row != row || cell.column != column {
+                continue; // under a merged cell already read
+            }
+            let text = if cell.text.trim().is_empty() { "blank".to_string() } else { cell.text.trim().to_string() };
+            parts.push(if by_row && !cell.header.trim().is_empty() { format!("{}: {text}", cell.header.trim()) } else { text });
+        }
+        editor.set_selection(saved);
+        if by_row {
+            format!("Row {} of {}: {}.", here.row + 1, here.rows, parts.join(", "))
+        } else {
+            format!("Column {} of {}: {}.", here.column + 1, here.columns, parts.join(", "))
+        }
+    });
+    if let Some(said) = said {
+        scanmaster_core::logging::log_info("Tables", &format!("Read: {said}"));
         announce_for_screen_reader(said);
     }
 }
@@ -9983,6 +10109,13 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TABLE_DELETE_COLUMNS => do_table_command(editor_backend::TableCommand::DeleteColumns),
         ID_TABLE_DELETE_TABLE => do_table_command(editor_backend::TableCommand::DeleteTable),
         ID_TABLE_WHERE => do_table_where(),
+        ID_TABLE_READ_ROW => do_table_read(true),
+        ID_TABLE_READ_COLUMN => do_table_read(false),
+        ID_TABLE_GOTO..=ID_TABLE_FILL_RIGHT => {
+            if let Some(command) = editor_backend::TableCommand::from_number((id - 1407) as i32) {
+                do_table_with_choices(hwnd, command);
+            }
+        }
         ID_TABLE_FIRST_COLUMN => {
             let on = !TABLE_FIRST_COLUMN_HEADER.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
             announce_for_screen_reader(if on {
@@ -12478,7 +12611,7 @@ mod table_menu_tests {
     fn the_table_menu_has_a_letter_for_every_item_and_none_twice_in_a_menu() {
         let mut ids = Vec::new();
         check_menu(table_menu(), "Table", &mut ids);
-        assert_eq!(ids.len(), 43, "one item for each of the 43 table commands");
+        assert_eq!(ids.len(), 61, "one item for each of the 61 table commands");
         // The menu bar's Table menu also starts with Insert Table.
         let mut bar_letters = vec!['t'];
         bar_letters.extend(items(table_menu()).iter().filter_map(|(l, ..)| letter(l)));

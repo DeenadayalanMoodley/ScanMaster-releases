@@ -435,25 +435,59 @@ pub(crate) enum TableCommand {
     /// Not a command: asks what the clipboard holds (0 no table cells, 1 whole
     /// rows, 2 other cells), for Ctrl+V in a table.
     ClipKind = 42,
+    GoToCell = 43,
+    FirstInRow = 44,
+    LastInRow = 45,
+    FirstInColumn = 46,
+    LastInColumn = 47,
+    SplitTable = 48,
+    AverageAbove = 50,
+    AverageLeft = 51,
+    CountAbove = 52,
+    CountLeft = 53,
+    MinimumAbove = 54,
+    MinimumLeft = 55,
+    MaximumAbove = 56,
+    MaximumLeft = 57,
+    FillDown = 58,
+    FillRight = 59,
 }
 
 impl TableCommand {
     /// The command with the shim's number `n`.
     pub(crate) fn from_number(n: i32) -> Option<Self> {
         use TableCommand::*;
-        const ALL: [TableCommand; 41] = [
+        const ALL: [TableCommand; 58] = [
             RowsAbove, RowsBelow, ColumnsLeft, ColumnsRight, CellsRight, CellsDown, SelectCell, SelectRow, SelectColumn, SelectTable,
             DeleteCellsLeft, DeleteCellsUp, DeleteRows, DeleteColumns, DeleteTable, Merge, Split, AlignTopLeft, AlignTopCenter,
             AlignTopRight, AlignMiddleLeft, AlignMiddleCenter, AlignMiddleRight, AlignBottomLeft, AlignBottomCenter, AlignBottomRight,
             HeaderRow, ToText, FromText, Sort, MoveRowUp, MoveRowDown, SumAbove, SumLeft, PasteRowsAbove, PasteRowsBelow,
-            PasteColumnsLeft, PasteColumnsRight, PasteCells, CutRows, CutColumns,
+            PasteColumnsLeft, PasteColumnsRight, PasteCells, CutRows, CutColumns, ClipKind, GoToCell, FirstInRow, LastInRow,
+            FirstInColumn, LastInColumn, SplitTable, AverageAbove, AverageLeft, CountAbove, CountLeft, MinimumAbove,
+            MinimumLeft, MaximumAbove, MaximumLeft, FillDown, FillRight,
         ];
-        ALL.get((n - 1) as usize).copied().filter(|_| n >= 1)
+        ALL.iter().copied().find(|c| *c as i32 == n && *c != ClipKind)
     }
 
     /// Whether it changes the document (selecting doesn't).
     pub(crate) fn changes_the_table(self) -> bool {
-        !matches!(self, TableCommand::SelectCell | TableCommand::SelectRow | TableCommand::SelectColumn | TableCommand::SelectTable | TableCommand::ClipKind)
+        !matches!(self, TableCommand::SelectCell | TableCommand::SelectRow | TableCommand::SelectColumn | TableCommand::SelectTable | TableCommand::ClipKind | TableCommand::GoToCell | TableCommand::FirstInRow | TableCommand::LastInRow | TableCommand::FirstInColumn | TableCommand::LastInColumn)
+    }
+
+    /// The formula commands past Sum: (what it is called, "above" or "to the left").
+    fn formula_parts(self) -> Option<(&'static str, &'static str)> {
+        use TableCommand::*;
+        Some(match self {
+            AverageAbove => ("Average", "above"),
+            AverageLeft => ("Average", "to the left"),
+            CountAbove => ("Count", "above"),
+            CountLeft => ("Count", "to the left"),
+            MinimumAbove => ("Minimum", "above"),
+            MinimumLeft => ("Minimum", "to the left"),
+            MaximumAbove => ("Maximum", "above"),
+            MaximumLeft => ("Maximum", "to the left"),
+            _ => return None,
+        })
     }
 
     /// The alignment commands: ("top", "left") and so on.
@@ -486,6 +520,10 @@ impl TableCommand {
             let how = ["separated by tabs", "one to a paragraph", "separated by commas", "separated by semicolons"][a.clamp(0, 3) as usize];
             return format!("Table converted to text. The {result} cells are {how}.");
         }
+        if self == SplitTable {
+            let rows = if result == 1 { "1 row".to_string() } else { format!("{result} rows") };
+            return format!("Table split. The new table below has {rows}. The cursor is in the paragraph between the tables.");
+        }
         let Some(cell) = now else { return "Done.".to_string() };
         let many_n = |n: i32, what: &str| if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") };
         match self {
@@ -508,10 +546,22 @@ impl TableCommand {
             }
             FromText => return format!("Text converted to a table: {}, {}.", many_n(cell.rows, "row"), many_n(cell.columns, "column")),
             Sort => {
-                let column = if a < 0 { before.column } else { a };
-                let how = if b & 1 != 0 { "descending" } else { "ascending" };
-                let kind = if b & 2 != 0 { "as numbers" } else { "as text" };
-                return format!("{} sorted by column {}, {how}, {kind}. {}.", many_n(result, "row"), column + 1, cell.describe());
+                // Up to three keys: the columns packed in `a`, two flag bits each in `b`.
+                let mut keys = vec![(if a < 0 { before.column } else { a & 0xFF }, b & 3)];
+                for k in 1..3 {
+                    let stored = if a > 0 { (a >> (8 * k)) & 0xFF } else { 0 };
+                    if stored > 0 {
+                        keys.push((stored - 1, (b >> (2 * k)) & 3));
+                    }
+                }
+                let said: Vec<String> = keys
+                    .iter()
+                    .map(|(column, flags)| {
+                        format!("column {}, {}, {}", column + 1, if flags & 1 != 0 { "descending" } else { "ascending" }, if flags & 2 != 0 { "as numbers" } else { "as text" })
+                    })
+                    .collect();
+                let only = if b & 64 != 0 && result < cell.rows { ", selected rows only" } else { "" };
+                return format!("{} sorted by {}{only}. {}.", many_n(result, "row"), said.join("; then "), cell.describe());
             }
             MoveRowUp | MoveRowDown => {
                 let way = if self == MoveRowUp { "up" } else { "down" };
@@ -520,6 +570,15 @@ impl TableCommand {
             SumAbove | SumLeft => {
                 let way = if self == SumAbove { "above" } else { "to the left" };
                 return format!("Sum {} inserted, adding {} {way}.", cell.text.trim(), many_n(result, "number"));
+            }
+            GoToCell | FirstInRow | LastInRow | FirstInColumn | LastInColumn => return format!("{}.", cell.describe()),
+            AverageAbove | AverageLeft | CountAbove | CountLeft | MinimumAbove | MinimumLeft | MaximumAbove | MaximumLeft => {
+                let (name, way) = self.formula_parts().unwrap_or(("Result", "above"));
+                return format!("{name} {} inserted, from {} {way}.", cell.text.trim(), many_n(result, "number"));
+            }
+            FillDown | FillRight => {
+                let way = if self == FillDown { "down" } else { "right" };
+                return format!("{} filled {way}. {}.", many_n(result, "cell"), cell.describe());
             }
             PasteRowsAbove | PasteRowsBelow => {
                 let place = if self == PasteRowsAbove { "above" } else { "below" };
@@ -629,6 +688,13 @@ impl TableCommand {
                 "A merged cell is in the way. Paste next to it instead."
             }
             (PasteCells, -2) => "Merged cells are in the way. The cells can't be pasted over them.",
+            (GoToCell, -17) => "That cell isn't in the table.",
+            (SplitTable, -3) => "A table can't be split in its first row or among its header rows. Put the cursor in a body row.",
+            (SplitTable, -2) => "A merged cell reaches over that row. Split the table somewhere else.",
+            (FillDown | FillRight, -16) => "Nothing to fill. Select cells, or put the cursor in a cell with one above (or to its left) to copy.",
+            (FillDown | FillRight, -2) => "Merged cells are in the way, so the cells can't be filled.",
+            (AverageAbove | CountAbove | MinimumAbove | MaximumAbove, -7) => "There are no numbers above.",
+            (AverageLeft | CountLeft | MinimumLeft | MaximumLeft, -7) => "There are no numbers to the left.",
             (SumAbove, -7) => "There are no numbers above to add.",
             (SumLeft, -7) => "There are no numbers to the left to add.",
             (_, -2) if self.is_cell_delete() => "Merged cells are in the way. A cell can't be deleted here.",
@@ -2566,6 +2632,30 @@ mod table_command_tests {
         // An older editor sends fewer; they default.
         let old = TableCell::parse("1	2	8	4	1	Age	31").unwrap();
         assert_eq!((old.column_span, old.h_align, old.row_header.as_str()), (1, 0, ""));
+    }
+
+    #[test]
+    fn navigation_split_formulas_and_fill_say_what_happened() {
+        use TableCommand::*;
+        let now = TableCell { text: "20".to_string(), ..cell(4, 0, 1, "N") };
+        let before = TableCell { rows: 5, ..now.clone() };
+        assert_eq!(GoToCell.announcement(1, &before, Some(&now)), "N: 20, row 5, column 1.");
+        assert!(SplitTable.announcement(2, &before, Some(&now)).starts_with("Table split. The new table below has 2 rows."));
+        assert_eq!(AverageAbove.announcement(3, &before, Some(&now)), "Average 20 inserted, from 3 numbers above.");
+        assert_eq!(MaximumLeft.announcement(1, &before, Some(&now)), "Maximum 20 inserted, from 1 number to the left.");
+        assert!(FillDown.announcement(2, &before, Some(&now)).starts_with("2 cells filled down."));
+        assert!(SplitTable.refusal(-3).contains("first row"));
+        assert_eq!(GoToCell.refusal(-17), "That cell isn't in the table.");
+        assert!(FillRight.refusal(-16).starts_with("Nothing to fill."));
+        assert!(CountLeft.refusal(-7).contains("to the left"));
+        // Three sort keys: columns packed in a, two flag bits each in b, and "selected rows only".
+        let said = Sort.announcement_with(3, &before, Some(&now), 0 | (2 << 8), 8 | 64);
+        assert!(said.starts_with("3 rows sorted by column 1, ascending, as text; then column 2, ascending, as numbers, selected rows only."), "{said}");
+        for n in [43, 44, 45, 46, 47, 48, 50, 57, 58, 59] {
+            assert_eq!(TableCommand::from_number(n).map(|c| c as i32), Some(n));
+        }
+        assert_eq!(TableCommand::from_number(49), None);
+        assert_eq!(TableCommand::from_number(60), None);
     }
 
     #[test]
