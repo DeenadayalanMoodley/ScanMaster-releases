@@ -5,6 +5,13 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.65.0] - 2026-12-09
+
+### Changed
+
+- **Table commands first on the context menu.** With the cursor in a table, the context menu (right-click, the Applications key or Shift+F10) now begins with the Table submenu: Insert, Select, Delete, Merge, Split, Cell Alignment, Header Row, Sort, Move Row, Formula and the conversions. It is built by the same code as the Table menu, so the order, letters and shortcut hints always match. Outside a table the menu is as before.
+- The nine cell alignment items now have a different letter each (Top Left, Top Center and so on) and Convert Table to Text has its own letter, so every item in every Table menu can be reached with one letter. A test checks this.
+
 ## [2.64.0] - 2026-12-06
 
 ### Added
