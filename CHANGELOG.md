@@ -5,6 +5,20 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.69.0] - 2026-12-09
+
+### Added
+
+- **Table > Look and Size:** Column Width, Distribute Columns Evenly, AutoFit to Contents, Table Alignment (left, center, right), Borders (on or off) and Shading (a short list of colours) for the selected cells. Alignment and borders are also in Table Property Settings. All have a place in the Keyboard Manager.
+- **Kept in the document:** column widths, alignment, borders and cell shading are saved in .smdx, Word (.docx), HTML and EPUB and read back from them; RTF gets the widths and alignment.
+- Word tables are now written with the border order Word's schema asks for, and a table with no borders is written with none.
+
+### Not done
+
+- Row heights: Qt has no set row height, so the editor cannot hold one (rows are as tall as their text).
+- Borders and shading in RTF; any of this in DAISY, tagged PDF and Markdown.
+- Shading is a visual cue only: nothing says it aloud.
+
 ## [2.68.0] - 2026-12-09
 
 ### Added
