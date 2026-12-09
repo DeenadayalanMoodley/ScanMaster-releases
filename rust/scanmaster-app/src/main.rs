@@ -2887,8 +2887,8 @@ fn table_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(menu, ID_TABLE_SPLIT, "S&plit Cells…");
         let align = CreatePopupMenu_checked();
         for (i, name) in [
-            "Align &Top Left", "Align Top &Center", "Align Top &Right", "Align &Middle Left", "Align Middle Ce&nter",
-            "Align Middle Rig&ht", "Align &Bottom Left", "Align Bottom Cen&ter", "Align Bottom Rig&ht",
+            "&Top Left", "Top &Center", "Top &Right", "&Middle Left", "Middle Ce&nter",
+            "Middle Ri&ght", "&Bottom Left", "Bottom Cent&er", "Bottom Rig&ht",
         ]
         .iter()
         .enumerate()
@@ -2906,7 +2906,7 @@ fn table_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(formula, ID_TABLE_SUM_LEFT, "Sum of Cells to the &Left");
         append_popup(menu, formula, "&Formula");
         append_sep(menu);
-        append_str(menu, ID_TABLE_TO_TEXT, "Convert Table to Te&xt…");
+        append_str(menu, ID_TABLE_TO_TEXT, "Convert Ta&ble to Text…");
         append_str(menu, ID_TABLE_FROM_TEXT, "Convert Te&xt to Table…");
         menu
     }
@@ -2956,6 +2956,13 @@ fn show_editor_context_menu(hwnd: HWND) {
             append_str(menu, ID_LINK_REMOVE, "&Remove Hyperlink (keep the text)");
             append_sep(menu);
         }
+        // In a table, its commands come first: the same menu as the Table menu
+        // (Insert, Select, Delete, Merge, Split, Alignment, Sort...), built by
+        // the same function so the two cannot differ.
+        if in_table {
+            append_popup(menu, table_menu(), "Ta&ble");
+            append_sep(menu);
+        }
         append_str(menu, ID_EDIT_UNDO, "&Undo");
         append_str(menu, ID_EDIT_REDO, "Re&do");
         append_sep(menu);
@@ -2967,10 +2974,6 @@ fn show_editor_context_menu(hwnd: HWND) {
         append_sep(menu);
         append_str(menu, ID_EDIT_SELECT_ALL, "Select A&ll");
         append_sep(menu);
-        if in_table {
-            append_popup(menu, table_menu(), "Ta&ble");
-            append_sep(menu);
-        }
         if on_equation {
             append_str(menu, ID_INSERT_EQUATION, "Edit E&quation…");
             append_str(menu, ID_INSERT_EXPLORE_EQUATION, "E&xplore Equation");
@@ -12345,5 +12348,81 @@ mod file_dialog_filter_tests {
         assert!(!save.contains("All Supported"));
         assert!(save.starts_with("ScanMaster Documents (*.smdx)\0*.smdx\0"));
         assert!(save.contains("Web Page with Images (*.zip)"));
+    }
+}
+
+#[cfg(test)]
+mod table_menu_tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STRING, MIIM_SUBMENU};
+
+    /// Every item of a menu: (label, command id, submenu).
+    fn items(menu: HMENU) -> Vec<(String, usize, Option<HMENU>)> {
+        let mut out = Vec::new();
+        unsafe {
+            for i in 0..GetMenuItemCount(Some(menu)).max(0) {
+                let mut buf = [0u16; 256];
+                let mut info = MENUITEMINFOW {
+                    cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_FTYPE,
+                    dwTypeData: windows::core::PWSTR(buf.as_mut_ptr()),
+                    cch: 255,
+                    ..Default::default()
+                };
+                if GetMenuItemInfoW(menu, i as u32, true, &mut info).is_err() || info.fType.0 & MFT_SEPARATOR.0 != 0 {
+                    continue;
+                }
+                let label = String::from_utf16_lossy(&buf[..info.cch as usize]);
+                out.push((label, info.wID as usize, (!info.hSubMenu.0.is_null()).then_some(info.hSubMenu)));
+            }
+        }
+        out
+    }
+
+    /// The accelerator letter of a label ("Insert &Rows" -> 'r').
+    fn letter(label: &str) -> Option<char> {
+        let at = label.find('&')?;
+        label[at + 1..].chars().next().map(|c| c.to_ascii_lowercase())
+    }
+
+    fn check_menu(menu: HMENU, path: &str, ids: &mut Vec<usize>) {
+        let mut seen = std::collections::HashMap::new();
+        for (label, id, sub) in items(menu) {
+            let l = letter(&label).unwrap_or_else(|| panic!("{path}/{label}: no accelerator letter"));
+            assert!(seen.insert(l, label.clone()).is_none(), "{path}: '{l}' is used twice: {label} and {}", seen[&l]);
+            match sub {
+                Some(sub) => check_menu(sub, &format!("{path}/{label}"), ids),
+                None => ids.push(id),
+            }
+        }
+    }
+
+    #[test]
+    fn the_table_menu_has_a_letter_for_every_item_and_none_twice_in_a_menu() {
+        let mut ids = Vec::new();
+        check_menu(table_menu(), "Table", &mut ids);
+        assert_eq!(ids.len(), 34, "one item for each of the 34 table commands");
+        // The menu bar's Table menu also starts with Insert Table.
+        let mut bar_letters = vec!['t'];
+        bar_letters.extend(items(table_menu()).iter().filter_map(|(l, ..)| letter(l)));
+        let mut sorted = bar_letters.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), bar_letters.len(), "{bar_letters:?}");
+    }
+
+    #[test]
+    fn every_table_command_in_the_menu_can_be_given_a_shortcut() {
+        let mut ids = Vec::new();
+        check_menu(table_menu(), "Table", &mut ids);
+        for id in ids {
+            assert!(FEATURE_COMMAND_MAP.iter().any(|(_, c)| *c == id), "command {id} is not in the Keyboard Manager's map");
+        }
+        // And every Table-category feature is in the menu.
+        let mut ids = Vec::new();
+        check_menu(table_menu(), "Table", &mut ids);
+        for (feature, id) in FEATURE_COMMAND_MAP.iter().filter(|(f, _)| f.starts_with("table.")) {
+            assert!(ids.contains(id), "{feature} is not in the Table menu");
+        }
     }
 }
