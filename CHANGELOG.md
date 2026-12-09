@@ -5,6 +5,25 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.67.0] - 2026-12-09
+
+### Added
+
+- **Go to Cell, first and last cell of a row or column, Read Row, Read Column** (Table > Go To and Read, and the table context menu). Defaults: Ctrl+Alt+Shift+G, Alt+Home, Alt+End, Alt+Shift+PageUp, Alt+Shift+PageDown, Ctrl+Alt+Shift+R and Ctrl+Alt+Shift+C.
+- **Split Table** (Ctrl+Shift+Enter, as in Word): the cursor's row and the rows below become a new table, with the cursor in the paragraph between. One undo joins them.
+- **More formulas:** Average, Count, Minimum and Maximum of the cells above or to the left. **Fill Down and Fill Right.**
+- **Sort on up to three columns,** each with its own order and type, and **sort of the selected rows only.**
+- **Default shortcuts:** Ctrl+Alt+Shift+Up and Down move the table row (Word's Alt+Shift+Up and Down are Previous and Next Paragraph in Speech here).
+
+### Changed
+
+- **Insert Table inside a table cell** now says that the editor can't put a table in a cell yet and does nothing: Qt flattened it to its text. A nested table in a document you open is likewise shown as its text. Help says so.
+
+### Not done
+
+- Nested tables in the editor (Qt cannot hold a table inside a cell).
+- Formula results are still plain text and do not recalculate.
+
 ## [2.66.0] - 2026-12-09
 
 ### Added
