@@ -173,7 +173,80 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+/// The visible marker of each list item of `blocks` ("•", "1.", "b.", "iv."; `None` for a block that is not
+/// a list item), counted the way a reader sees it: numbers run on through a list and its nested lists, and a
+/// new list - after a paragraph, of another kind, or a deeper list's end - starts again at its own start number.
+pub fn list_markers(blocks: &[Block]) -> Vec<Option<String>> {
+    fn roman(mut n: i32, upper: bool) -> String {
+        const T: [(i32, &str); 13] = [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")];
+        let mut s = String::new();
+        for (v, r) in T {
+            while n >= v {
+                s.push_str(r);
+                n -= v;
+            }
+        }
+        if upper { s.to_uppercase() } else { s }
+    }
+    fn letters(n: i32, upper: bool) -> String {
+        let mut n = n.max(1) - 1;
+        let mut s = Vec::new();
+        loop {
+            s.push((b'a' + (n % 26) as u8) as char);
+            n = n / 26 - 1;
+            if n < 0 {
+                break;
+            }
+        }
+        let t: String = s.into_iter().rev().collect();
+        if upper { t.to_uppercase() } else { t }
+    }
+    // Per open nesting level: (style, next number).
+    let mut open: Vec<(String, i32)> = Vec::new();
+    let mut out = Vec::with_capacity(blocks.len());
+    for b in blocks {
+        if b.block_kind != BlockType::List {
+            open.clear();
+            out.push(None);
+            continue;
+        }
+        let depth = (b.level.max(1) as usize).min(open.len() + 1);
+        open.truncate(depth);
+        let style = b.effective_list_style().to_string();
+        let number = match open.get(depth - 1) {
+            Some((s, next)) if *s == style => *next,
+            _ => b.list_start.max(0),
+        };
+        if open.len() == depth {
+            open[depth - 1] = (style.clone(), number + 1);
+        } else {
+            open.push((style.clone(), number + 1));
+        }
+        out.push(Some(match style.as_str() {
+            "bullet" => if depth % 2 == 1 { "\u{2022}".to_string() } else { "\u{25E6}".to_string() },
+            "lcletter" => format!("{}.", letters(number, false)),
+            "ucletter" => format!("{}.", letters(number, true)),
+            "lcroman" => format!("{}.", roman(number, false)),
+            "ucroman" => format!("{}.", roman(number, true)),
+            _ => format!("{number}."),
+        }));
+    }
+    out
+}
+
 impl Block {
+    /// The list style this item is really in: "bullet" for an unordered item, and for an ordered
+    /// one its numbering style ("arabic" when `list_style` was never set to a numbering style).
+    pub fn effective_list_style(&self) -> &str {
+        if !self.is_ordered {
+            "bullet"
+        } else if self.list_style == "bullet" || self.list_style.is_empty() {
+            "arabic"
+        } else {
+            &self.list_style
+        }
+    }
+
     /// The extras of the cell at `row`, `cell` (plain if there are none).
     pub fn cell_props(&self, row: usize, cell: usize) -> CellProps {
         self.table_cells.as_ref().and_then(|r| r.get(row)).and_then(|r| r.get(cell)).cloned().unwrap_or_default()

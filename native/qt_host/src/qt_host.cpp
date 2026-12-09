@@ -4141,14 +4141,33 @@ void appendTable(QString& out, QTextTable* table)
     out += QStringLiteral("</table>\n");
 }
 
+// The opening tag of a list: its numbering style (type) and start number, when they are not the defaults.
+QString listOpenTag(const QTextList* list)
+{
+    const auto st = list->format().style();
+    QString tag = isOrdered(list) ? QStringLiteral("<ol") : QStringLiteral("<ul");
+    if (st == QTextListFormat::ListLowerAlpha) tag += QStringLiteral(" type=\"a\"");
+    else if (st == QTextListFormat::ListUpperAlpha) tag += QStringLiteral(" type=\"A\"");
+    else if (st == QTextListFormat::ListLowerRoman) tag += QStringLiteral(" type=\"i\"");
+    else if (st == QTextListFormat::ListUpperRoman) tag += QStringLiteral(" type=\"I\"");
+    if (isOrdered(list) && list->format().start() > 1)
+        tag += QStringLiteral(" start=\"%1\"").arg(list->format().start());
+    return tag + QStringLiteral(">\n");
+}
+
 void appendFrame(QString& out, QTextFrame* frame, bool inCell)
 {
-    QTextList* openList = nullptr;
-    auto closeList = [&]() {
-        if (!openList) return;
-        out += isOrdered(openList) ? QStringLiteral("</ol>\n") : QStringLiteral("</ul>\n");
-        openList = nullptr;
+    // The lists open, outermost first: a list nested in another (its indent is deeper) is
+    // written inside the item before it, as HTML does.
+    QVector<QTextList*> open;
+    auto closeTo = [&](int depth) {
+        while (open.size() > depth) {
+            QTextList* l = open.takeLast();
+            out += isOrdered(l) ? QStringLiteral("</ol>\n") : QStringLiteral("</ul>\n");
+            if (!open.isEmpty()) out += QStringLiteral("</li>\n");
+        }
     };
+    auto closeList = [&]() { closeTo(0); };
     for (auto it = frame->begin(); !it.atEnd(); ++it) {
         if (QTextFrame* child = it.currentFrame()) {
             closeList();
@@ -4164,10 +4183,22 @@ void appendFrame(QString& out, QTextFrame* frame, bool inCell)
             appendParagraph(out, block, inCell);
             continue;
         }
-        if (list != openList) {
-            closeList();
-            openList = list;
-            out += isOrdered(list) ? QStringLiteral("<ol>\n") : QStringLiteral("<ul>\n");
+        if (open.isEmpty() || open.last() != list) {
+            const int depth = qMax(1, list->format().indent());
+            const int at = open.indexOf(list);
+            if (at >= 0) {
+                closeTo(at + 1);                       // back in a list still open
+            } else {
+                // A list one level in goes inside the item before it; anything else is a new list.
+                if (depth <= open.size()) closeTo(depth - 1);
+                if (!open.isEmpty()) {
+                    if (out.endsWith(QStringLiteral("</li>\n"))) out.chop(6);
+                    else out += QStringLiteral("<li>");
+                    out += QLatin1Char('\n');
+                }
+                open.append(list);
+                out += listOpenTag(list);
+            }
         }
         out += QStringLiteral("<li") + blockAttrs(block.blockFormat()) + QLatin1Char('>');
         appendInline(out, block);

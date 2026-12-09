@@ -52,7 +52,14 @@ pub fn import_text(text: &str, title: &str) -> Document {
 pub fn export_text(doc: &Document) -> String {
     let mut out = String::new();
     for page in &doc.pages {
-        for block in &page.blocks {
+        let markers = crate::dom::list_markers(&page.blocks);
+        for (block, marker) in page.blocks.iter().zip(&markers) {
+            // A list item says what it is: its marker ("•", "3.", "b.") after two spaces per nesting level.
+            if let Some(m) = marker {
+                out.push_str(&"  ".repeat(block.level.clamp(1, 9) as usize - 1));
+                out.push_str(m);
+                out.push(' ');
+            }
             for run in &block.runs {
                 out.push_str(&run.text);
             }

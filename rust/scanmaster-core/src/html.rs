@@ -404,12 +404,32 @@ pub(crate) fn append_table_rows(out: &mut String, b: &Block, append_block: fn(&m
     out.push_str(if headers >= rows.len() && headers > 0 { "</thead>\n" } else { "</tbody>\n" });
 }
 
+/// `type` and `start` for the opening tag of the list `b` begins.
+fn list_attrs(b: &Block) -> String {
+    let mut a = String::new();
+    if b.is_ordered {
+        match b.effective_list_style() {
+            "lcletter" => a.push_str(" type=\"a\""),
+            "ucletter" => a.push_str(" type=\"A\""),
+            "lcroman" => a.push_str(" type=\"i\""),
+            "ucroman" => a.push_str(" type=\"I\""),
+            _ => {}
+        }
+        if b.list_start != 1 {
+            a.push_str(&format!(" start=\"{}\"", b.list_start));
+        }
+    }
+    a
+}
+
 /// Writes `blocks` with `append_block`, wrapping each run of consecutive list
 /// items in ONE `<ul>`/`<ol>`. One list per item (the old output) made every
 /// numbered item "1." and made screen readers announce a new list each time.
 pub(crate) fn append_blocks(out: &mut String, blocks: &[Block], append_block: fn(&mut String, &Block)) {
     // The lists open, outermost first. A list of a deeper level goes inside the item before it.
     let mut open: Vec<&str> = Vec::new();
+    // The numbering style of each open list (a numbered list followed by a lettered one is two lists).
+    let mut styles: Vec<String> = Vec::new();
     let close_to = |out: &mut String, open: &mut Vec<&str>, depth: usize| {
         while open.len() > depth {
             let t = open.pop().unwrap_or("ul");
@@ -424,14 +444,18 @@ pub(crate) fn append_blocks(out: &mut String, blocks: &[Block], append_block: fn
             let tag = if b.is_ordered { "ol" } else { "ul" };
             let level = b.level.max(1) as usize;
             close_to(out, &mut open, level);
-            if open.len() == level && open.last() != Some(&tag) {
+            styles.truncate(level);
+            if open.len() == level && (open.last() != Some(&tag) || styles.last().map(String::as_str) != Some(b.effective_list_style())) {
                 close_to(out, &mut open, level - 1);
+                styles.truncate(level - 1);
             }
             while open.len() < level {
+                let attrs = if open.len() + 1 == level { list_attrs(b) } else { String::new() };
                 if open.is_empty() {
                     // A first list, however deep its first item says it is: it opens at the top.
-                    out.push_str(&format!("<{tag}>\n"));
+                    out.push_str(&format!("<{tag}{attrs}>\n"));
                     open.push(tag);
+                    styles.push(b.effective_list_style().to_string());
                     continue;
                 }
                 // Inside the item before: open it again by taking back its closing tag.
@@ -441,8 +465,9 @@ pub(crate) fn append_blocks(out: &mut String, blocks: &[Block], append_block: fn
                 } else {
                     out.push_str("<li>");
                 }
-                out.push_str(&format!("\n<{tag}>\n"));
+                out.push_str(&format!("\n<{tag}{attrs}>\n"));
                 open.push(tag);
+                styles.push(b.effective_list_style().to_string());
             }
         } else {
             close_to(out, &mut open, 0);
@@ -1328,9 +1353,26 @@ pub(crate) fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
     }
 }
 
+/// A `<ul>`/`<ol>`'s numbering style (from `type`) and start number (from `start`, on its first item only).
+fn html_list_numbering(list: &HtmlNode, tag: &str, first: bool) -> (String, i32) {
+    if tag != "ol" {
+        return ("bullet".to_string(), 1);
+    }
+    let style = match attr_of(list, "type").map(str::trim) {
+        Some("a") => "lcletter",
+        Some("A") => "ucletter",
+        Some("i") => "lcroman",
+        Some("I") => "ucroman",
+        _ => "arabic",
+    };
+    let start = if first { attr_of(list, "start").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(1) } else { 1 };
+    (style.to_string(), start)
+}
+
 /// The items of a `<ul>`/`<ol>` at nesting `level` (1 at the top), then those of the lists inside each item
 /// one level deeper: an item's own text is what is not in a list inside it.
 fn list_items(list: &HtmlNode, tag: &str, level: i32, blocks: &mut Vec<Block>) {
+    let mut first = true;
     for li in direct_children_named(list, "li") {
         let own = match li {
             HtmlNode::Element { name, attrs, children } => HtmlNode::Element {
@@ -1340,9 +1382,13 @@ fn list_items(list: &HtmlNode, tag: &str, level: i32, blocks: &mut Vec<Block>) {
             },
             other => other.clone(),
         };
+        let (list_style, list_start) = html_list_numbering(list, tag, first);
+        first = false;
         blocks.push(Block {
             block_kind: BlockType::List,
             is_ordered: tag == "ol",
+            list_style,
+            list_start,
             level,
             style: style_of(li, "Normal"),
             alignment: alignment_of(li),

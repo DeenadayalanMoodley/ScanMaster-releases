@@ -1128,7 +1128,7 @@ pub(crate) fn build_html_chunks<'a>(
         let mut html = String::from(OPEN);
         let mut in_chunk = 0usize;
         let mut images: Vec<(&Block, &[u8])> = Vec::new();
-        let mut open_list: Option<&str> = None;
+        let mut open_list: Vec<(&'static str, String)> = Vec::new();
         let mut style_names: Vec<String> = Vec::new();
         let mut chunk_tables: Vec<String> = Vec::new();
         // Ends a chunk: the tables' comment (if any table has properties), then the closing tags.
@@ -1139,11 +1139,43 @@ pub(crate) fn build_html_chunks<'a>(
             tables.clear();
             html.push_str(close);
         }
-        fn set_list(html: &mut String, open: &mut Option<&str>, want: Option<&'static str>) {
-            if *open == want { return; }
-            if let Some(t) = open.take() { html.push_str(&format!("</{t}>")); }
-            if let Some(t) = want { html.push_str(&format!("<{t}>")); }
-            *open = want;
+        /// Opens and closes `<ul>`/`<ol>` so that `block` (a list item, or `None` for anything else)
+        /// is inside lists nested as deep as its level; the numbering style and start go on a list's
+        /// opening tag. A list nested in another opens inside the item before it.
+        fn set_list(html: &mut String, open: &mut Vec<(&'static str, String)>, block: Option<&Block>) {
+            fn close_to(html: &mut String, open: &mut Vec<(&'static str, String)>, depth: usize) {
+                while open.len() > depth {
+                    if let Some((t, _)) = open.pop() { html.push_str(&format!("</{t}>")); }
+                    if !open.is_empty() { html.push_str("</li>"); }
+                }
+            }
+            let Some(b) = block else { close_to(html, open, 0); return; };
+            let tag: &'static str = if b.is_ordered { "ol" } else { "ul" };
+            let style = b.effective_list_style().to_string();
+            let level = (b.level.max(1) as usize).min(open.len() + 1);
+            close_to(html, open, level);
+            if open.len() == level && open.last().map(|(t, s)| (*t, s.as_str())) != Some((tag, style.as_str())) {
+                close_to(html, open, level - 1);
+            }
+            while open.len() < level {
+                let mut attrs = String::new();
+                if b.is_ordered {
+                    match style.as_str() {
+                        "lcletter" => attrs.push_str(" type=\"a\""),
+                        "ucletter" => attrs.push_str(" type=\"A\""),
+                        "lcroman" => attrs.push_str(" type=\"i\""),
+                        "ucroman" => attrs.push_str(" type=\"I\""),
+                        _ => {}
+                    }
+                    if b.list_start != 1 { attrs.push_str(&format!(" start=\"{}\"", b.list_start)); }
+                }
+                if !open.is_empty() {
+                    // Inside the item before: take back its closing tag.
+                    if html.ends_with("</li>") { html.truncate(html.len() - 5); } else { html.push_str("<li>"); }
+                }
+                html.push_str(&format!("<{tag}{attrs}>"));
+                open.push((tag, style.clone()));
+            }
         }
         for (page_idx, page) in pages.iter().enumerate() {
             for block in &page.blocks {
@@ -1154,12 +1186,7 @@ pub(crate) fn build_html_chunks<'a>(
                     in_chunk = 0;
                 }
                 in_chunk += 1;
-                let list_tag = match block.block_kind {
-                    BlockType::List if block.is_ordered => Some("ol"),
-                    BlockType::List => Some("ul"),
-                    _ => None,
-                };
-                set_list(&mut html, &mut open_list, list_tag);
+                set_list(&mut html, &mut open_list, (block.block_kind == BlockType::List).then_some(block));
                 match block.block_kind {
                     BlockType::Break => html.push_str("<p>&#12;</p>"),
                     BlockType::Image => {
@@ -2602,6 +2629,32 @@ mod html_chunk_tests {
         let (chunks, _) = build_html_chunks(&pages, None, usize::MAX);
         let html = chunks.concat();
         assert!(html.contains("<ol><li>a</li><li>b</li></ol><ul><li>c</li></ul><p>p</p><ul><li>d</li></ul></body>"), "{html}");
+    }
+
+    #[test]
+    fn nested_lists_keep_their_level_style_and_start_in_the_editor() {
+        let item = |t: &str, level: i32, ordered: bool, style: &str, start: i32| Block {
+            block_kind: BlockType::List,
+            level,
+            is_ordered: ordered,
+            list_style: style.into(),
+            list_start: start,
+            runs: vec![Run { text: t.into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let pages = vec![Page {
+            blocks: vec![
+                item("a", 1, false, "bullet", 1),
+                item("a1", 2, true, "arabic", 1),
+                item("a2", 2, true, "arabic", 1),
+                item("b", 1, false, "bullet", 1),
+                item("seven", 1, true, "lcletter", 7),
+            ],
+            ..Default::default()
+        }];
+        let (chunks, _) = build_html_chunks(&pages, None, usize::MAX);
+        let html = chunks.concat();
+        assert!(html.contains("<ul><li>a<ol><li>a1</li><li>a2</li></ol></li><li>b</li></ul><ol type=\"a\" start=\"7\"><li>seven</li></ol></body>"), "{html}");
     }
 
     #[test]

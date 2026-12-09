@@ -98,15 +98,21 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, DocxError> {
     let has_comments = !doc.comments.is_empty();
     prepare_write_marks(doc);
     WRITE_LINKS.with(|l| l.borrow_mut().clear());
+    assign_lists(doc);
     let document_xml = build_document_xml(doc, &footnote_ids, &endnote_ids);
+    let numbering_xml = WRITE_LISTS.with(|l| {
+        let l = l.borrow();
+        (!l.defs.is_empty()).then(|| build_numbering_xml(&l))
+    });
+    WRITE_LISTS.with(|l| *l.borrow_mut() = WriteLists::default());
     WRITE_MARKS.with(|m| *m.borrow_mut() = WriteMarks::default());
     let links = WRITE_LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
     let document_xml = document_xml?;
     let styles_xml = build_styles_xml(&doc.styles)?;
     let core_xml = build_core_props_xml(&doc.metadata)?;
-    let content_types = content_types_xml(has_footnotes, has_endnotes, has_comments);
+    let content_types = content_types_xml(has_footnotes, has_endnotes, has_comments, numbering_xml.is_some());
     let root_rels = root_rels_xml();
-    let document_rels = document_rels_xml(has_footnotes, has_endnotes, has_comments, &links);
+    let document_rels = document_rels_xml(has_footnotes, has_endnotes, has_comments, numbering_xml.is_some(), &links);
 
     let mut zip_buf = Cursor::new(Vec::new());
     {
@@ -132,6 +138,10 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, DocxError> {
         zip.start_file("word/styles.xml", options)?;
         zip.write_all(&styles_xml)?;
 
+        if let Some(xml) = &numbering_xml {
+            zip.start_file("word/numbering.xml", options)?;
+            zip.write_all(xml.as_bytes())?;
+        }
         if has_footnotes {
             let xml = build_notes_xml("footnotes", &footnote_ids, &notes_by_id)?;
             zip.start_file("word/footnotes.xml", options)?;
@@ -167,6 +177,29 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
     let core_bytes = read_zip_entry(&mut zip, "docProps/core.xml");
 
     let document_root = crate::xmltree::parse(&document_bytes)?;
+    READ_NUMBERING.with(|m| {
+        *m.borrow_mut() = read_zip_entry(&mut zip, "word/numbering.xml")
+            .and_then(|b| crate::xmltree::parse(&b).ok())
+            .map(|root| read_numbering(&root))
+            .unwrap_or_default();
+    });
+    READ_STYLE_NUM.with(|m| {
+        *m.borrow_mut() = styles_bytes
+            .as_deref()
+            .and_then(|b| crate::xmltree::parse(b).ok())
+            .map(|root| {
+                root.children_named("style")
+                    .filter_map(|st| {
+                        let np = st.child("pPr")?.child("numPr")?;
+                        let id = np.child("numId")?.attr("w:val")?.to_string();
+                        let ilvl = np.child("ilvl").and_then(|n| n.attr("w:val")).and_then(|v| v.parse().ok()).unwrap_or(0);
+                        Some((st.attr("w:styleId")?.to_string(), (id, ilvl)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    });
+    READ_LIST_SEEN.with(|m| m.borrow_mut().clear());
     let comments = read_comments(
         read_zip_entry(&mut zip, "word/comments.xml").as_deref(),
         read_zip_entry(&mut zip, "word/commentsExtended.xml").as_deref(),
@@ -249,6 +282,8 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
     }
     READ_MARKS.with(|m| *m.borrow_mut() = ReadMarks::default());
     READ_LINKS.with(|l| l.borrow_mut().clear());
+    READ_NUMBERING.with(|m| m.borrow_mut().clear());
+    READ_STYLE_NUM.with(|m| m.borrow_mut().clear());
 
     let mut merged_styles = crate::builtin_styles::create_default();
     if let Some(styles_bytes) = &styles_bytes {
@@ -803,22 +838,36 @@ fn write_block_runs<W: std::io::Write>(
 }
 
 fn write_paragraph_properties<W: std::io::Write>(writer: &mut Writer<W>, block: &Block) -> std::io::Result<()> {
+    let is_list = block.block_kind == BlockType::List;
     let style_id = if block.block_kind == BlockType::Heading {
         format!("Heading{}", block.level)
+    } else if is_list && block.style == "Normal" {
+        "ListParagraph".to_string()
     } else {
         block.style.replace(' ', "")
     };
+    let num = if is_list { WRITE_LISTS.with(|l| l.borrow().assign.get(&(block as *const Block)).copied()) } else { None };
+    // Schema order: pStyle, numPr, spacing, ind, jc.
     writer.create_element("w:pPr").write_inner_content(|w| {
         w.create_element("w:pStyle").with_attribute(("w:val", style_id.as_str())).write_empty()?;
 
-        if block.alignment != "left" {
-            let val = match block.alignment.as_str() {
-                "center" => "center",
-                "right" => "right",
-                "justify" => "both",
-                _ => "left",
-            };
-            w.create_element("w:jc").with_attribute(("w:val", val)).write_empty()?;
+        if let Some((num_id, ilvl)) = num {
+            w.create_element("w:numPr").write_inner_content(|w| {
+                w.create_element("w:ilvl").with_attribute(("w:val", ilvl.to_string().as_str())).write_empty()?;
+                w.create_element("w:numId").with_attribute(("w:val", num_id.to_string().as_str())).write_empty()?;
+                Ok(())
+            })?;
+        }
+
+        if block.space_before != 0 || block.space_after != 0 {
+            let mut attrs = Vec::new();
+            if block.space_before > 0 {
+                attrs.push(("w:before".to_string(), block.space_before.to_string()));
+            }
+            if block.space_after > 0 {
+                attrs.push(("w:after".to_string(), block.space_after.to_string()));
+            }
+            w.create_element("w:spacing").with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str()))).write_empty()?;
         }
 
         if block.indent_left != 0 || block.indent_right != 0 || block.indent_first != 0 {
@@ -835,15 +884,14 @@ fn write_paragraph_properties<W: std::io::Write>(writer: &mut Writer<W>, block: 
             w.create_element("w:ind").with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str()))).write_empty()?;
         }
 
-        if block.space_before != 0 || block.space_after != 0 {
-            let mut attrs = Vec::new();
-            if block.space_before > 0 {
-                attrs.push(("w:before".to_string(), block.space_before.to_string()));
-            }
-            if block.space_after > 0 {
-                attrs.push(("w:after".to_string(), block.space_after.to_string()));
-            }
-            w.create_element("w:spacing").with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str()))).write_empty()?;
+        if !matches!(block.alignment.as_str(), "left" | "") {
+            let val = match block.alignment.as_str() {
+                "center" => "center",
+                "right" => "right",
+                "justify" => "both",
+                _ => "left",
+            };
+            w.create_element("w:jc").with_attribute(("w:val", val)).write_empty()?;
         }
         Ok(())
     })?;
@@ -856,22 +904,7 @@ fn write_list_paragraph<W: std::io::Write>(
     footnote_ids: &HashMap<String, i32>,
     endnote_ids: &HashMap<String, i32>,
 ) -> std::io::Result<()> {
-    writer.create_element("w:p").write_inner_content(|w| {
-        w.create_element("w:pPr").write_inner_content(|w| {
-            w.create_element("w:pStyle").with_attribute(("w:val", "ListParagraph")).write_empty()?;
-            w.create_element("w:numPr").write_inner_content(|w| {
-                w.create_element("w:ilvl").with_attribute(("w:val", "0")).write_empty()?;
-                w.create_element("w:numId")
-                    .with_attribute(("w:val", if block.is_ordered { "2" } else { "1" }))
-                    .write_empty()?;
-                Ok(())
-            })?;
-            Ok(())
-        })?;
-        write_block_runs(w, block, footnote_ids, endnote_ids)?;
-        Ok(())
-    })?;
-    Ok(())
+    write_paragraph(writer, block, footnote_ids, endnote_ids)
 }
 
 fn write_run<W: std::io::Write>(
@@ -1129,6 +1162,30 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
         style = "Quote".to_string();
     }
 
+    // A list item: numbered by a numbering definition, its own or its style's.
+    let mut list: Option<(bool, String, i32, i32)> = None;
+    if kind == BlockType::Paragraph {
+        if let Some((num_id, ilvl)) = paragraph_numbering(ppr, style_id) {
+            let level_def = READ_NUMBERING.with(|m| m.borrow().get(&num_id).and_then(|l| l.get(ilvl.clamp(0, 8) as usize).cloned()));
+            let def = level_def.unwrap_or(NumLevel { style: "bullet".to_string(), start: 1 });
+            let first = READ_LIST_SEEN.with(|seen| {
+                let mut seen = seen.borrow_mut();
+                seen.retain(|(n, l)| !(*n == num_id && *l > ilvl));
+                seen.insert((num_id.clone(), ilvl))
+            });
+            kind = BlockType::List;
+            level = ilvl.clamp(0, 8) + 1;
+            if matches!(style_id, "ListParagraph" | "ListBullet" | "ListNumber") || style_id.starts_with("List") {
+                style = "Normal".to_string();
+            }
+            list = Some((def.style != "bullet", def.style, if first { def.start } else { 1 }, ilvl));
+        } else {
+            READ_LIST_SEEN.with(|seen| seen.borrow_mut().clear());
+        }
+    } else {
+        READ_LIST_SEEN.with(|seen| seen.borrow_mut().clear());
+    }
+
     let mut runs: Vec<Run> = Vec::new();
     // Each run gets the comment and bookmark open where it is.
     let marked = |mut r: Run| {
@@ -1206,6 +1263,9 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
         space_after: parse_twips(spacing.and_then(|s| s.attr("w:after"))),
         runs,
         lang,
+        is_ordered: list.as_ref().is_some_and(|l| l.0),
+        list_style: list.as_ref().map_or_else(|| "bullet".to_string(), |l| l.1.clone()),
+        list_start: list.as_ref().map_or(1, |l| l.2),
         ..Default::default()
     })
 }
@@ -1411,11 +1471,14 @@ fn parse_twips(v: Option<&str>) -> i32 {
 // Package-level parts: [Content_Types].xml, _rels, docProps/core.xml
 // ---------------------------------------------------------------------------
 
-fn content_types_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool) -> String {
+fn content_types_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool, has_numbering: bool) -> String {
     let mut overrides = String::new();
     overrides.push_str(r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#);
     overrides.push_str(r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#);
     overrides.push_str(r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#);
+    if has_numbering {
+        overrides.push_str(r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#);
+    }
     if has_footnotes {
         overrides.push_str(r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#);
     }
@@ -1435,10 +1498,16 @@ fn root_rels_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>"#.to_string()
 }
 
-fn document_rels_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool, links: &[String]) -> String {
+fn document_rels_xml(has_footnotes: bool, has_endnotes: bool, has_comments: bool, has_numbering: bool, links: &[String]) -> String {
     let mut rels = String::new();
     rels.push_str(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#);
     let mut next_id = 2;
+    if has_numbering {
+        rels.push_str(&format!(
+            r#"<Relationship Id="rId{next_id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#
+        ));
+        next_id += 1;
+    }
     if has_footnotes {
         rels.push_str(&format!(
             r#"<Relationship Id="rId{next_id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>"#
@@ -1528,6 +1597,13 @@ thread_local! {
     /// Hyperlink relationship id -> address, while reading.
     static READ_LINKS: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
     static WRITE_MARKS: std::cell::RefCell<WriteMarks> = std::cell::RefCell::new(WriteMarks::default());
+    static WRITE_LISTS: std::cell::RefCell<WriteLists> = std::cell::RefCell::new(WriteLists::default());
+    /// `word/numbering.xml` while reading: numId -> its nine levels.
+    static READ_NUMBERING: std::cell::RefCell<HashMap<String, Vec<NumLevel>>> = std::cell::RefCell::new(HashMap::new());
+    /// Paragraph styles that carry their own numbering (Word's "List Bullet"): style id -> (numId, ilvl).
+    static READ_STYLE_NUM: std::cell::RefCell<HashMap<String, (String, i32)>> = std::cell::RefCell::new(HashMap::new());
+    /// (numId, ilvl) pairs whose list has already started, to put a start number on the first item only.
+    static READ_LIST_SEEN: std::cell::RefCell<std::collections::HashSet<(String, i32)>> = std::cell::RefCell::new(std::collections::HashSet::new());
     static READ_MARKS: std::cell::RefCell<ReadMarks> = std::cell::RefCell::new(ReadMarks::default());
 }
 
@@ -1596,6 +1672,157 @@ fn prepare_write_marks(doc: &Document) {
         }
     }
     WRITE_MARKS.with(|w| *w.borrow_mut() = m);
+}
+
+// ---------------------------------------------------------------------------
+// Lists - `word/numbering.xml`
+// ---------------------------------------------------------------------------
+
+/// One level of a numbering definition.
+#[derive(Clone, Debug, PartialEq)]
+struct NumLevel {
+    /// The block's `list_style`: "bullet", "arabic", "lcletter", "ucletter", "lcroman" or "ucroman".
+    style: String,
+    start: i32,
+}
+
+/// Each run of consecutive list items gets a numbering definition of its own, so that a
+/// numbered list starts at its own number, and a bullet list after a numbered one is a bullet list.
+#[derive(Default)]
+struct WriteLists {
+    defs: Vec<Vec<Option<NumLevel>>>,
+    /// A list item -> (numId, ilvl).
+    assign: HashMap<*const Block, (i32, i32)>,
+}
+
+fn assign_lists(doc: &Document) {
+    fn sequence(blocks: &[Block], lists: &mut WriteLists) {
+        let mut current: Option<usize> = None;
+        for b in blocks {
+            if b.block_kind == BlockType::Table {
+                current = None;
+                for cell in b.table_rows.iter().flatten().flatten() {
+                    sequence(cell, lists);
+                }
+                continue;
+            }
+            if b.block_kind != BlockType::List {
+                current = None;
+                continue;
+            }
+            let lvl = (b.level.clamp(1, 9) - 1) as usize;
+            let style = b.effective_list_style().to_string();
+            let fits = current.is_some_and(|c| lists.defs[c][lvl].as_ref().is_none_or(|l| l.style == style));
+            if !fits {
+                lists.defs.push(vec![None; 9]);
+                current = Some(lists.defs.len() - 1);
+            }
+            let c = current.unwrap_or(0);
+            if lists.defs[c][lvl].is_none() {
+                lists.defs[c][lvl] = Some(NumLevel { style, start: b.list_start.max(0) });
+            }
+            lists.assign.insert(b as *const Block, (c as i32 + 1, lvl as i32));
+        }
+    }
+    let mut lists = WriteLists::default();
+    for page in &doc.pages {
+        sequence(&page.blocks, &mut lists);
+    }
+    WRITE_LISTS.with(|l| *l.borrow_mut() = lists);
+}
+
+fn num_fmt_of(style: &str) -> &'static str {
+    match style {
+        "lcletter" => "lowerLetter",
+        "ucletter" => "upperLetter",
+        "lcroman" => "lowerRoman",
+        "ucroman" => "upperRoman",
+        "bullet" => "bullet",
+        _ => "decimal",
+    }
+}
+
+fn list_style_of_num_fmt(fmt: &str) -> &'static str {
+    match fmt {
+        "bullet" | "none" => "bullet",
+        "lowerLetter" => "lcletter",
+        "upperLetter" => "ucletter",
+        "lowerRoman" => "lcroman",
+        "upperRoman" => "ucroman",
+        _ => "arabic",
+    }
+}
+
+fn build_numbering_xml(lists: &WriteLists) -> String {
+    const BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
+    let mut x = String::from(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w=""#);
+    x.push_str(W_NS);
+    x.push_str(r#"">"#);
+    for (i, def) in lists.defs.iter().enumerate() {
+        x.push_str(&format!(r#"<w:abstractNum w:abstractNumId="{i}"><w:multiLevelType w:val="hybridMultilevel"/>"#));
+        for (k, level) in def.iter().enumerate() {
+            let (fmt, start, text) = match level {
+                Some(l) if l.style != "bullet" => (num_fmt_of(&l.style), l.start, format!("%{}.", k + 1)),
+                _ => ("bullet", 1, BULLETS[k % 3].to_string()),
+            };
+            let left = 720 * (k + 1);
+            x.push_str(&format!(
+                r#"<w:lvl w:ilvl="{k}"><w:start w:val="{start}"/><w:numFmt w:val="{fmt}"/><w:lvlText w:val="{text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="{left}" w:hanging="360"/></w:pPr></w:lvl>"#
+            ));
+        }
+        x.push_str("</w:abstractNum>");
+    }
+    for i in 0..lists.defs.len() {
+        x.push_str(&format!(r#"<w:num w:numId="{}"><w:abstractNumId w:val="{i}"/></w:num>"#, i + 1));
+    }
+    x.push_str("</w:numbering>");
+    x
+}
+
+fn read_numbering(root: &XmlNode) -> HashMap<String, Vec<NumLevel>> {
+    let levels_of = |abs: &XmlNode| -> Vec<NumLevel> {
+        let mut out = vec![NumLevel { style: "bullet".to_string(), start: 1 }; 9];
+        for lvl in abs.children_named("lvl") {
+            let Some(i) = lvl.attr("w:ilvl").and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < 9) else { continue };
+            let fmt = lvl.child("numFmt").and_then(|n| n.attr("w:val")).unwrap_or("decimal");
+            let start = lvl.child("start").and_then(|n| n.attr("w:val")).and_then(|v| v.parse().ok()).unwrap_or(1);
+            out[i] = NumLevel { style: list_style_of_num_fmt(fmt).to_string(), start };
+        }
+        out
+    };
+    let mut abstracts: HashMap<&str, &XmlNode> = HashMap::new();
+    for a in root.children_named("abstractNum") {
+        if let Some(id) = a.attr("w:abstractNumId") {
+            abstracts.insert(id, a);
+        }
+    }
+    let mut out = HashMap::new();
+    for num in root.children_named("num") {
+        let (Some(id), Some(abs)) = (num.attr("w:numId"), num.child("abstractNumId").and_then(|a| a.attr("w:val"))) else { continue };
+        let Some(abs) = abstracts.get(abs) else { continue };
+        let mut levels = levels_of(abs);
+        for o in num.children_named("lvlOverride") {
+            let Some(i) = o.attr("w:ilvl").and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < 9) else { continue };
+            if let Some(st) = o.child("startOverride").and_then(|s| s.attr("w:val")).and_then(|v| v.parse().ok()) {
+                levels[i].start = st;
+            }
+        }
+        out.insert(id.to_string(), levels);
+    }
+    out
+}
+
+/// (numId, ilvl) of a paragraph: its own, else its style's. `None` for no list (numId 0 is "no list").
+fn paragraph_numbering(ppr: Option<&XmlNode>, style_id: &str) -> Option<(String, i32)> {
+    if let Some(np) = ppr.and_then(|p| p.child("numPr")) {
+        let id = np.child("numId").and_then(|n| n.attr("w:val"))?;
+        if id == "0" {
+            return None;
+        }
+        let ilvl = np.child("ilvl").and_then(|n| n.attr("w:val")).and_then(|v| v.parse().ok()).unwrap_or(0);
+        return Some((id.to_string(), ilvl));
+    }
+    READ_STYLE_NUM.with(|m| m.borrow().get(style_id).cloned()).filter(|(id, _)| id != "0")
 }
 
 fn comment_reference<W: std::io::Write>(w: &mut Writer<W>, id: i32) -> std::io::Result<()> {
@@ -2501,14 +2728,10 @@ mod tests {
         assert_eq!(blocks[1].runs[1].text, "italic");
         assert!(blocks[1].runs[1].italic);
 
-        // Real, pre-existing gap in DocxImporter.cs itself, not fixed here:
-        // ConvertParagraph has no case for w:pStyle="ListParagraph" (only
-        // Heading/Quote/BlockText), so a list item imports back as a plain
-        // Paragraph, not List - the numbering (w:numPr) is silently dropped
-        // on import even though export writes it correctly. One-directional,
-        // matching the C# original exactly.
-        assert_eq!(blocks[2].block_kind, BlockType::Paragraph);
-        assert_eq!(blocks[2].style, "ListParagraph");
+        // The numbering (word/numbering.xml) is written and read back: a list item stays a list item.
+        assert_eq!(blocks[2].block_kind, BlockType::List);
+        assert!(blocks[2].is_ordered);
+        assert_eq!(blocks[2].level, 1);
         assert_eq!(blocks[2].runs[0].text, "First item");
 
         assert_eq!(blocks[3].block_kind, BlockType::Table);

@@ -180,8 +180,9 @@ pub fn export_rtf(doc: &Document) -> String {
             out.push_str(r"\page");
             out.push('\n');
         }
-        for block in &page.blocks {
-            append_block(&mut out, block, crate::lang_tags::to_lcid(&doc.metadata.lang));
+        let markers = crate::dom::list_markers(&page.blocks);
+        for (block, marker) in page.blocks.iter().zip(&markers) {
+            append_block(&mut out, block, marker.as_deref(), crate::lang_tags::to_lcid(&doc.metadata.lang));
         }
     }
 
@@ -191,9 +192,9 @@ pub fn export_rtf(doc: &Document) -> String {
     out
 }
 
-fn append_block(out: &mut String, b: &Block, document_lcid: Option<u32>) {
+fn append_block(out: &mut String, b: &Block, marker: Option<&str>, document_lcid: Option<u32>) {
     let start = out.len();
-    append_block_body(out, b);
+    append_block_body(out, b, marker);
     // Every paragraph says its language (\langN after its \pard): its own,
     // else the document's. Relying on the group to end a foreign paragraph's
     // language isn't enough - RichEdit carried it into the next paragraph.
@@ -207,7 +208,7 @@ fn append_block(out: &mut String, b: &Block, document_lcid: Option<u32>) {
     }
 }
 
-fn append_block_body(out: &mut String, b: &Block) {
+fn append_block_body(out: &mut String, b: &Block, marker: Option<&str>) {
     match b.block_kind {
         BlockType::Heading => {
             let s_idx = b.level;
@@ -228,8 +229,12 @@ fn append_block_body(out: &mut String, b: &Block) {
             out.push_str("\\par}\n");
         }
         BlockType::List => {
-            out.push_str(r"{\pard\s0\li360");
-            out.push_str(if b.is_ordered { r"\ql " } else { r" \bullet " });
+            // The marker is written as text with a hanging indent: a reader sees "1." or a bullet the
+            // same way in every program, and none of RTF's list tables is needed for that.
+            let left = 360 * (b.level.clamp(1, 9) + 1);
+            out.push_str(&format!(r"{{\pard\s0\li{left}\fi-360\tx{left} "));
+            out.push_str(&escape_rtf(marker.unwrap_or("\u{2022}")));
+            out.push_str(r"\tab ");
             append_runs(out, &b.runs, false, false);
             out.push_str("\\par}\n");
         }

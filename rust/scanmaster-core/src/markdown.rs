@@ -38,8 +38,21 @@ pub fn export_markdown(doc: &Document) -> String {
             out.push_str("---\n\n");
         }
         first = false;
+        let mut lists = ListState::default();
         for block in &page.blocks {
-            append_block(&mut out, block);
+            if block.block_kind == BlockType::List {
+                lists.item(&mut out, block);
+            } else {
+                if lists.open() {
+                    // The list ends; the next block must not read as one more line of its last item.
+                    out.push('\n');
+                    lists = ListState::default();
+                }
+                append_block(&mut out, block);
+            }
+        }
+        if lists.open() {
+            out.push('\n');
         }
     }
     MARKS.with(|m| *m.borrow_mut() = Marks::default());
@@ -112,6 +125,43 @@ fn mark_run(r: &Run, mut t: String) -> String {
         }
     });
     t
+}
+
+/// The lists being written: for each open nesting level, how far its items' text is indented
+/// (the width of its parent's marker), whether it is numbered, and the number of its next item.
+#[derive(Default)]
+struct ListState {
+    levels: Vec<(usize, bool, i32)>,
+}
+
+impl ListState {
+    fn open(&self) -> bool {
+        !self.levels.is_empty()
+    }
+
+    fn item(&mut self, out: &mut String, b: &Block) {
+        let depth = (b.level.max(1) as usize).min(self.levels.len() + 1);
+        self.levels.truncate(depth);
+        let indent: usize = if depth > 1 { self.levels[depth - 2].0 } else { 0 };
+        let ordered = b.is_ordered;
+        let number = match self.levels.get(depth - 1) {
+            Some(&(_, was_ordered, next)) if was_ordered == ordered => next,
+            _ => b.list_start.max(0),
+        };
+        let marker = if ordered { format!("{number}.") } else { "-".to_string() };
+        let width = indent + marker.len() + 1;
+        let entry = (width, ordered, number + 1);
+        if self.levels.len() == depth {
+            self.levels[depth - 1] = entry;
+        } else {
+            self.levels.push(entry);
+        }
+        out.push_str(&" ".repeat(indent));
+        out.push_str(&marker);
+        out.push(' ');
+        out.push_str(&rendered_inline_escaped(&b.runs));
+        out.push('\n');
+    }
 }
 
 fn append_block(out: &mut String, b: &Block) {

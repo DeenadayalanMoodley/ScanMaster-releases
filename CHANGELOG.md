@@ -5,6 +5,23 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.70.0] - 2026-12-09
+
+### Fixed
+
+- **Bullets became a numbered list in Word.** A Markdown (or any other) bullet list saved to .docx had no list definition at all, so Word showed every list as numbered. Word files now carry real numbering definitions: bullets are bullets, numbered lists are numbered (1. a. i. and their capitals), a list keeps its start number, and a list inside a list keeps its level. Lists in table cells are kept too.
+- **Word files are read for their lists.** Bullet and numbered lists in a .docx now open as lists (with their level, numbering style and start number); before, every list item opened as a plain paragraph. This includes Word's own List Bullet and List Number styles.
+- **Nested lists in the editor.** A list inside a list was shown, and saved, as one flat list; the editor now opens it nested and saves it nested, with its numbering style (a. b. c., i. ii. iii.) and its start number.
+- **Markdown export** now writes nested lists indented, numbered lists from their start number, and a blank line after a list, so the paragraph after it is no longer taken for part of the last item.
+- **HTML and EPUB** keep a list's numbering style and start number (type and start), and a numbered list followed by a lettered one is two lists.
+- **Plain text and RTF** write the bullet or number in front of each list item (RTF items had no marker at all when numbered).
+- Word paragraphs are now written with their properties in the order Word's schema asks for.
+
+### Not done
+
+- RTF files are still opened as plain text, so their formatting is lost on opening; a real RTF reader is the next piece of this work.
+- Markdown task-list boxes (`- [ ]`) open as plain bullets: the box is dropped.
+
 ## [2.69.0] - 2026-12-09
 
 ### Added
