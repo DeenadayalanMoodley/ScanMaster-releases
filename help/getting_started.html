@@ -131,11 +131,18 @@ Advanced</strong>; the copies already made are then removed.</p>
   <li><kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd> — move to the next / previous open tab.</li>
   <li><kbd>Ctrl+W</kbd> — close the current tab.</li>
 </ul>
-<p>Scan Master can open many file types, including Word (.docx), OpenDocument (.odt), EPUB, HTML, plain text, RTF, Markdown,
-and PDF — and, with the free Docling add-on, PowerPoint (.pptx) and Excel (.xlsx, .xls). Kindle books without DRM (.mobi, .azw3, .azw, .prc) open too. Protected Kindle books and the newer .kfx format can't be opened: convert those to EPUB first,
-for example with Calibre. Use
-<strong>File &rsaquo; Save As</strong> to save to those formats too (except PowerPoint, Excel and Kindle,
-which can only be opened).</p>
+<p>Scan Master can open many file types: Word (.docx and the older .doc), OpenDocument (.odt), EPUB, HTML, plain
+text, RTF, Markdown, PDF, compiled help (.chm), DAISY books &mdash; and, with the free Docling add-on, PowerPoint (.pptx)
+and Excel (.xlsx, .xls). Kindle books without DRM (.mobi, .azw3, .azw, .prc) open too. Protected Kindle books and the newer
+.kfx format can't be opened: convert those to EPUB first, for example with Calibre. Use
+<strong>File &rsaquo; Save As</strong> to save in another format (PowerPoint, Excel, CHM, Kindle and .doc can only be opened;
+save those as .docx or another format).</p>
+<p>From an old Word document (.doc, Word 97 to 2003) you get the text with its headings, lists (shown as bullets),
+tables, bold, italic, underline, links, footnotes and page breaks, but not pictures or other looks. To keep those, save it
+as .docx in Word and open that. A .doc from before Word 97, or one protected with a password, cannot be opened, and you
+are told why.</p>
+<p>Text, web page and Markdown files do not have to be UTF-8: Scan Master reads UTF-16 (Notepad&rsquo;s
+&ldquo;Unicode&rdquo;), the encoding a web page names for itself, and otherwise your computer&rsquo;s own code page.</p>
 <p>Very large files are refused with a message that says how big they are: more than 512 MB for plain text,
 HTML, Markdown and RTF, or 2 GB for other kinds. A book with more than 500,000 paragraphs is refused too.</p>
 <p>If a command ever runs into a fault inside Scan Master, you are told that it was stopped and your
