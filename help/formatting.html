@@ -157,17 +157,39 @@ Character styles are kept when you save as a Scan Master document (.smdx), Word 
 </ol>
 <p>A list keeps its kind when you save it: a bullet list is saved as bullets and a numbered list as numbers
 (1. 2. 3., a. b. c., or i. ii. iii.), starting at the number it started at, and a list inside a list keeps its
-level. This holds in .smdx, Word (.docx), HTML, EPUB and Markdown. Plain text (.txt) and
-RTF have no list of their own, so each item is written with its bullet or number in front of it, indented
+level. This holds in .smdx, Word (.docx), OpenDocument (.odt), RTF, HTML, EPUB and Markdown. Plain text (.txt)
+has no lists of its own, so each item is written with its bullet or number in front of it, indented
 by level. Markdown cannot say a list is lettered or in Roman numerals, so those come back as plain numbers.</p>
 
 <h2 id="what-each-format-keeps">What each file format keeps</h2>
-<p>Scan Master document (.smdx), Word (.docx), HTML and EPUB keep headings, lists, bold, italic, underline, strikethrough, super and subscript, links, tables, pictures with their descriptions, footnotes, page breaks, named and character styles, alignment, indentation, spacing and equations. Word also keeps headers and footers; HTML and EPUB do not have page headers and footers, so they are left out.</p>
-<p>Markdown keeps the same, except that it has no place for comments, headers and footers, or the picture itself (the description and its position are kept, not the image file), and lettered or Roman-numeral lists come back as numbered lists. Plain text keeps the words, list markers and page breaks only.</p>
+<p>A document you open and save keeps its fonts, sizes, colours, highlight, links, footnotes, indentation,
+spacing and alignment, as far as the format you save in can hold them.</p>
+<ul>
+  <li><strong>Scan Master document (.smdx), Word (.docx), OpenDocument (.odt) and RTF</strong> keep headings,
+      lists, bold, italic, underline, strikethrough, super and subscript, fonts, colours, highlight, links,
+      bookmarks, tables, pictures with their descriptions, footnotes, comments, page breaks, headers and
+      footers, named and character styles, alignment, indentation, spacing, languages and equations. ODT and
+      RTF are read and written by Scan Master itself; no other program is needed.</li>
+  <li><strong>HTML and EPUB</strong> keep the same, except page headers and footers, which a web page does
+      not have.</li>
+  <li><strong>Markdown</strong> keeps the same, except comments, headers and footers, and the picture file
+      itself (its description and position are kept). Lettered and Roman-numeral lists come back as numbered
+      lists. A task-list box (<code>- [x]</code> or <code>- [ ]</code>) opens as an item starting with a
+      ticked or empty ballot box (&#9746; or &#9744;), and is saved as a task box again.</li>
+  <li><strong>Tagged PDF</strong> keeps headings, lists, tables, pictures with their descriptions, footnotes,
+      equations, colours, highlight and links, which can be followed and are announced as links. It is for
+      reading and printing: opening a PDF again brings back its text, not its formatting.</li>
+  <li><strong>DAISY</strong> books keep structure (headings, lists, tables, pictures, links, quotes, code),
+      not looks such as fonts and colours.</li>
+  <li><strong>Plain text</strong> keeps the words, list markers and page breaks, and writes where each link
+      leads in angle brackets after its words.</li>
+</ul>
 <p>Of the links in a document, only web (http, https), email and telephone links, and links within the
 document, are written into exported files. A link that would run a program, or open a file on this computer
 or the network, is left out; its words stay.</p>
-<p>Fonts, sizes, colours, highlight, indentation and line spacing are not yet carried by the editor, so a document you open and save from the editor loses them even in formats that could hold them.</p>
+<p>The editor draws headings and links in its own way, and a display setting such as
+<strong>View &rsaquo; Accessibility Template</strong> changes only what you see: neither is written into your
+file.</p>
 
 <h2 id="tables">Tables</h2>
 <ol>
@@ -328,7 +350,7 @@ Monthly figures.&rdquo;). A table with neither says nothing extra, and your scre
 <p>The title, description and first-column setting are saved in Scan Master documents (.smdx), Word (.docx; the table
 caption, description and first-column look), HTML and EPUB (a <code>&lt;caption&gt;</code>, the description as the table&rsquo;s
 <code>title</code>, and <code>&lt;th scope=&quot;row&quot;&gt;</code> cells), DAISY (a caption and the table&rsquo;s summary) and
-tagged PDF (the table&rsquo;s summary, and row-header cells). They are read back from HTML, EPUB, Word and Scan Master files.
+tagged PDF (the table&rsquo;s summary, and row-header cells). OpenDocument (.odt) keeps them too. They are read back from HTML, EPUB, Word, ODT and Scan Master files.
 RTF and Markdown have no place for them, so they are left out there.</p>
 <h3 id="table-look">Column widths, alignment, borders and shading</h3>
 <p><strong>Table &rsaquo; Look and Size</strong> has these, for the table the cursor is in:</p>
@@ -344,11 +366,11 @@ narrower than the page).</li>
 <li><strong>Shading&hellip;</strong> gives the selected cells a background colour from a short list, or takes it off.</li>
 </ul>
 <p>Alignment and borders are also in <strong>Table Property Settings</strong>. All of them are saved in Scan Master documents (.smdx),
-Word (.docx), HTML and EPUB, and read back from them; RTF is written with the column widths and the alignment (not the borders
-or shading), and DAISY, tagged PDF and Markdown leave them out. Row heights are not offered: the editor cannot hold a set row
+Word (.docx), OpenDocument (.odt), HTML and EPUB, and read back from them; RTF keeps the column widths, centring and shading
+(not the no-borders setting), and DAISY, tagged PDF and Markdown leave them out. Row heights are not offered: the editor cannot hold a set row
 height, so a row is always as tall as its text. Shading is a visual cue only: nothing says it aloud.</p>
-<p><strong>Merged cells in other formats.</strong> Word, HTML, EPUB and Scan Master files keep merged cells and read them back.
-RTF is written with merged cells (Word reads them), and so are DAISY and tagged PDF (a cell tagged as reaching so many columns or
+<p><strong>Merged cells in other formats.</strong> Word, OpenDocument, RTF, HTML, EPUB and Scan Master files keep merged cells and read them back.
+DAISY and tagged PDF are written with merged cells too (a cell tagged as reaching so many columns or
 rows; in a tagged PDF a cell merged down is drawn one row tall). Markdown has no merged cells: the text stays in the cell where the
 merge starts and the cells it covers are written empty, so the columns still line up.</p>
 
@@ -378,7 +400,7 @@ between cells says the row and column (and the column header). <kbd>Ctrl+Alt+arr
 right, up and down by cell and say the cell (&ldquo;Edge of table&rdquo; at an edge), as NVDA&rsquo;s table
 commands do in Word; in a table they take the place of Speech &rsaquo; Previous / Next Word. You hear an earcon where a table
 starts and ends. Header rows are kept when you save in Scan Master&rsquo;s own format, Word, web page,
-EPUB and RTF, and read from Word documents and web pages.</p>
+OpenDocument and RTF, and read from Word, OpenDocument and RTF documents and web pages.</p>
 
 <h2 id="footnotes-and-endnotes">Footnotes and endnotes</h2>
 <ol>
@@ -525,9 +547,10 @@ on every arrow key, and the cursor does not move while an equation is explored, 
   <li>Equations are kept when you save as a Scan Master document (.smdx, as MathML elements in the
       MathML namespace), a Word document (as Word
       equations, Office Math), HTML or EPUB (as MathML, which browsers, e-book readers and screen readers understand)
-      and Markdown (as LaTeX). In a PDF an equation is tagged as a formula, with how MathCAT speaks it as
-      its description, so screen readers read it properly (as PDF/UA requires). In plain text and RTF an
-      equation is written as its one-line text.</li>
+      and Markdown (as LaTeX), and OpenDocument (as formula objects). In a PDF an equation is tagged as a formula, with how MathCAT speaks it as
+      its description, so screen readers read it properly (as PDF/UA requires). In plain text an
+      equation is written as its one-line text, as other programs show it in RTF (Scan Master reads the
+      equation back from RTF).</li>
   <li>Word shows an equation in one of two formats: <em>professional</em> (built up, with a real fraction bar,
       root sign and so on) or <em>linear</em> (the same equation as text, such as <code>x=(-b&plusmn;&radic;(b^2-4ac))/2a</code>,
       Word's own UnicodeMath). ScanMaster writes professional equations by default. To write them linear instead,

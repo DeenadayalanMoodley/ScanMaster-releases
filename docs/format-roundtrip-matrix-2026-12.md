@@ -1,4 +1,4 @@
-# Format round-trip matrix, 2026-12 (version 2.71.0)
+# Format round-trip matrix, 2026-12 (version 2.73.0)
 
 Every cell is a real test: `rust/scanmaster-core/tests/format_roundtrip_matrix.rs` builds a small
 document that uses the feature, writes it in the format, reads it back, and compares what the
@@ -9,58 +9,67 @@ Word XML is inspected there (numbering.xml, `w:numPr`).
 
 ## Matrix (core: what the file formats hold)
 
-| feature | smdx | docx | html | epub | markdown |
-|---|---|---|---|---|---|
-| headings 1-6 | kept | kept | kept | kept | kept |
-| bullets, numbered (start, nesting, mixed) | kept | kept | kept | kept | kept (letters and Roman become numbers) |
-| bold italic underline strike | kept | kept | kept | kept | kept |
-| superscript subscript | kept | kept | kept | kept | kept |
-| font, size, colour, highlight | kept | kept | kept | kept | kept |
-| links, bookmarks | kept | kept | kept | kept | kept |
-| block quote, code block, inline monospace | kept | kept | kept | kept | kept |
-| table with header row | kept | kept | kept | kept | kept |
-| image with alt text | kept | kept | kept | kept | alt text and place kept; the picture itself is not inside the .md file |
-| footnotes and endnotes | kept | kept | kept | kept | kept |
-| page breaks | kept | kept | kept | kept | kept |
-| headers and footers | kept | kept | **lost** | **lost** | **lost** |
-| named paragraph style, character style | kept | kept | kept | kept | kept |
-| alignment, indentation, line and paragraph spacing | kept | kept | kept | kept | kept |
-| language marks | kept | kept | kept | kept | kept |
-| comments | kept | kept | kept | kept | **lost** |
-| equations | kept | kept | kept | kept | kept |
-| title and author | kept | kept | kept | kept | kept |
+| feature | smdx | docx | html | epub | markdown | rtf | odt | daisy3 | daisy202 |
+|---|---|---|---|---|---|---|---|---|---|
+| headings 1-6 | kept | kept | kept | kept | kept | kept | kept | kept | kept |
+| bold italic underline strike | kept | kept | kept | kept | kept | kept | kept | **lost** | kept |
+| superscript subscript | kept | kept | kept | kept | kept | kept | kept | kept | kept |
+| font, size, colour, highlight | kept | kept | kept | kept | kept | kept | kept | **lost** | kept |
+| links | kept | kept | kept | kept | kept | kept | kept | kept | kept |
+| bookmarks | kept | kept | kept | kept | kept | kept | kept | **lost** | kept |
+| block quote | kept | kept | kept | kept | kept | kept | kept | kept | kept |
+| code block | kept | kept | kept | kept | kept | kept | kept | kept | kept |
+| inline monospace | kept | kept | kept | kept | kept | kept | kept | **lost** | kept |
+| table with header row | kept | kept | kept | kept | kept | kept | kept | kept | kept |
+| image with alt text | kept | kept | kept | kept | **lost** | kept | kept | kept | kept |
+| footnotes | kept | kept | kept | kept | kept | kept | kept | kept | **lost** |
+| page breaks | kept | kept | kept | kept | kept | kept | kept | **lost** | **lost** |
+| headers and footers | kept | kept | **lost** | **lost** | **lost** | kept | kept | **lost** | **lost** |
+| named paragraph style | kept | kept | kept | kept | kept | kept | kept | **lost** | kept |
+| character style | kept | kept | kept | kept | kept | kept | kept | **lost** | kept |
+| alignment | kept | kept | kept | kept | kept | kept | kept | **lost** | kept |
+| indentation | kept | kept | kept | kept | kept | kept | kept | **lost** | kept |
+| line and paragraph spacing | kept | kept | kept | kept | kept | kept | kept | **lost** | kept |
+| language marks | kept | kept | kept | kept | kept | kept | kept | kept | kept |
+| comments | kept | kept | kept | kept | **lost** | kept | kept | **lost** | **lost** |
+| equations | kept | kept | kept | kept | kept | kept | kept | kept | kept |
+| title and author | kept | kept | kept | kept | kept | kept | kept | kept | kept |
 
-Plain text (.txt) holds text only, with list markers and page breaks (form feed). RTF is written
-with lists, tables, formatting and headers; it is opened through the Windows rich-edit control, which
-returns plain text (see "Not done").
+Lists (bullets, numbered, start numbers, nesting, mixed) are kept in every format above; Markdown
+writes lettered and Roman lists as numbers. Markdown's "image lost" cell is the picture's bytes: its
+alt text and place are kept.
+
+Tagged PDF is an output only. It carries headings, lists, tables, pictures with alt text, links
+(clickable, tagged as links), footnotes, equations with their spoken text, colours and highlight.
+
+Plain text (.txt) holds the words, list markers, page breaks (form feed) and link addresses in
+angle brackets after the linked words.
+
+## The editor (open, then save)
+
+`scripts/editor-roundtrip-test.ps1` loads a document into the real Qt editor and reads back what a
+save would write. Fonts, sizes, colours, highlight, links, footnote markers, indents, spacing,
+alignment, block quotes, code blocks, lists, tables and task boxes survive, as does formatting
+applied in the editor and copied and pasted text.
 
 ## Inherent losses (the format has no place for it)
 
-- **Markdown**: no headers/footers, comments, picture bytes, fonts, colours, spacing, lettered or
-  Roman lists. Fonts, sizes, colours, highlight, indent and spacing are written as inline HTML where
-  Markdown allows it, and read back.
+- **Markdown**: no headers/footers, comments, picture bytes, lettered or Roman lists.
 - **HTML and EPUB**: no page headers or footers (they belong to printed pages).
-- **Plain text**: everything except the words, list markers and page breaks.
+- **DAISY**: structure, not looks. DTBook (DAISY 3) has no underline, strike-through, fonts, colours,
+  alignment or spacing; DAISY 2.02 reads notes back as ordinary text.
+- **Plain text**: everything except what is listed above.
 
-## Fixed in 2.71.0
+## History
 
-- **Word (.docx)**: fonts, sizes, colours and highlight; block quote and code block styles; line
-  spacing; pictures embedded (with alt text) instead of a text stand-in; footnotes and endnotes
-  read back; headers and footers (default, first page, even pages) with page size and margins;
-  character and paragraph style names ("Speaker 1") instead of ids; run properties in schema order.
-- **HTML and EPUB**: fonts, colours, highlight, language, indentation, spacing, alignment, page
-  breaks, footnotes, title and author kept.
-- **Markdown**: front matter (title, author), page breaks, footnotes, images, inline formatting.
-- **Plain text**: page breaks as form feeds; list markers.
-- **Qt editor**: nested lists.
+- 2.71.0: Word, HTML, EPUB, Markdown and plain text losses fixed; nested lists in the editor.
+- 2.73.0: the editor keeps character and paragraph formatting; RTF is read and written by a real
+  reader and writer; ODT is read and written by ScanMaster itself (Pandoc lost most of it); links
+  and colours in tagged PDF; block quotes and code blocks in DAISY; Markdown task boxes.
 
-## Not done (known gaps, next releases)
+## Not checked
 
-- **The editor does not carry fonts, sizes, colours, highlight, indentation or spacing.** A document
-  opened and saved from the editor loses those, whatever the file format can hold. Core formats
-  keep them when written from a document that has them (imports, conversions, scripted use).
-- **RTF is opened as plain text.** A real RTF reader is the next piece.
-- Tagged PDF, DAISY and ODT were not audited in this round.
-- Markdown task-list boxes open as plain bullets.
-- Not verified with a screen reader or in Microsoft Word: the Word files were checked by their XML
-  and by reading them back with our own reader.
+- Not heard with a screen reader. RTF and ODT were checked by opening them in Microsoft Word and by
+  reading Word's own re-saved copies; LibreOffice was not available.
+- Pasting from another program into the editor keeps the formatting Qt takes from the clipboard;
+  this was tested only with text copied inside the editor.
