@@ -513,6 +513,14 @@ impl<'a> Converter<'a> {
         let p = element("p", attrs, children_of(el).to_vec());
         let mut out = Vec::new();
         html::parse_element(&p, &mut out);
+        // A paragraph that is all <code> is a code block (how the writer writes one).
+        let content: Vec<&HtmlNode> = children_of(el).iter().filter(|c| !matches!(c, HtmlNode::Text(t) if t.trim().is_empty())).collect();
+        if matches!(content.as_slice(), [only] if name_of(only) == "code") {
+            for b in &mut out {
+                b.block_kind = BlockType::Code;
+                b.runs.iter_mut().for_each(|r| r.font_face = None);
+            }
+        }
         self.blocks.append(&mut out);
     }
 
@@ -1499,7 +1507,8 @@ impl<'a> DtbWriter<'a> {
     /// Paragraph-like blocks by style; returns how many blocks were used (groups take several).
     fn styled(&mut self, blocks: &[&Block]) -> usize {
         let b = blocks[0];
-        let style = b.style.as_str();
+        // A quotation is one by its kind as much as by its style.
+        let style = if b.block_kind == BlockType::Quote { "Quote" } else { b.style.as_str() };
         let same = |s: &[&str]| blocks.iter().take_while(|x| s.contains(&x.style.as_str()) && x.block_kind != BlockType::Image && x.block_kind != BlockType::Table).count();
         match style {
             "Quote" => {

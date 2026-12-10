@@ -4,7 +4,7 @@
 //! `target/format-roundtrip-matrix.md`); the test fails when a cell is not what `EXPECT_LOST`
 //! says, so a loss cannot creep in and a fix has to be recorded.
 //!
-//! Formats: smdx, docx, html, epub, markdown, rtf.
+//! Formats: smdx, docx, html, epub, markdown, rtf, DAISY 3, DAISY 2.02.
 
 use std::collections::BTreeMap;
 
@@ -282,6 +282,16 @@ fn features() -> Vec<Feature> {
     ]
 }
 
+/// A book's files held in memory.
+struct Files(Vec<(String, Vec<u8>)>);
+
+impl daisy::BookFiles for Files {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        let want = daisy::normalize(path);
+        self.0.iter().find(|(n, _)| n.eq_ignore_ascii_case(&want)).map(|(_, b)| b.clone())
+    }
+}
+
 type Roundtrip = fn(&Document) -> Result<Document, String>;
 
 fn formats() -> Vec<(&'static str, Roundtrip)> {
@@ -296,6 +306,22 @@ fn formats() -> Vec<(&'static str, Roundtrip)> {
         ("epub", |d| epub::read_epub(&epub::write_epub(d).map_err(|e| e.to_string())?, "T").map_err(|e| e.to_string())),
         ("markdown", |d| Ok(markdown::import_markdown(&markdown::export_markdown(d), "T"))),
         ("rtf", |d| Ok(rtf_read::import_rtf(rtf::export_rtf(d).as_bytes(), "T"))),
+        ("daisy3", |d| {
+            let files = Files(daisy::export_daisy3_fileset(d, "book", "id1")?);
+            let opf = files.0.iter().find(|(n, _)| n.ends_with(".opf")).ok_or("no package")?.0.clone();
+            let mut back = daisy::import_package(&files, &opf, "T")?;
+            // A DTBook always opens with its title (<doctitle>), which a reader hears first.
+            if let Some(page) = back.pages.first_mut() {
+                if page.blocks.first().is_some_and(|b| text_of(b) == back.metadata.title) {
+                    page.blocks.remove(0);
+                }
+            }
+            Ok(back)
+        }),
+        ("daisy202", |d| {
+            let files = Files(daisy::export_daisy202_text(d, "id1"));
+            daisy::import_daisy202(&files, "ncc.html", "T")
+        }),
     ]
 }
 
@@ -308,6 +334,25 @@ const EXPECT_LOST: &[(&str, &str)] = &[
     ("markdown", "headers and footers"),
     ("html", "headers and footers"),
     ("epub", "headers and footers"),
+    // DAISY books carry structure, not looks: DTBook has no underline, strike-through, fonts,
+    // colours or alignment, and a book's pages are its print page numbers, not breaks.
+    ("daisy3", "bold italic underline strike"),
+    ("daisy3", "font, size, colour, highlight"),
+    ("daisy3", "bookmarks"),
+    ("daisy3", "inline monospace"),
+    ("daisy3", "page breaks"),
+    ("daisy3", "headers and footers"),
+    ("daisy3", "named paragraph style"),
+    ("daisy3", "character style"),
+    ("daisy3", "alignment"),
+    ("daisy3", "indentation"),
+    ("daisy3", "line and paragraph spacing"),
+    ("daisy3", "comments"),
+    // DAISY 2.02: notes are read back as ordinary text; no pages, headers or comments.
+    ("daisy202", "footnotes"),
+    ("daisy202", "page breaks"),
+    ("daisy202", "headers and footers"),
+    ("daisy202", "comments"),
 ];
 
 #[test]
