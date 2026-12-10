@@ -191,3 +191,40 @@ fn plain_text_and_rtf_show_markers_and_numbers() {
     assert!(rtf.contains(r"7.\tab {seven}"), "{rtf}");
     assert!(rtf.contains(r"b.\tab {b}"), "{rtf}");
 }
+
+#[test]
+fn odt_keeps_lists() {
+    let back = odt::read_odt(&odt::write_odt(&lists_doc()).expect("write"), "x").expect("read");
+    assert_eq!(sig(&back), expected());
+}
+
+/// Merged cells, shading, widths, a title and the table's alignment through ODT.
+#[test]
+fn odt_keeps_table_properties() {
+    let cell = |t: &str| vec![para(t)];
+    let table = Block {
+        block_kind: BlockType::Table,
+        table_rows: Some(vec![vec![cell("A"), cell("B"), cell("C")], vec![cell("tall"), cell("wide")], vec![cell("x"), cell("y")]]),
+        table_cells: Some(vec![
+            vec![CellProps::default(), CellProps { shade: "FF0000".into(), ..Default::default() }, CellProps { valign: "bottom".into(), ..Default::default() }],
+            vec![CellProps { row_span: 2, ..Default::default() }, CellProps { col_span: 2, ..Default::default() }],
+            vec![CellProps::default(), CellProps::default()],
+        ]),
+        table_header_rows: 1,
+        table_title: Some("Title".into()),
+        table_description: Some("Description".into()),
+        table_first_column_header: true,
+        table_col_widths: Some(vec![1440, 2880, 0]),
+        table_align: Some("center".into()),
+        table_no_borders: true,
+        ..Default::default()
+    };
+    let doc = Document { pages: vec![Page { number: 1, blocks: vec![table.clone()], ..Default::default() }], ..Default::default() };
+    let back = odt::read_odt(&odt::write_odt(&doc).expect("write"), "x").expect("read");
+    let got = &back.pages[0].blocks[0];
+    let words = |b: &Block| b.table_rows.as_ref().unwrap().iter().map(|r| r.iter().map(|c| c.iter().flat_map(|b| &b.runs).map(|r| r.text.as_str()).collect::<String>()).collect::<Vec<_>>()).collect::<Vec<_>>();
+    assert_eq!(words(got), words(&table));
+    assert_eq!(got.table_cells, table.table_cells);
+    assert_eq!((got.table_header_rows, &got.table_title, &got.table_description), (1, &table.table_title, &table.table_description));
+    assert_eq!((got.table_first_column_header, &got.table_col_widths, &got.table_align, got.table_no_borders), (true, &table.table_col_widths, &table.table_align, true));
+}

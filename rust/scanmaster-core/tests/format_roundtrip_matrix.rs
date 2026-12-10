@@ -4,7 +4,7 @@
 //! `target/format-roundtrip-matrix.md`); the test fails when a cell is not what `EXPECT_LOST`
 //! says, so a loss cannot creep in and a fix has to be recorded.
 //!
-//! Formats: smdx, docx, html, epub, markdown, rtf, DAISY 3, DAISY 2.02.
+//! Formats: smdx, docx, html, epub, markdown, rtf, odt, DAISY 3, DAISY 2.02.
 
 use std::collections::BTreeMap;
 
@@ -306,6 +306,7 @@ fn formats() -> Vec<(&'static str, Roundtrip)> {
         ("epub", |d| epub::read_epub(&epub::write_epub(d).map_err(|e| e.to_string())?, "T").map_err(|e| e.to_string())),
         ("markdown", |d| Ok(markdown::import_markdown(&markdown::export_markdown(d), "T"))),
         ("rtf", |d| Ok(rtf_read::import_rtf(rtf::export_rtf(d).as_bytes(), "T"))),
+        ("odt", |d| odt::read_odt(&odt::write_odt(d)?, "T")),
         ("daisy3", |d| {
             let files = Files(daisy::export_daisy3_fileset(d, "book", "id1")?);
             let opf = files.0.iter().find(|(n, _)| n.ends_with(".opf")).ok_or("no package")?.0.clone();

@@ -43,6 +43,7 @@ pub mod logging;
 pub mod markdown;
 pub mod mobi;
 pub mod ocr;
+pub mod odt;
 pub mod pdf;
 pub mod tagged_pdf;
 pub mod talking_book;

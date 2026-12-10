@@ -5465,7 +5465,11 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
             scanmaster_core::mobi::read_mobi(&bytes, &title)
         }
-        FileFormat::Odt | FileFormat::Doc => pandoc::import_via_pandoc(path, &title).map_err(|e| format!("failed to parse: {e}")),
+        FileFormat::Odt => {
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            scanmaster_core::odt::read_odt(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
+        }
+        FileFormat::Doc => pandoc::import_via_pandoc(path, &title).map_err(|e| format!("failed to parse: {e}")),
         FileFormat::Pdf => {
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
             scanmaster_core::pdf::import_pdf(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
@@ -8464,7 +8468,7 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
         FileFormat::Daisy => return Err("a DAISY 3 or NIMAS book is several files; save it with File > Save As".to_string()),
         FileFormat::DaisyNcc => return Err("a DAISY 2.02 book is several files; save it with File > Save As".to_string()),
         FileFormat::Kindle => return Err("saving as a Kindle book is not supported (import-only format); use Save As, e.g. EPUB".to_string()),
-        FileFormat::Odt => pandoc::export_odt_via_pandoc(doc).map_err(|e| format!("failed to encode .odt: {e}"))?,
+        FileFormat::Odt => scanmaster_core::odt::write_odt(doc).map_err(|e| format!("failed to encode .odt: {e}"))?,
         FileFormat::Doc => return Err("doc export is not supported (import-only format)".to_string()),
         FileFormat::Pdf => encode_tagged_pdf(doc)?,
         FileFormat::Smdx => scanmaster_core::smdx::write_smdx(doc).map_err(|e| format!("failed to encode .smdx: {e}"))?,
