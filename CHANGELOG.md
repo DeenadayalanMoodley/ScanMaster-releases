@@ -5,6 +5,22 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.76.0] - 2026-12-10
+
+### NIMAS books ready for the NIMAC
+
+- **File > NIMAS Book Details**: a new window for what the NIMAC has to be told (editors, illustrators, subjects, publication and copyright years, edition, grade levels, content type, series, front and back matter, and more), kept with the document. "Check what is missing" lists what is left. Title, authors, publisher, ISBN and language are the same ones as in Document Properties.
+- **Saving a NIMAS book** now says exactly what is missing, and when nothing is, makes the zip to send, named with the ISBN (`9783161484100NIMAS.zip`).
+- **The package file** carries the NIMAC's metadata and its required rights statement.
+- **The text** is split into front matter, body and back matter, with a page number for every page (i, ii in the front matter), an empty head and no style sheet. Comments, headers, footers and style definitions are not part of a NIMAS book: keep an .smdx copy.
+- **Equations** get a picture of each one, as NIMAS asks, beside the MathML.
+- **Pictures** are named by page, and those below 300 dots per inch or without alternative text are reported.
+- **Accessibility Check** has a new choice, "NIMAS book for the NIMAC".
+
+Not checked: the NIMAC's Validation Wizard (given only to NIMAC users) has not been run on these books, and the new window has not been tried with a screen reader.
+
+---
+
 ## [2.75.0] - 2026-12-10
 
 ### Fixed: DAISY, web pages, EPUB and Markdown keep what the other formats do
