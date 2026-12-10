@@ -153,10 +153,7 @@ const ID_FILE_EXIT: usize = 1001;
 const ID_TB_OPEN: usize = 2001;
 const ID_TB_SAVE: usize = 2002;
 
-// File menu (matches legacy/ScanMaster.App/MainWindow.xaml's File menu, structural
-// items only - most have no handler yet since they need document I/O
-// (SmdxReader/Writer, dialogs) this spike doesn't have. Exit is the one
-// already-working exception, wired since Phase 0 step 1.
+// File menu command ids.
 const ID_FILE_NEW: usize = 1010;
 const ID_FILE_OPEN: usize = 1011;
 const ID_FILE_CLOSE_TAB: usize = 1012;
@@ -178,12 +175,7 @@ const ID_FILE_RECENT_BASE: usize = 1960;
 const ID_FILE_RECENT_MAX: usize = 20;
 const ID_FILE_RECENT_EMPTY: usize = 1980;
 
-// Edit menu. Undo/Redo/Cut/Copy/Paste/Select All are REAL - wired to
-// `EditorBridge` async calls via the `BRIDGE` thread_local in `wndproc`
-// (see there), not just menu-shell placeholders. The rest are structural
-// only (Find/Replace/Go To need dialogs; Paste Plain/Paste Special/the
-// page-range Selection submenu items need document-model plumbing this
-// spike doesn't have yet).
+// Edit menu command ids.
 const ID_EDIT_UNDO: usize = 1101;
 const ID_EDIT_REDO: usize = 1102;
 const ID_EDIT_CUT: usize = 1103;
@@ -224,19 +216,7 @@ const NATIVE_KEY_LABELS: &[(usize, &str)] = &[
 // `docs/plan-v2.22-phase1-dialogs.md`). The `IDCANCEL = 2` finding that
 // motivated `FR_ID_CLOSE_BTN` lives there too.
 
-// View menu. Standard Toolbar/Status Bar are REAL toggles (this spike
-// genuinely owns those two native controls, via ShowWindow + reflow_layout +
-// a real menu-checkmark flip through the CheckMenuItem/VIEW_MENU
-// plumbing below). Zoom In/Out/Normal Size are REAL, backed by
-// `EditorBridge::set_zoom`. The 5 Accessibility Template items are REAL,
-// each applying a plausible-but-approximate font/size/color combination via
-// `set_whole_document_font_and_color`/`set_background_color` - not a byte-
-// for-byte port of `MainWindow.xaml.cs`'s `ApplyTemplate`, which this spike
-// doesn't have the document-model/style-lookup machinery to replicate yet.
-// Everything else (Formatting Toolbar as a SEPARATE toggle, Page Sidebar,
-// Continuous/Text Only/Image Only/Both, Navigation/Styles Pane panels,
-// Browse Mode, Next/Previous Document) is a structural placeholder - none
-// of those have a real backing feature in this spike yet.
+// View menu command ids.
 const ID_VIEW_STD_TOOLBAR: usize = 1201;
 const ID_VIEW_FMT_TOOLBAR: usize = 1202;
 const ID_VIEW_STATUS_BAR: usize = 1203;
@@ -261,16 +241,12 @@ const ID_VIEW_NEXT_DOCUMENT: usize = 1220;
 const ID_VIEW_PREV_DOCUMENT: usize = 1221;
 // F6/Shift+F6 pane cycling - keyboard-only, no menu entry (matches the C#
 // app's own MainWindow.xaml.cs CyclePane, which is likewise F6-only with no
-// View menu item). See `cycle_pane`.
+// View menu command ids.
 const ID_VIEW_CYCLE_PANE_NEXT: usize = 1222;
 const ID_VIEW_CYCLE_PANE_PREV: usize = 1223;
 const ID_VIEW_READ_STATUS_BAR: usize = 1224;
 
-// Insert menu. Only Page Break is real (an unambiguous, dialog-free action
-// with a direct 1:1 EditorBridge method - `MainWindow.xaml`'s own item has
-// no "…" either, confirming it's not meant to open a dialog). Everything
-// else needs a file picker, an ID-generation scheme, or a dialog this spike
-// doesn't have - honest placeholders, not guessed-at defaults.
+// Insert menu command ids.
 const ID_INSERT_PAGE_BREAK: usize = 1300;
 const ID_INSERT_IMAGE: usize = 1301;
 const ID_INSERT_TABLE: usize = 1302;
@@ -364,18 +340,7 @@ const ID_TABLE_FILL_RIGHT: usize = 1466;
 const ID_TABLE_READ_ROW: usize = 1467; // speak the row / the column (not editor commands)
 const ID_TABLE_READ_COLUMN: usize = 1468;
 
-// Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
-// REAL toggles (read current formatting via `get_selection_formatting`/
-// `get_selection_strikethrough`, flip it, write it back - genuine toggle
-// semantics, matching `EditingCommands.ToggleBold` etc. in the C# XAML, not
-// just an always-true `set_selection_bold(true)`). Change Case (5 items) is
-// REAL, built from `get_selection`/`get_selected_text`/`replace_range` - no
-// dedicated bridge method needed, just composing existing primitives. The
-// Styles submenu's Normal/Heading 1-6 are REAL via
-// `set_selection_heading_level`. Everything else needs a dialog (Font,
-// Paragraph, Bullets, Borders, Tabs, Language, color pickers, Apply Style,
-// Styles manager) or an AI integration (Describe Image) this spike doesn't
-// have - honest placeholders.
+// Format menu command ids.
 const ID_FORMAT_BOLD: usize = 1400;
 const ID_FORMAT_ITALIC: usize = 1401;
 const ID_FORMAT_UNDERLINE: usize = 1402;
@@ -416,15 +381,7 @@ const ID_FORMAT_CHAR_REMOVE: usize = 1445;
 const ID_FORMAT_CHAR_IMAGE_DESCRIPTION: usize = 1446;
 const ID_FORMAT_CHAR_SELECT: usize = 1447;
 
-// Tools menu. Word Count and Sort Lines are REAL, both composed from
-// existing text-op primitives (`get_text_range`/`replace_range`) with no
-// dedicated bridge method needed - Word Count logs the count (no results
-// dialog exists yet to show it in), Sort Lines sorts the WHOLE document's
-// lines (a deliberate simplification - the C# feature operates on the
-// current selection, which needs selection-aware line-boundary logic this
-// pass doesn't build). Spelling/Grammar/Dictionary/Autocorrect/AI Assistant/
-// Clips/Scanner Diagnostics/Plugin Manager/Keyboard Manager/Preferences all
-// need real subsystems (Phase 4/6 territory) - honest placeholders.
+// Tools menu command ids.
 const ID_TOOLS_SPELLING: usize = 1500;
 const ID_TOOLS_GRAMMAR: usize = 1501;
 const ID_TOOLS_DICTIONARY: usize = 1502;
@@ -442,11 +399,7 @@ const ID_TOOLS_PREFERENCES: usize = 1513;
 const ID_TOOLS_AUTOCORRECT_ADD: usize = 1514;
 const ID_TOOLS_DETECT_SPEAKERS: usize = 1515;
 
-// Speech menu. No TTS integration exists in this spike yet at all (Phase 5
-// territory) - every item here is a structural placeholder, none are real.
-// Built anyway (not skipped) because the user asked for this menu
-// specifically; matches this spike's "flag the gap, don't hide it"
-// discipline rather than silently omitting a whole menu.
+// Speech menu command ids.
 const ID_SPEECH_READ_ALL: usize = 1600;
 const ID_SPEECH_READ_FROM_CURSOR: usize = 1601;
 const ID_SPEECH_STOP: usize = 1603;
@@ -496,10 +449,7 @@ const ID_SPEECH_SAVE_AS_AUDIO: usize = 1646;
 const ID_SPEECH_BATCH_AUDIO: usize = 1647;
 const ID_SPEECH_SETTINGS: usize = 1648;
 
-// Help menu. About ScanMaster is REAL (a native MessageBoxW - no
-// EditorBridge/document-model dependency at all, so it's real regardless of
-// what else this spike has). The rest need real files/HTTP this spike
-// doesn't have - honest placeholders.
+// Help menu command ids.
 const ID_HELP_USER_MANUAL: usize = 1700;
 const ID_HELP_QUICK_START: usize = 1701;
 const ID_HELP_KEYBOARD_SHORTCUTS: usize = 1702;
@@ -508,13 +458,7 @@ const ID_HELP_CHECK_UPDATES: usize = 1704;
 const ID_HELP_ABOUT: usize = 1705;
 const ID_HELP_REPORT_BUG: usize = 1706;
 
-// Pages menu. All placeholders - this spike has no multi-page document
-// model (`Document::pages` exists in `scanmaster-core`, but nothing here
-// loads a real multi-page document or tracks "current page"). Go to Page…
-// deliberately reuses `ID_EDIT_GOTO_PAGE`, not a new ID - the C# XAML binds
-// both Edit > Go to Page… and Pages > Go to Page… to the exact same
-// `GoToPageCommand`/accelerator, so this is a faithful port of that reuse,
-// not a corner cut.
+// Pages menu command ids.
 const ID_PAGES_NEXT: usize = 1800;
 const ID_PAGES_PREV: usize = 1801;
 const ID_PAGES_FIRST: usize = 1802;
@@ -540,9 +484,7 @@ const ID_PAGES_MOVE_UP: usize = 1821;
 const ID_PAGES_MOVE_DOWN: usize = 1822;
 const ID_PAGES_REORDER: usize = 1823;
 
-// Scan menu. All placeholders - real scanning needs WIA/TWAIN/ESCL device
-// access (Phase 4 territory, needs real hardware to even spike, per
-// docs/plan-rust-rewrite-feasibility.md's own Phase 0 step 7 gate).
+// Scan menu command ids.
 const ID_SCAN_DOCUMENT: usize = 1900;
 const ID_SCAN_ONLY: usize = 1901;
 const ID_SCAN_AND_RECOGNIZE: usize = 1902;
@@ -556,12 +498,7 @@ const ID_SCAN_OCR_LANGUAGE_MANAGER: usize = 1909;
 const ID_SCAN_OCR_PAGE: usize = 1910;
 const ID_SCAN_OCR_ALL: usize = 1911;
 
-// Review menu. All placeholders - comments/heading-lint are real subsystems
-// (`ScanMaster.Core.Accessibility.HeadingStructureLinter` on the C# side)
-// this spike hasn't ported.
-// 2000s deliberately skipped here - ID_TB_OPEN/ID_TB_SAVE (near the top of
-// this file, 2001/2002) already live there from the Phase 0 toolbar demo;
-// Review gets its own clear block instead of colliding with them.
+// Review menu command ids.
 const ID_REVIEW_INSERT_COMMENT: usize = 2100;
 const ID_REVIEW_NEXT_COMMENT: usize = 2101;
 const ID_REVIEW_PREV_COMMENT: usize = 2102;
@@ -2209,14 +2146,7 @@ unsafe fn append_popup(
     }
 }
 
-/// Builds the Win32 menu bar. File and Edit are now real, structural ports of
-/// `legacy/ScanMaster.App/MainWindow.xaml`'s own File/Edit menus (same items, same
-/// mnemonics, same accelerator text) - Undo/Redo/Cut/Copy/Paste/Select All
-/// are wired to genuine `EditorBridge` calls via `handle_command`, the rest
-/// are honest placeholders (see that function's doc comment). View/Insert/
-/// Format/Tools/Speech/Help are NOT built yet - deliberately not stubbed as
-/// empty popups, which would look broken (an empty Win32 dropdown) rather
-/// than honestly "not started".
+/// The menu bar.
 fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
     use windows::Win32::UI::WindowsAndMessaging::CreateMenu;
     unsafe {
@@ -9401,17 +9331,8 @@ fn show_color_dialog(hwnd: HWND) -> Option<i32> {
     }
 }
 
-/// The old WebView2 bridge harness is no longer needed - the RichEdit
-/// bridge is synchronous and doesn't require a harness. This function is
-/// kept as a no-op stub in case any code still references it.
-#[allow(dead_code)]
-fn run_bridge_harness() {
-    println!("[scanmaster-app] Bridge harness not needed for RichEdit (synchronous COM)");
-}
-
 /// Routes a WM_COMMAND's low-order command ID to either a window action
-/// (Exit) or a real RichEdit bridge call. Menu items with no handler yet
-/// print an honest "not yet implemented" instead of silently doing nothing.
+/// (Exit) or the editor and dialogs.
 pub(crate) fn handle_command(id: usize, hwnd: HWND) {
     use speech_manager::{SpeakUnit, NavDirection};
 
@@ -10847,8 +10768,6 @@ pub(crate) fn insert_scanned_page_image(index: usize, image_bytes: &[u8]) {
 
 /// The panes F6/Shift+F6 cycle between, in on-screen order (top toolbar,
 /// left outline, center editor, right styles pane, bottom status bar).
-/// Mirrors the C# app's `MainWindow.xaml.cs` `CyclePane` pane array, minus
-/// the page sidebar/formatting toolbar this spike hasn't built yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PaneKind {
     Toolbar,

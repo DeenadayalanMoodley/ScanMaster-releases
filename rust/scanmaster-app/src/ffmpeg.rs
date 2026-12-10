@@ -10,8 +10,6 @@
 //! `tools/ffmpeg/ffmpeg.exe`, `tools/ffmpeg.exe`, then bare `ffmpeg` on
 //! `PATH`, rooted at the running executable's own directory.
 
-// Not wired into any menu/command yet - same staging as the other
-// speech/scanning/OCR modules.
 #![allow(dead_code)]
 
 use scanmaster_core::audio_export::AudioFormat;

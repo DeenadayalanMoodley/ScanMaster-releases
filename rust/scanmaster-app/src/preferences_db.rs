@@ -11,8 +11,6 @@
 //! values, and the `enc:v1:` settings-encryption prefix are all
 //! byte-for-byte identical.
 
-// Not wired into any menu/command yet - same staging as the other
-// speech/scanning/OCR modules.
 #![allow(dead_code)]
 
 use rusqlite::{params, Connection, OptionalExtension};

@@ -26,16 +26,6 @@
 //! over and was simply never wired to the trait method. Fixed by wiring
 //! it, not rewriting it.
 //!
-//! **Real, deliberate scope note on WIA scanning itself, not hidden**:
-//! `scan_wia::wia_transfer` (the step that actually reads scanned image
-//! bytes off the device) is itself still a stub - a real, pre-existing,
-//! separately-documented gap in `scan_wia.rs`, not something this pass
-//! touches. WIA device *test*/*enumeration* work for real; WIA *scanning*
-//! does not yet. eSCL and TWAIN scanning are both real end-to-end, and
-//! this session's real hardware (a Pantum M6550NW, confirmed reachable
-//! via WIA1 and eSCL during the Scanner Diagnostics work) is reachable via
-//! eSCL, so this pass's live verification uses that path.
-//!
 //! **Manual mode, a deliberate simplification vs C#**: C#'s "Manual
 //! Multi-Page" swaps the Scan button for "Scan Next Page"/"Done" buttons
 //! and pauses between pages. This port treats Manual identically to

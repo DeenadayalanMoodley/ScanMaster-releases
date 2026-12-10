@@ -31,10 +31,6 @@
 //! context - the WinRT `Completed` handler still wakes the executor
 //! correctly from a background OS thread either way.
 
-// Not wired into any menu/command yet - real UI integration (Scan dialog's
-// OCR-engine dropdown, matching `OcrDispatcher.cs`) is separate follow-up
-// work. Silencing dead-code warnings here rather than leaving them on every
-// real build in the meantime.
 #![allow(dead_code)]
 
 use scanmaster_core::ocr::{OcrResult, OcrWord};

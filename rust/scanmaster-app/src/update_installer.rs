@@ -17,8 +17,6 @@
 //! lives in `scanmaster_core::update_swap` (shared with
 //! `scanmaster-updatehelper`'s own `parse_manifest`).
 
-// Not wired into any menu/command yet - same staging as the other
-// speech/scanning/OCR modules.
 #![allow(dead_code)]
 
 use scanmaster_core::update_swap::{self, Manifest};

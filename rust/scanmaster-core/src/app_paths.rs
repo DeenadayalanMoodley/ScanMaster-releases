@@ -13,8 +13,6 @@
 //! `current_exe()`/`%LOCALAPPDATA%`/hardlink-creation calls that supply
 //! those inputs live in `scanmaster-app`.
 
-// Not wired into any menu/command yet - same staging as the other
-// speech/scanning/OCR modules.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};

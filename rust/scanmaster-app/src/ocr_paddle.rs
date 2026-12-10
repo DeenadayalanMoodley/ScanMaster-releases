@@ -34,7 +34,7 @@
 //! already in use for English (`pp-ocrv5_mobile_det.onnx` - PP-OCR's
 //! detection step is script-agnostic, only recognition is per-language).
 //!
-//! **Still not wired up**: Chinese (Simplified/Traditional), Japanese and
+//! **Not offered**: Chinese (Simplified/Traditional), Japanese and
 //! Kannada - the v0.3.0 release only has v3-era recognition models for
 //! those (`chinese_cht_pp-ocrv3_mobile_rec.onnx`,
 //! `japan_pp-ocrv3_mobile_rec.onnx`), with no unambiguous matching v5
@@ -43,8 +43,6 @@
 //! for a scanning app risks silently corrupting recognized text, so
 //! these stay unsupported until a genuinely-paired model+dict is found.
 
-// Not wired into any menu/command yet - same "verify the engine first,
-// UI wiring is separate follow-up work" staging as `ocr_windows.rs`.
 #![allow(dead_code)]
 
 use std::io::Read;
@@ -132,11 +130,7 @@ pub fn is_available() -> bool {
 }
 
 fn cache_dir() -> PathBuf {
-    // Real placeholder, not final: a proper installed-vs-portable data-path
-    // split (matching the C# app's `AppPaths`) doesn't exist in this Rust
-    // rewrite yet. `%LOCALAPPDATA%\ScanMaster\models\paddle` on a real
-    // Windows install, falling back to the OS temp dir if that env var is
-    // ever missing (never true on real Windows, only a defensive fallback).
+    // `%LOCALAPPDATA%\ScanMaster\models\paddle`, or the temporary folder if that is not set.
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);

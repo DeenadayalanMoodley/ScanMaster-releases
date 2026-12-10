@@ -25,8 +25,6 @@
 //! `conf` (0-100); levels 1-4 (page/block/par/line) are structural rows
 //! with `conf == -1` and empty `text`, skipped here.
 
-// Not wired into any menu/command yet - same staging as `ocr_windows.rs`/
-// `ocr_paddle.rs`.
 #![allow(dead_code)]
 
 use std::io::Read;

@@ -9,9 +9,8 @@
 //! (scope combo + list + Add/Edit/Delete, backed by the real
 //! `preferences_db` pronunciation CRUD). The dictionary is applied to
 //! the text before any engine speaks it (`crate::pronunciation`), in
-//! three scopes: global, one engine, or one voice. The Document Elements tab (per-style speech profiles) is
-//! still stubbed; it needs the larger per-style voice/rate mapping
-//! feature tracked separately in things-to-do.md.
+//! three scopes: global, one engine, or one voice. The Document Elements tab gives
+//! styles their own voices and rates.
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
@@ -66,9 +65,7 @@ pub(crate) const SS_ID_PROFILE_RENAME_BTN: i32 = 4232;
 /// `CURRENT_PROFILE_EFFECTS` until Save/Rename actually persists it.
 pub(crate) const SS_ID_PROFILE_EFFECTS_BTN: i32 = 4237;
 
-// Document Elements tab - real port of the C# dialog's per-style speech
-// overrides (see `things-to-do.md`'s Round 7 entry for why this was
-// previously just a stub).
+// Document Elements tab: per-style speech overrides.
 pub(crate) const SS_ID_ELEM_COMBO: i32 = 4219;
 pub(crate) const SS_ID_ELEM_VOICE_COMBO: i32 = 4220;
 pub(crate) const SS_ID_ELEM_RATE_SLIDER: i32 = 4221;
@@ -436,8 +433,6 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     pron_group.push(framework::control(hwnd, instance, &button_class, "&Remove", framework::PUSHBUTTON_STYLE, 220, 396, 90, 24, SS_ID_PRON_DELETE_BTN));
 
     // ── Document Elements tab ─────────────────────────────────────────
-    // Real port of the C# dialog's per-style speech overrides - was a
-    // stub in this Rust port (see docs/things-to-do.md's Round 7 entry).
     let mut elem_group: Vec<HWND> = Vec::new();
 
     elem_group.push(framework::control(hwnd, instance, &static_class, "Eleme&nt:", 0, 24, 40, 70, 18, 0));
@@ -842,8 +837,7 @@ fn populate_voices_inner(hwnd: HWND) {
         // settings dialog.
         // Kokoro: its voices grouped by language (the first letter of a voice
         // id says which). Spanish, French, Hindi, Italian and Brazilian
-        // Portuguese are phonemised by espeak-ng (from the Piper add-on);
-        // Japanese and Chinese are not supported yet and are left out.
+        // Portuguese are phonemised by espeak-ng (from the Piper add-on).
         let stage = std::time::Instant::now();
         let _kokoro_log = StageLog("Kokoro".into(), stage);
         if let Ok(app_paths) = crate::app_paths_for_dialogs() {
@@ -1124,8 +1118,7 @@ fn engine_for_lparam(lparam: windows::Win32::Foundation::LPARAM) -> Option<Strin
 // ── Document Elements tab ────────────────────────────────────────────
 // Real port of C#'s Document Elements tab (`SpeechSettingsDialog.xaml.cs`
 // PopulateElemCombo/RefreshElemVoiceCombo/RefreshElemList/
-// LoadElemControlsFor/ResetElemControls/ElemSave_Click/etc.) - was
-// entirely stubbed in this Rust port.
+// LoadElemControlsFor/ResetElemControls/ElemSave_Click/etc.).
 
 /// Real port of C#'s `ElementNamesForCombo`: the active document's own
 /// real paragraph style names (so a custom style someone has actually
