@@ -159,7 +159,7 @@ Character styles are kept when you save as a Scan Master document (.smdx), Word 
 (1. 2. 3., a. b. c., or i. ii. iii.), starting at the number it started at, and a list inside a list keeps its
 level. This holds in .smdx, Word (.docx), OpenDocument (.odt), RTF, HTML, EPUB and Markdown. Plain text (.txt)
 has no lists of its own, so each item is written with its bullet or number in front of it, indented
-by level. Markdown cannot say a list is lettered or in Roman numerals, so those come back as plain numbers.</p>
+by level. In Markdown, a lettered or Roman-numeral list is written as an HTML list, so it stays lettered.</p>
 
 <h2 id="what-each-format-keeps">What each file format keeps</h2>
 <p>A document you open and save keeps its fonts, sizes, colours, highlight, links, footnotes, indentation,
@@ -170,17 +170,22 @@ spacing and alignment, as far as the format you save in can hold them.</p>
       bookmarks, tables, pictures with their descriptions, footnotes, comments, page breaks, headers and
       footers, named and character styles, alignment, indentation, spacing, languages and equations. ODT and
       RTF are read and written by Scan Master itself; no other program is needed.</li>
-  <li><strong>HTML and EPUB</strong> keep the same, except page headers and footers, which a web page does
-      not have.</li>
-  <li><strong>Markdown</strong> keeps the same, except comments, headers and footers, and the picture file
-      itself (its description and position are kept). Lettered and Roman-numeral lists come back as numbered
-      lists. A task-list box (<code>- [x]</code> or <code>- [ ]</code>) opens as an item starting with a
+  <li><strong>HTML and EPUB</strong> keep the same. They have no page headers and footers of their own, so
+      Scan Master stores them in the file where a browser or reading app neither shows nor reads them, and
+      brings them back when it opens the file.</li>
+  <li><strong>Markdown</strong> keeps the same. Comments, headers and footers are stored as HTML comments,
+      which are not shown when the Markdown is displayed. <strong>Pictures are saved as files in a folder
+      beside the document</strong>, named after it (<code>My Book_images</code> for <code>My Book.md</code>);
+      keep that folder with the file when you move or send it. A file already in the folder is never replaced
+      by a different picture: the new one gets another name. A task-list box (<code>- [x]</code> or <code>- [ ]</code>) opens as an item starting with a
       ticked or empty ballot box (&#9746; or &#9744;), and is saved as a task box again.</li>
   <li><strong>Tagged PDF</strong> keeps headings, lists, tables, pictures with their descriptions, footnotes,
       equations, colours, highlight and links, which can be followed and are announced as links. It is for
       reading and printing: opening a PDF again brings back its text, not its formatting.</li>
-  <li><strong>DAISY</strong> books keep structure (headings, lists, tables, pictures, links, quotes, code),
-      not looks such as fonts and colours.</li>
+  <li><strong>DAISY</strong> books (3 and 2.02) keep the same: structure that a player reads, and looks,
+      styles, bookmarks, comments, headers and footers that come back when Scan Master opens the book. A
+      player passes over those. See <a href="getting_started.html#daisy-niso-z39-86-and-nimas-books">DAISY
+      books</a> for page numbers.</li>
   <li><strong>Plain text</strong> keeps the words, list markers and page breaks, and writes where each link
       leads in angle brackets after its words.</li>
 </ul>
@@ -351,7 +356,7 @@ Monthly figures.&rdquo;). A table with neither says nothing extra, and your scre
 caption, description and first-column look), HTML and EPUB (a <code>&lt;caption&gt;</code>, the description as the table&rsquo;s
 <code>title</code>, and <code>&lt;th scope=&quot;row&quot;&gt;</code> cells), DAISY (a caption and the table&rsquo;s summary) and
 tagged PDF (the table&rsquo;s summary, and row-header cells). OpenDocument (.odt) keeps them too. They are read back from HTML, EPUB, Word, ODT and Scan Master files.
-RTF and Markdown have no place for them, so they are left out there.</p>
+They are not saved in RTF or Markdown.</p>
 <h3 id="table-look">Column widths, alignment, borders and shading</h3>
 <p><strong>Table &rsaquo; Look and Size</strong> has these, for the table the cursor is in:</p>
 <ul>

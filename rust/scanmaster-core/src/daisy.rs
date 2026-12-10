@@ -13,10 +13,10 @@
 //!
 //! The books are read through [`BookFiles`], so the same code opens a folder or a ZIP.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
-use crate::dom::{Block, BlockType, Document, DocumentMetadata, Note, Page, Run, Style};
+use crate::dom::{Block, BlockType, DocComment, Document, DocumentMetadata, Note, Page, Run, Style};
 use crate::html::{self, HtmlNode};
 
 // ---------------------------------------------------------------------------
@@ -167,6 +167,13 @@ pub const EPIGRAPH: &str = "Epigraph";
 pub const ANNOTATION: &str = "Annotation";
 pub const NOTE: &str = "Note";
 pub const CAPTION: &str = "Caption";
+/// A page break as the web page writer puts it.
+const PAGE_BREAK: &str = "<hr class=\"smx-page\" />";
+
+/// `<meta>` names in a book ScanMaster wrote: players pass over them.
+const OWN_BOOK: &str = "scanmaster:book";
+const COMMENTS_META: &str = "scanmaster:comments";
+const STYLES_META: &str = "scanmaster:styles";
 
 fn custom_style(name: &str) -> Style {
     let mut s = crate::builtin_styles::all().into_iter().find(|s| s.name == "Normal").unwrap_or_else(|| Style { name: "Normal".into(), ..Default::default() });
@@ -407,6 +414,13 @@ struct Converter<'a> {
     depth: i32,
     title_from_book: String,
     author_from_book: String,
+    /// A book ScanMaster wrote: its pages are the marked page numbers, not its parts.
+    own: bool,
+    /// The first marked page number has been passed.
+    seen_break: bool,
+    comments: Vec<DocComment>,
+    styles: HashMap<String, Style>,
+    header_footer: Option<String>,
 }
 
 impl<'a> Converter<'a> {
@@ -424,6 +438,11 @@ impl<'a> Converter<'a> {
             depth: 0,
             title_from_book: String::new(),
             author_from_book: String::new(),
+            own: false,
+            seen_break: false,
+            comments: Vec::new(),
+            styles: HashMap::new(),
+            header_footer: None,
         }
     }
 
@@ -462,6 +481,10 @@ impl<'a> Converter<'a> {
                 match (attr(m, "name").map(str::to_ascii_lowercase).as_deref(), attr(m, "content")) {
                     (Some("dc:title"), Some(c)) if self.title_from_book.is_empty() => self.title_from_book = c.trim().to_string(),
                     (Some("dc:creator"), Some(c)) if self.author_from_book.is_empty() => self.author_from_book = c.trim().to_string(),
+                    (Some(OWN_BOOK), _) => self.own = true,
+                    (Some(COMMENTS_META), Some(c)) => self.comments.extend(serde_json::from_str::<Vec<DocComment>>(c).unwrap_or_default()),
+                    (Some(STYLES_META), Some(c)) => self.styles.extend(serde_json::from_str::<HashMap<String, Style>>(c).unwrap_or_default()),
+                    (Some(crate::extras::HEADER_FOOTER), Some(c)) => self.header_footer = Some(c.to_string()),
                     _ => {}
                 }
             }
@@ -472,7 +495,9 @@ impl<'a> Converter<'a> {
     }
 
     fn finish_into(mut self, doc: &mut Document) {
-        self.new_page();
+        if self.seen_break || !self.blocks.is_empty() {
+            self.end_page();
+        }
         if self.pages.is_empty() {
             self.pages.push(Page { number: 1, ..Default::default() });
         }
@@ -482,6 +507,13 @@ impl<'a> Converter<'a> {
         doc.pages = std::mem::take(&mut self.pages);
         doc.image_data = std::mem::take(&mut self.image_data);
         doc.notes = std::mem::take(&mut self.notes);
+        doc.comments = std::mem::take(&mut self.comments);
+        if !self.styles.is_empty() {
+            doc.styles = std::mem::take(&mut self.styles);
+        }
+        if let Some(json) = self.header_footer.take() {
+            crate::extras::apply_header_footer_json(doc, &json);
+        }
         if doc.metadata.title.trim().is_empty() {
             doc.metadata.title = self.title_from_book.clone();
         }
@@ -490,11 +522,16 @@ impl<'a> Converter<'a> {
         }
     }
 
+    /// A new page at a part of someone else's book.
     fn new_page(&mut self) {
-        if !self.blocks.is_empty() {
-            let blocks = std::mem::take(&mut self.blocks);
-            self.pages.push(Page { number: self.pages.len() as i32 + 1, blocks, ..Default::default() });
+        if !self.own && !self.blocks.is_empty() {
+            self.end_page();
         }
+    }
+
+    fn end_page(&mut self) {
+        let blocks = std::mem::take(&mut self.blocks);
+        self.pages.push(Page { number: self.pages.len() as i32 + 1, blocks, ..Default::default() });
     }
 
     fn default_style(&self) -> &'static str {
@@ -513,12 +550,14 @@ impl<'a> Converter<'a> {
         let p = element("p", attrs, children_of(el).to_vec());
         let mut out = Vec::new();
         html::parse_element(&p, &mut out);
+        out.iter_mut().for_each(|b| apply_block_marks(el, b));
         // A paragraph that is all <code> is a code block (how the writer writes one).
         let content: Vec<&HtmlNode> = children_of(el).iter().filter(|c| !matches!(c, HtmlNode::Text(t) if t.trim().is_empty())).collect();
         if matches!(content.as_slice(), [only] if name_of(only) == "code") {
             for b in &mut out {
                 b.block_kind = BlockType::Code;
-                b.runs.iter_mut().for_each(|r| r.font_face = None);
+                // (the monospaced font is what a code block is, not formatting of its own)
+                b.runs.iter_mut().filter(|r| r.font_face.as_deref() == Some("Courier New")).for_each(|r| r.font_face = None);
             }
         }
         self.blocks.append(&mut out);
@@ -530,6 +569,7 @@ impl<'a> Converter<'a> {
         let mut out = Vec::new();
         html::parse_element(&h, &mut out);
         for b in &mut out {
+            apply_block_marks(el, b);
             if let Some(lang) = attr(el, "xml:lang").or_else(|| attr(el, "lang")) {
                 b.lang = Some(lang.to_string());
             }
@@ -574,10 +614,21 @@ impl<'a> Converter<'a> {
                     self.heading(n, level);
                 }
             }
+            // What the writer put in because a book must have it, not part of the document.
+            "doctitle" | "docauthor" if has_class(n, "sm-auto") => {}
             "doctitle" => self.paragraph(n, TITLE),
             "covertitle" => self.paragraph(n, COVER_TITLE),
             "docauthor" | "byline" => self.paragraph(n, AUTHOR),
             "bridgehead" => self.paragraph(n, BRIDGEHEAD),
+            // A page break of ScanMaster's: the first marks where page 1 begins.
+            "pagenum" if has_class(n, "sm-break") => {
+                if std::mem::replace(&mut self.seen_break, true) {
+                    self.end_page();
+                }
+                if has_class(n, "sm-keep") {
+                    self.paragraph(n, PAGE_NUMBER);
+                }
+            }
             "pagenum" => self.paragraph(n, PAGE_NUMBER),
             "p" | "address" | "dateline" => self.paragraph(n, ""),
             "line" => self.paragraph(n, POEM_LINE),
@@ -619,6 +670,11 @@ impl<'a> Converter<'a> {
                 let mut out = Vec::new();
                 html::parse_element(n, &mut out);
                 self.blocks.append(&mut out);
+            }
+            "div" if has_class(n, "sm-newpage") => {
+                if std::mem::replace(&mut self.seen_break, true) {
+                    self.end_page();
+                }
             }
             "div" | "book" | "dtbook" | "html" | "body" => self.children(children),
             _ => {
@@ -702,7 +758,7 @@ impl<'a> Converter<'a> {
                     if runs.is_empty() {
                         runs.push(Run::default());
                     }
-                    self.blocks.push(Block {
+                    let mut item = Block {
                         block_kind: BlockType::List,
                         level: depth.min(9),
                         is_ordered: ordered,
@@ -711,7 +767,9 @@ impl<'a> Converter<'a> {
                         lang: attr(child, "xml:lang").map(str::to_string),
                         runs,
                         ..Default::default()
-                    });
+                    };
+                    apply_block_marks(child, &mut item);
+                    self.blocks.push(item);
                     first = false;
                     for nested in children_of(child).iter().filter(|c| name_of(c) == "list") {
                         self.list(nested, depth + 1);
@@ -797,6 +855,55 @@ fn note_paragraphs(n: &HtmlNode) -> Vec<HtmlNode> {
     if ps.is_empty() { vec![element("p", Vec::new(), children_of(n).to_vec())] } else { ps }
 }
 
+/// A paragraph's style, alignment, indentation, spacing and direction, from its element's marks.
+fn apply_block_marks(el: &HtmlNode, b: &mut Block) {
+    if let Some(style) = attr(el, "data-style").filter(|s| !s.is_empty()) {
+        b.style = style.to_string();
+    }
+    if attr(el, "style").is_some() {
+        *b = html::with_block_fmt(std::mem::take(b), el);
+    }
+    if let Some(dir) = attr(el, "dir").filter(|d| matches!(*d, "rtl" | "ltr")) {
+        b.direction = Some(dir.to_string());
+    }
+}
+
+fn has_class(n: &HtmlNode, class: &str) -> bool {
+    attr(n, "class").is_some_and(|c| c.split_whitespace().any(|x| x == class))
+}
+
+/// What ScanMaster's classes say, as the attributes and elements the text reader knows.
+fn marked(name: &str, attrs: &[(String, String)], mut children: Vec<HtmlNode>) -> HtmlNode {
+    let mut attrs: Vec<(String, String)> = attrs.to_vec();
+    let classes = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("class")).map(|(_, v)| v.clone()).unwrap_or_default();
+    for token in classes.split_whitespace() {
+        let mut add = |key: &str, value: &str| attrs.push((key.to_string(), unclass(value)));
+        if let Some(v) = token.strip_prefix("sm-css-") {
+            add("style", v);
+        } else if let Some(v) = token.strip_prefix("sm-ps-") {
+            add("data-style", v);
+        } else if let Some(v) = token.strip_prefix("sm-cs-") {
+            add("data-char-style", v);
+        } else if let Some(v) = token.strip_prefix("sm-bm-") {
+            add("data-bookmark", v);
+        } else if let Some(v) = token.strip_prefix("sm-cm-") {
+            add("data-comment", v);
+        } else if token == "sm-u" || token == "sm-s" {
+            children = vec![element(&token[3..], Vec::new(), std::mem::take(&mut children))];
+        }
+    }
+    HtmlNode::Element { name: name.to_string(), attrs, children }
+}
+
+/// A value as one class name (and back): only the space that separates classes, and `%`, are encoded.
+fn class_value(v: &str) -> String {
+    v.replace('%', "%25").replace([' ', '\t', '\r', '\n'], "%20")
+}
+
+fn unclass(v: &str) -> String {
+    v.replace("%20", " ").replace("%25", "%")
+}
+
 /// `noteref` becomes a span the text reader knows (`data-noteref`: the note's id).
 fn rewrite(n: &HtmlNode) -> HtmlNode {
     match n {
@@ -807,7 +914,7 @@ fn rewrite(n: &HtmlNode) -> HtmlNode {
                 let id = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("idref")).map(|(_, v)| v.trim_start_matches('#').to_string()).unwrap_or_default();
                 return element("span", vec![("data-noteref".to_string(), id)], children);
             }
-            HtmlNode::Element { name: name.clone(), attrs: attrs.clone(), children }
+            marked(name, attrs, children)
         }
     }
 }
@@ -906,15 +1013,21 @@ pub fn import_daisy202(files: &dyn BookFiles, ncc_path: &str, fallback_title: &s
     let mut doc = Document { metadata, ..Default::default() };
     doc.styles = crate::builtin_styles::create_default();
     let page_number = regex::Regex::new(r#"(?is)<span\s[^>]*class\s*=\s*["']page-(?:normal|front|special)["'][^>]*>"#).expect("valid regex");
+    let own_break = regex::Regex::new(r#"<span class="page-normal sm-break" id="smpg\d+">(\d+)</span>"#).expect("valid regex");
     for (n, path) in content.iter().enumerate() {
         let Some(bytes) = files.read(path) else { continue };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         // A page number is marked, so it can be told from the text around it.
+        let text = own_break.replace_all(&text, |c: &regex::Captures| if &c[1] == "1" { "" } else { PAGE_BREAK }).into_owned();
         let text = page_number.replace_all(&text, r#"<span data-char-style="Page Number">"#).into_owned();
         let mut part = html::import_html(&text, &doc.metadata.title);
         let dir = dir_of(path);
         html::resolve_html_images(&mut part, &|src| files.read(&resolve(&dir, src)));
-        let mut blocks: Vec<Block> = part.pages.into_iter().flat_map(|p| p.blocks).collect();
+        doc.notes.append(&mut part.notes);
+        doc.comments.append(&mut part.comments);
+        if part.header_footer != Default::default() {
+            doc.header_footer = std::mem::take(&mut part.header_footer);
+        }
         // The pictures of this file get names no other file's can have.
         let mut renamed: HashMap<String, String> = HashMap::new();
         for (key, bytes) in part.image_data {
@@ -922,11 +1035,19 @@ pub fn import_daisy202(files: &dyn BookFiles, ncc_path: &str, fallback_title: &s
             renamed.insert(key, new_key.clone());
             doc.image_data.insert(new_key, bytes);
         }
-        rename_images(&mut blocks, &renamed);
-        if blocks.is_empty() {
-            continue;
+        // A file with page breaks keeps its pages, even empty ones.
+        let broken = part.pages.len() > 1;
+        for mut page in part.pages {
+            rename_images(&mut page.blocks, &renamed);
+            if page.blocks.is_empty() && !broken {
+                continue;
+            }
+            page.number = doc.pages.len() as i32 + 1;
+            doc.pages.push(page);
         }
-        doc.pages.push(Page { number: doc.pages.len() as i32 + 1, blocks, ..Default::default() });
+        for part in [&mut doc.header_footer.header, &mut doc.header_footer.footer, &mut doc.header_footer.even_header, &mut doc.header_footer.even_footer, &mut doc.header_footer.first_header, &mut doc.header_footer.first_footer] {
+            rename_images(part, &renamed);
+        }
     }
     if doc.pages.is_empty() {
         return Err("The book's content files could not be read.".to_string());
@@ -1006,7 +1127,7 @@ fn fileset(doc: &Document, base: &str, identifier: &str, with_navigation: bool) 
     }
     files.push((format!("{base}.xml"), dtbook.into_bytes()));
     if with_navigation {
-        files.push((format!("{base}.ncx"), ncx_xml(doc, &base, identifier, &writer.headings).into_bytes()));
+        files.push((format!("{base}.ncx"), ncx_xml(doc, &base, identifier, &writer.headings, &writer.page_numbers).into_bytes()));
     }
     files.push((format!("{base}.opf"), package_xml(doc, &base, identifier, &images, with_navigation).into_bytes()));
     Ok(files)
@@ -1051,13 +1172,13 @@ fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, 
 }
 
 /// The navigation control file of a DAISY 3 text book: one navigation point per heading, nested by level.
-fn ncx_xml(doc: &Document, base: &str, identifier: &str, headings: &[(i32, String, String)]) -> String {
+fn ncx_xml(doc: &Document, base: &str, identifier: &str, headings: &[(i32, String, String, usize)], pages: &[(String, String, usize)]) -> String {
     let m = &doc.metadata;
     let esc = html::esc;
     let lang = if m.lang.trim().is_empty() { "en" } else { m.lang.as_str() };
     let mut levels: Vec<i32> = Vec::new();
     let mut previous = 0;
-    for (depth, _, _) in headings {
+    for (depth, ..) in headings {
         let level = (*depth).clamp(1, 6).min(previous + 1);
         levels.push(level);
         previous = level;
@@ -1069,8 +1190,8 @@ fn ncx_xml(doc: &Document, base: &str, identifier: &str, headings: &[(i32, Strin
         ("dtb:uid", identifier.to_string()),
         ("dtb:depth", levels.iter().copied().max().unwrap_or(1).to_string()),
         ("dtb:generator", format!("ScanMaster {}", env!("CARGO_PKG_VERSION"))),
-        ("dtb:totalPageCount", "0".to_string()),
-        ("dtb:maxPageNumber", "0".to_string()),
+        ("dtb:totalPageCount", pages.len().to_string()),
+        ("dtb:maxPageNumber", pages.iter().filter_map(|p| p.0.parse::<u32>().ok()).max().unwrap_or(0).to_string()),
     ] {
         x.push_str(&format!("<meta name=\"{name}\" content=\"{}\" />\n", html::esc_attr(&value)));
     }
@@ -1086,8 +1207,13 @@ fn ncx_xml(doc: &Document, base: &str, identifier: &str, headings: &[(i32, Strin
             html::esc_attr(base)
         ));
     }
+    // The order everything navigated to comes in (a book without headings starts at its beginning).
+    let mut places: Vec<usize> = headings.iter().map(|h| h.3).chain(pages.iter().map(|p| p.2)).collect();
+    places.sort_unstable();
+    let first = if headings.is_empty() { 2 } else { 1 };
+    let order = |place: usize| places.binary_search(&place).unwrap_or(0) + first;
     let mut open: Vec<i32> = Vec::new();
-    for (n, ((_, text, id), level)) in headings.iter().zip(&levels).enumerate() {
+    for (n, ((_, text, id, place), level)) in headings.iter().zip(&levels).enumerate() {
         while open.last().is_some_and(|l| l >= level) {
             x.push_str("</navPoint>\n");
             open.pop();
@@ -1095,7 +1221,7 @@ fn ncx_xml(doc: &Document, base: &str, identifier: &str, headings: &[(i32, Strin
         x.push_str(&format!(
             "<navPoint id=\"nav{}\" class=\"h{level}\" playOrder=\"{}\">\n<navLabel><text>{}</text></navLabel>\n<content src=\"{}.xml#{id}\" />\n",
             n + 1,
-            n + 1,
+            order(*place),
             esc(text),
             html::esc_attr(base)
         ));
@@ -1104,7 +1230,22 @@ fn ncx_xml(doc: &Document, base: &str, identifier: &str, headings: &[(i32, Strin
     for _ in open {
         x.push_str("</navPoint>\n");
     }
-    x.push_str("</navMap>\n</ncx>\n");
+    x.push_str("</navMap>\n");
+    if !pages.is_empty() {
+        x.push_str("<pageList>\n<navLabel><text>Pages</text></navLabel>\n");
+        for (n, (number, id, place)) in pages.iter().enumerate() {
+            let value = number.parse::<u32>().map(|v| format!(" value=\"{v}\"")).unwrap_or_default();
+            x.push_str(&format!(
+                "<pageTarget id=\"page{}\" type=\"normal\"{value} playOrder=\"{}\">\n<navLabel><text>{}</text></navLabel>\n<content src=\"{}.xml#{id}\" />\n</pageTarget>\n",
+                n + 1,
+                order(*place),
+                esc(number),
+                html::esc_attr(base)
+            ));
+        }
+        x.push_str("</pageList>\n");
+    }
+    x.push_str("</ncx>\n");
     x
 }
 
@@ -1136,11 +1277,24 @@ pub fn export_daisy202_text(doc: &Document, identifier: &str) -> Vec<(String, Ve
     let lang = if m.lang.trim().is_empty() { "en" } else { m.lang.as_str() };
     let generator = format!("ScanMaster {}", env!("CARGO_PKG_VERSION"));
     let date = if m.publication_date.trim().is_empty() { today() } else { m.publication_date.trim().to_string() };
-    let parts = html::export_html_parts(doc);
+    let mut parts = html::export_html_parts(doc);
+    // Page breaks as page numbers, which a player can go to (silent ones, `<hr>`, when the
+    // book has printed numbers of its own).
+    if doc.pages.len() > 1 && !has_page_numbers(doc) {
+        let mark = |n: usize| format!("<span class=\"page-normal sm-break\" id=\"smpg{n}\">{n}</span>\n");
+        let mut pieces = parts.body.split(PAGE_BREAK);
+        let mut body = mark(1);
+        body.push_str(pieces.next().unwrap_or_default());
+        for (i, piece) in pieces.enumerate() {
+            body.push_str(&mark(i + 2));
+            body.push_str(piece);
+        }
+        parts.body = body;
+    }
 
     // An id on every paragraph-level element outside a table (the SMIL files point at these); a heading
     // starts a new part.
-    let element = regex::Regex::new(r"(?is)(</?table\b[^>]*>)|<(p|li|blockquote|pre|h[1-6])\b([^>]*)>").expect("valid regex");
+    let element = regex::Regex::new(r#"(?is)(</?table\b[^>]*>)|<(p|li|blockquote|pre|h[1-6])\b([^>]*)>|<span class="page-normal sm-break" id="(smpg\d+)">"#).expect("valid regex");
     let id_attr = regex::Regex::new(r#"(?is)\bid\s*=\s*"([^"]*)""#).expect("valid regex");
     let mut table_depth = 0;
     let mut counter = 0;
@@ -1162,6 +1316,10 @@ pub fn export_daisy202_text(doc: &Document, identifier: &str) -> Vec<(String, Ve
                 let id = format!("sm{counter}");
                 items.push((id.clone(), None));
                 return format!("<table id=\"{id}\"{}", &t["<table".len()..]);
+            }
+            if let Some(page) = c.get(4) {
+                items.push((page.as_str().to_string(), None));
+                return c[0].to_string();
             }
             let tag = c[2].to_ascii_lowercase();
             let attrs = c.get(3).map_or("", |a| a.as_str());
@@ -1216,6 +1374,8 @@ pub fn export_daisy202_text(doc: &Document, identifier: &str) -> Vec<(String, Ve
         esc_a(&m.title),
         esc_a(identifier)
     ));
+    // Headers and footers, kept where a player does not read them.
+    content.push_str(&html::header_footer_meta(doc));
     content.push_str(&format!("<style type=\"text/css\">\n{}</style>\n</head>\n<body>\n<a id=\"sm0\"></a>\n{body}\n</body>\n</html>\n", parts.css));
 
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1227,10 +1387,17 @@ pub fn export_daisy202_text(doc: &Document, identifier: &str) -> Vec<(String, Ve
     ncc.push_str(&format!("<meta http-equiv=\"Content-type\" content=\"text/html; charset=utf-8\" />\n<title>{}</title>\n", esc(&m.title)));
     let mut entries = String::new();
     let mut max_level = 1;
+    let mut page_count = 0;
     for (n, part) in book_parts.iter().enumerate() {
         max_level = max_level.max(part.level);
         let class = if n == 0 { " class=\"title\"" } else { "" };
         entries.push_str(&format!("<h{0}{class} id=\"n{n}\"><a href=\"{1}#{2}\">{3}</a></h{0}>\n", part.level, smil_name(n), par_id(n, 0), esc(&part.title)));
+        for (k, id) in part.ids.iter().enumerate() {
+            if let Some(number) = id.strip_prefix("smpg") {
+                page_count += 1;
+                entries.push_str(&format!("<span class=\"page-normal\" id=\"n{id}\"><a href=\"{}#{}\">{number}</a></span>\n", smil_name(n), par_id(n, k)));
+            }
+        }
     }
     let meta = [
         ("dc:title", m.title.clone()),
@@ -1246,15 +1413,15 @@ pub fn export_daisy202_text(doc: &Document, identifier: &str) -> Vec<(String, Ve
         ("ncc:footnotes", "0".to_string()),
         ("ncc:generator", generator.clone()),
         ("ncc:kByteSize", "0".to_string()),
-        ("ncc:maxPageNormal", "0".to_string()),
+        ("ncc:maxPageNormal", page_count.to_string()),
         ("ncc:multimediaType", "textNcc".to_string()),
         ("ncc:pageFront", "0".to_string()),
-        ("ncc:pageNormal", "0".to_string()),
+        ("ncc:pageNormal", page_count.to_string()),
         ("ncc:pageSpecial", "0".to_string()),
         ("ncc:prodNotes", "0".to_string()),
         ("ncc:setInfo", "1 of 1".to_string()),
         ("ncc:sidebars", "0".to_string()),
-        ("ncc:tocItems", book_parts.len().to_string()),
+        ("ncc:tocItems", (book_parts.len() + page_count).to_string()),
         ("ncc:totalTime", "00:00:00".to_string()),
     ];
     for (name, value) in meta {
@@ -1318,15 +1485,39 @@ struct DtbWriter<'a> {
     next_id: usize,
     /// Ids of the notes the text refers to.
     noted: HashSet<String>,
-    /// The headings written: (depth, text, id), for the navigation file.
-    headings: Vec<(i32, String, String)>,
+    /// The headings written: (depth, text, id, place among all that is navigated to).
+    headings: Vec<(i32, String, String, usize)>,
+    /// The page numbers written: (number, id, place), for the navigation file's page list.
+    page_numbers: Vec<(String, String, usize)>,
+    places: usize,
+    /// Page breaks still to be marked: (the block each comes before, its number).
+    breaks: VecDeque<(usize, usize)>,
+    /// The next page number paragraph is also where its page begins.
+    break_here: bool,
+    silent_breaks: bool,
+    /// Bookmarks that have their id.
+    bookmarked: HashSet<String>,
 }
 
 type Flat<'b> = Vec<&'b Block>;
 
 impl<'a> DtbWriter<'a> {
     fn new(doc: &'a Document) -> Self {
-        Self { doc, out: String::new(), image_names: HashMap::new(), images_out: Vec::new(), next_id: 0, noted: HashSet::new(), headings: Vec::new() }
+        Self {
+            doc,
+            out: String::new(),
+            image_names: HashMap::new(),
+            images_out: Vec::new(),
+            next_id: 0,
+            noted: HashSet::new(),
+            headings: Vec::new(),
+            page_numbers: Vec::new(),
+            places: 0,
+            breaks: VecDeque::new(),
+            break_here: false,
+            silent_breaks: false,
+            bookmarked: HashSet::new(),
+        }
     }
 
     fn id(&mut self, prefix: &str) -> String {
@@ -1346,7 +1537,20 @@ impl<'a> DtbWriter<'a> {
         let mut authors: Vec<&Block> = Vec::new();
         let mut rest: Flat = Vec::new();
         let mut seen_heading = false;
-        for b in &blocks {
+        // How many blocks come before each page: where its number is marked.
+        let mut page_starts: Vec<usize> = Vec::new();
+        let mut count = 0;
+        if doc.pages.len() > 1 {
+            for p in &doc.pages {
+                page_starts.push(count);
+                count += p.blocks.len();
+            }
+        }
+        self.silent_breaks = has_page_numbers(doc);
+        for (index, b) in blocks.iter().enumerate() {
+            for (page, _) in page_starts.iter().enumerate().filter(|(_, s)| **s == index) {
+                self.breaks.push_back((rest.len(), page + 1));
+            }
             if b.block_kind == BlockType::Heading {
                 seen_heading = true;
             }
@@ -1359,6 +1563,10 @@ impl<'a> DtbWriter<'a> {
             } else {
                 rest.push(b);
             }
+        }
+        // Pages with nothing in them at the end of the book.
+        for (page, _) in page_starts.iter().enumerate().filter(|(_, s)| **s == blocks.len()) {
+            self.breaks.push_back((rest.len(), page + 1));
         }
         for n in &doc.notes {
             self.noted.insert(n.id.clone());
@@ -1378,26 +1586,42 @@ impl<'a> DtbWriter<'a> {
         if !m.publication_date.trim().is_empty() {
             s.push_str(&format!("<meta name=\"dc:Date\" content=\"{}\" />\n", esc_a(&m.publication_date)));
         }
-        s.push_str(&format!("<meta name=\"dc:Identifier\" content=\"{}\" />\n<meta name=\"dc:Language\" content=\"{}\" />\n</head>\n<book>\n", esc_a(identifier), esc_a(lang)));
+        s.push_str(&format!("<meta name=\"dc:Identifier\" content=\"{}\" />\n<meta name=\"dc:Language\" content=\"{}\" />\n", esc_a(identifier), esc_a(lang)));
+        // What DTBook has no element for, where a player does not read it.
+        let meta = |name: &str, value: &str| format!("<meta name=\"{name}\" content=\"{}\" />\n", esc_a(value));
+        s.push_str(&meta(OWN_BOOK, "1"));
+        if !doc.comments.is_empty() {
+            s.push_str(&crate::extras::safe_json(&doc.comments).map(|j| meta(COMMENTS_META, &j)).unwrap_or_default());
+        }
+        if !doc.styles.is_empty() {
+            let styles: BTreeMap<&String, &Style> = doc.styles.iter().collect();
+            s.push_str(&crate::extras::safe_json(&styles).map(|j| meta(STYLES_META, &j)).unwrap_or_default());
+        }
+        if let Some(json) = crate::extras::header_footer_json(doc) {
+            s.push_str(&meta(crate::extras::HEADER_FOOTER, &json));
+        }
+        s.push_str("</head>\n<book>\n");
 
         // Front matter: the title (required), cover title, authors.
         let runs_xml = |w: &mut Self, b: &Block| w.inline(&b.runs);
         s.push_str("<frontmatter>\n");
-        let doctitle = match title {
-            Some(b) => runs_xml(self, b),
-            None => esc(&m.title),
-        };
-        s.push_str(&format!("<doctitle>{doctitle}</doctitle>\n"));
+        match title {
+            Some(b) => {
+                let t = runs_xml(self, b);
+                s.push_str(&format!("<doctitle{}>{t}</doctitle>\n", block_class(b, &[TITLE])));
+            }
+            None => s.push_str(&format!("<doctitle class=\"sm-auto\">{}</doctitle>\n", esc(&m.title))),
+        }
         if let Some(b) = cover {
             let t = runs_xml(self, b);
-            s.push_str(&format!("<covertitle>{t}</covertitle>\n"));
+            s.push_str(&format!("<covertitle{}>{t}</covertitle>\n", block_class(b, &[COVER_TITLE])));
         }
         if authors.is_empty() && !m.author.trim().is_empty() {
-            s.push_str(&format!("<docauthor>{}</docauthor>\n", esc(&m.author)));
+            s.push_str(&format!("<docauthor class=\"sm-auto\">{}</docauthor>\n", esc(&m.author)));
         }
         for b in authors {
             let t = runs_xml(self, b);
-            s.push_str(&format!("<docauthor>{t}</docauthor>\n"));
+            s.push_str(&format!("<docauthor{}>{t}</docauthor>\n", block_class(b, &[AUTHOR])));
         }
         s.push_str("</frontmatter>\n<bodymatter>\n");
         self.out.clear();
@@ -1429,8 +1653,7 @@ impl<'a> DtbWriter<'a> {
         if preface_end > 0 || blocks.is_empty() {
             self.out.push_str("<level1>\n");
             open = 1;
-            let preface = blocks[..preface_end].to_vec();
-            self.blocks_xml(&preface);
+            self.paged(blocks, 0, preface_end);
             i = preface_end;
             if first_heading.is_some() {
                 self.out.push_str("</level1>\n");
@@ -1454,19 +1677,56 @@ impl<'a> DtbWriter<'a> {
                 let lang = lang_attr(b.lang.as_deref());
                 let id = format!("h{}", self.headings.len() + 1);
                 let plain: String = b.runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("");
-                self.headings.push((open, plain.split_whitespace().collect::<Vec<_>>().join(" "), id.clone()));
-                self.out.push_str(&format!("<level{open}>\n<h{open} id=\"{id}\"{lang}>{text}</h{open}>\n"));
+                self.out.push_str(&format!("<level{open}>\n"));
+                self.mark_pages(i, None);
+                self.places += 1;
+                self.headings.push((open, plain.split_whitespace().collect::<Vec<_>>().join(" "), id.clone(), self.places));
+                self.out.push_str(&format!("<h{open} id=\"{id}\"{lang}{}>{text}</h{open}>\n", block_class(b, &[])));
                 i += 1;
                 continue;
             }
             let end = blocks[i..].iter().position(|x| x.block_kind == BlockType::Heading).map_or(blocks.len(), |p| i + p);
-            let group = blocks[i..end].to_vec();
-            self.blocks_xml(&group);
+            self.paged(blocks, i, end);
             i = end;
         }
+        self.mark_pages(usize::MAX, None);
         while open > 0 {
             self.out.push_str(&format!("</level{open}>\n"));
             open -= 1;
+        }
+    }
+
+    /// `blocks[from..to]` (no heading among them), with the page numbers that fall in it.
+    fn paged(&mut self, blocks: &Flat, from: usize, to: usize) {
+        let mut at = from;
+        while at < to {
+            self.mark_pages(at, Some(blocks[at]));
+            let end = self.breaks.front().map_or(to, |(p, _)| (*p).clamp(at + 1, to));
+            let group = blocks[at..end].to_vec();
+            self.blocks_xml(&group);
+            at = end;
+        }
+    }
+
+    /// Writes the page numbers that come before block `at` (`first`).
+    fn mark_pages(&mut self, at: usize, first: Option<&Block>) {
+        while self.breaks.front().is_some_and(|(p, _)| *p <= at) {
+            let Some((_, number)) = self.breaks.pop_front() else { return };
+            let last = !self.breaks.front().is_some_and(|(p, _)| *p <= at);
+            // A page that begins with its own number has it already.
+            if last && first.is_some_and(|b| b.style == PAGE_NUMBER && b.block_kind == BlockType::Paragraph) {
+                self.break_here = true;
+                return;
+            }
+            // Numbers of ScanMaster's own would clash with the printed ones a book already has.
+            if self.silent_breaks {
+                self.out.push_str("<div class=\"sm-newpage\"></div>\n");
+                continue;
+            }
+            let id = self.id("pg");
+            self.places += 1;
+            self.page_numbers.push((number.to_string(), id.clone(), self.places));
+            self.out.push_str(&format!("<pagenum id=\"{id}\" page=\"normal\" class=\"sm-break\">{number}</pagenum>\n"));
         }
     }
 
@@ -1517,7 +1777,7 @@ impl<'a> DtbWriter<'a> {
                 for q in &blocks[..n] {
                     let t = self.inline(&q.runs);
                     let lang = lang_attr(q.lang.as_deref());
-                    self.out.push_str(&format!("<p{lang}>{t}</p>\n"));
+                    self.out.push_str(&format!("<p{lang}{}>{t}</p>\n", block_class(q, &["Quote"])));
                 }
                 self.out.push_str("</blockquote>\n");
                 n
@@ -1527,10 +1787,11 @@ impl<'a> DtbWriter<'a> {
                 self.out.push_str("<sidebar render=\"optional\">\n");
                 for q in &blocks[..n] {
                     let t = self.inline(&q.runs);
+                    let class = block_class(q, &[SIDEBAR, SIDEBAR_HEADING]);
                     if q.style == SIDEBAR_HEADING {
-                        self.out.push_str(&format!("<hd>{t}</hd>\n"));
+                        self.out.push_str(&format!("<hd{class}>{t}</hd>\n"));
                     } else {
-                        self.out.push_str(&format!("<p>{t}</p>\n"));
+                        self.out.push_str(&format!("<p{class}>{t}</p>\n"));
                     }
                 }
                 self.out.push_str("</sidebar>\n");
@@ -1542,15 +1803,16 @@ impl<'a> DtbWriter<'a> {
                 let mut in_group = false;
                 for q in &blocks[..n] {
                     let t = self.inline(&q.runs);
+                    let class = block_class(q, &[POEM_TITLE, POEM_AUTHOR, POEM_LINE]);
                     match q.style.as_str() {
-                        POEM_TITLE => self.out.push_str(&format!("<title>{t}</title>\n")),
-                        POEM_AUTHOR => self.out.push_str(&format!("<author>{t}</author>\n")),
+                        POEM_TITLE => self.out.push_str(&format!("<title{class}>{t}</title>\n")),
+                        POEM_AUTHOR => self.out.push_str(&format!("<author{class}>{t}</author>\n")),
                         _ => {
                             if !in_group {
                                 self.out.push_str("<linegroup>\n");
                                 in_group = true;
                             }
-                            self.out.push_str(&format!("<line>{t}</line>\n"));
+                            self.out.push_str(&format!("<line{class}>{t}</line>\n"));
                         }
                     }
                 }
@@ -1566,7 +1828,7 @@ impl<'a> DtbWriter<'a> {
                 for q in &blocks[..n] {
                     let t = self.inline(&q.runs);
                     let tag = if q.style == DEFINITION_TERM { "dt" } else { "dd" };
-                    self.out.push_str(&format!("<{tag}>{t}</{tag}>\n"));
+                    self.out.push_str(&format!("<{tag}{}>{t}</{tag}>\n", block_class(q, &[DEFINITION_TERM, DEFINITION])));
                 }
                 self.out.push_str("</dl>\n");
                 n
@@ -1574,23 +1836,27 @@ impl<'a> DtbWriter<'a> {
             PAGE_NUMBER => {
                 let t = self.plain(&b.runs);
                 let id = self.id("pg");
-                self.out.push_str(&format!("<pagenum id=\"{id}\" page=\"normal\">{t}</pagenum>\n"));
+                self.places += 1;
+                self.page_numbers.push((b.runs.iter().map(|r| r.text.as_str()).collect::<String>().trim().to_string(), id.clone(), self.places));
+                let marks = if std::mem::take(&mut self.break_here) { " class=\"sm-break sm-keep\"" } else { "" };
+                self.out.push_str(&format!("<pagenum id=\"{id}\" page=\"normal\"{marks}>{t}</pagenum>\n"));
                 1
             }
             BRIDGEHEAD => {
                 let t = self.inline(&b.runs);
-                self.out.push_str(&format!("<bridgehead>{t}</bridgehead>\n"));
+                self.out.push_str(&format!("<bridgehead{}>{t}</bridgehead>\n", block_class(b, &[BRIDGEHEAD])));
                 1
             }
             EPIGRAPH | ANNOTATION | PRODUCER_NOTE | NOTE => {
                 let t = self.inline(&b.runs);
+                let class = block_class(b, &[EPIGRAPH, ANNOTATION, PRODUCER_NOTE, NOTE]);
                 match style {
-                    EPIGRAPH => self.out.push_str(&format!("<epigraph><p>{t}</p></epigraph>\n")),
-                    ANNOTATION => self.out.push_str(&format!("<annotation><p>{t}</p></annotation>\n")),
-                    PRODUCER_NOTE => self.out.push_str(&format!("<prodnote render=\"optional\">{t}</prodnote>\n")),
+                    EPIGRAPH => self.out.push_str(&format!("<epigraph><p{class}>{t}</p></epigraph>\n")),
+                    ANNOTATION => self.out.push_str(&format!("<annotation><p{class}>{t}</p></annotation>\n")),
+                    PRODUCER_NOTE => self.out.push_str(&format!("<prodnote render=\"optional\"{class}>{t}</prodnote>\n")),
                     _ => {
                         let id = self.id("note");
-                        self.out.push_str(&format!("<note id=\"{id}\"><p>{t}</p></note>\n"));
+                        self.out.push_str(&format!("<note id=\"{id}\"><p{class}>{t}</p></note>\n"));
                     }
                 }
                 1
@@ -1599,7 +1865,7 @@ impl<'a> DtbWriter<'a> {
                 if b.block_kind == BlockType::Code {
                     let t = self.inline(&b.runs);
                     if !t.trim().is_empty() {
-                        self.out.push_str(&format!("<p><code>{t}</code></p>\n"));
+                        self.out.push_str(&format!("<p{}><code>{t}</code></p>\n", block_class(b, &["Code"])));
                     }
                     return 1;
                 }
@@ -1610,7 +1876,7 @@ impl<'a> DtbWriter<'a> {
                 let lang = lang_attr(b.lang.as_deref());
                 let cite = style == CITATION;
                 let t = if cite { format!("<cite>{t}</cite>") } else { t };
-                self.out.push_str(&format!("<p{lang}>{t}</p>\n"));
+                self.out.push_str(&format!("<p{lang}{}>{t}</p>\n", block_class(b, &[CITATION])));
                 1
             }
         }
@@ -1661,9 +1927,9 @@ impl<'a> DtbWriter<'a> {
             }
             let t = self.inline(&n.runs);
             if is_caption {
-                group.push_str(&format!("<caption imgref=\"{id}\">{t}</caption>\n"));
+                group.push_str(&format!("<caption imgref=\"{id}\"{}>{t}</caption>\n", block_class(n, &[CAPTION])));
             } else {
-                group.push_str(&format!("<prodnote render=\"optional\" imgref=\"{id}\">{t}</prodnote>\n"));
+                group.push_str(&format!("<prodnote render=\"optional\" imgref=\"{id}\"{}>{t}</prodnote>\n", block_class(n, &[PRODUCER_NOTE])));
             }
             used += 1;
         }
@@ -1710,7 +1976,7 @@ impl<'a> DtbWriter<'a> {
             }
             let t = self.inline(&b.runs);
             let lang = lang_attr(b.lang.as_deref());
-            self.out.push_str(&format!("<li{lang}>{t}"));
+            self.out.push_str(&format!("<li{lang}{}>{t}", block_class(b, &[])));
             // The next item deeper than this one nests inside it; otherwise the item closes on the next turn.
             let next_deeper = items.get(i + 1).is_some_and(|n| n.level.clamp(1, 9) > level);
             if !next_deeper {
@@ -1789,6 +2055,33 @@ impl<'a> DtbWriter<'a> {
         self.out.push_str(&s);
     }
 
+    /// `t` marked with what DTBook has no element for. A player passes over a `span`'s classes.
+    fn mark(&mut self, r: &Run, t: String) -> String {
+        let mut classes: Vec<String> = Vec::new();
+        if r.underline && r.math.is_none() {
+            classes.push("sm-u".into());
+        }
+        if r.strikethrough && r.math.is_none() {
+            classes.push("sm-s".into());
+        }
+        let css = html::run_css(r);
+        if !css.is_empty() && r.math.is_none() {
+            classes.push(format!("sm-css-{}", class_value(&css)));
+        }
+        for (prefix, value) in [("sm-cs-", &r.char_style), ("sm-bm-", &r.bookmark), ("sm-cm-", &r.comment_id)] {
+            if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
+                classes.push(format!("{prefix}{}", class_value(v)));
+            }
+        }
+        if classes.is_empty() {
+            return t;
+        }
+        // A bookmark's first text has an id, so that it can be linked to.
+        let id = r.bookmark.as_deref().filter(|n| !n.is_empty()).map(html::bookmark_html_id).filter(|id| self.bookmarked.insert(id.clone()));
+        let id = id.map(|id| format!(" id=\"{}\"", html::esc_attr(&id))).unwrap_or_default();
+        format!("<span{id} class=\"{}\">{t}</span>", html::esc_attr(&classes.join(" ")))
+    }
+
     /// The runs as DTBook inline markup.
     fn inline(&mut self, runs: &[Run]) -> String {
         let mut out = String::new();
@@ -1799,13 +2092,16 @@ impl<'a> DtbWriter<'a> {
                 if !m.contains("alttext=") && !r.text.trim().is_empty() {
                     m = m.replacen("<m:math", &format!("<m:math alttext=\"{}\"", html::esc_attr(r.text.trim())), 1);
                 }
+                let m = self.mark(r, m);
                 out.push_str(&m);
                 continue;
             }
             if let Some(id) = &r.note_ref {
                 if self.noted.contains(id) {
                     let rid = self.id("nr");
-                    out.push_str(&format!("<noteref id=\"{rid}\" idref=\"#{}\">{}</noteref>", html::esc_attr(id), html::esc(&r.text)));
+                    let t = format!("<noteref id=\"{rid}\" idref=\"#{}\">{}</noteref>", html::esc_attr(id), html::esc(&r.text));
+                    let t = self.mark(r, t);
+                    out.push_str(&t);
                     continue;
                 }
             }
@@ -1834,6 +2130,7 @@ impl<'a> DtbWriter<'a> {
             if let Some(lang) = r.lang.as_deref().filter(|l| !l.is_empty()) {
                 t = format!("<span xml:lang=\"{}\">{t}</span>", html::esc_attr(lang));
             }
+            t = self.mark(r, t);
             if let Some(href) = r.link.as_deref().and_then(crate::safe_markup::safe_href) {
                 t = format!("<a href=\"{}\">{t}</a>", html::esc_attr(&href));
             }
@@ -1845,6 +2142,30 @@ impl<'a> DtbWriter<'a> {
     /// The runs as text only (a page number holds nothing else).
     fn plain(&self, runs: &[Run]) -> String {
         html::esc(&runs.iter().map(|r| r.text.as_str()).collect::<String>())
+    }
+}
+
+/// Whether the document has printed page numbers of its own (as an opened DAISY book does).
+fn has_page_numbers(doc: &Document) -> bool {
+    doc.pages.iter().flat_map(|p| &p.blocks).any(|b| b.style == PAGE_NUMBER || b.runs.iter().any(|r| r.char_style.as_deref() == Some(PAGE_NUMBER)))
+}
+
+/// ` class="..."` for a paragraph's style, look and direction ("" when there is nothing to say).
+/// `implied` are the styles the element it is written as already says.
+fn block_class(b: &Block, implied: &[&str]) -> String {
+    let mut classes: Vec<String> = Vec::new();
+    let s = b.style.as_str();
+    if !(s.is_empty() || s == "Normal" || s.starts_with("Heading ") || implied.contains(&s)) {
+        classes.push(format!("sm-ps-{}", class_value(s)));
+    }
+    let css = html::block_css(b);
+    if !css.is_empty() {
+        classes.push(format!("sm-css-{}", class_value(&css)));
+    }
+    let class = if classes.is_empty() { String::new() } else { format!(" class=\"{}\"", html::esc_attr(&classes.join(" "))) };
+    match b.direction.as_deref() {
+        Some(dir @ ("rtl" | "ltr")) => format!("{class} dir=\"{dir}\""),
+        _ => class,
     }
 }
 
@@ -2174,7 +2495,8 @@ mod tests {
         let xml = String::from_utf8(files.iter().find(|(n, _)| n == "d.xml").unwrap().1.clone()).unwrap();
         assert!(xml.contains("alt=\"A red rectangle on white\""), "{xml}");
         assert!(xml.contains("The rectangle is bright red."));
-        assert!(xml.contains("\">The rectangle is bright red.</prodnote>") && xml.contains("<prodnote render=\"optional\" imgref=\"img"), "{xml}");
+        // (inside a span that only carries the character style's name)
+        assert!(xml.contains("<span class=\"sm-cs-Image%20Description\">The rectangle is bright red.</span></prodnote>") && xml.contains("<prodnote render=\"optional\" imgref=\"img"), "{xml}");
         let back = import_package(&Mem(files.into_iter().collect()), "d.opf", "x").unwrap();
         let img = all_blocks(&back).into_iter().find(|b| b.block_kind == BlockType::Image).unwrap();
         assert_eq!(img.image_alt.as_deref(), Some("A red rectangle on white"));

@@ -208,9 +208,13 @@ DAISY 2.02, DAISY 3 or EPUB 3 there.</p>
 </ul>
 <p>Saving a book that was opened from its <kbd>.opf</kbd> or <kbd>ncc.html</kbd> writes it back in place, in the same kind. A
 DAISY 2.02 book that has audio is refused, because the audio would no longer match the text: use Save As to save its text as
-another book. Things a DTBook has no place for are not saved: underline, strike-through, colours, fonts, alignment and the
-audio. Each equation is saved with its text description; the fallback picture of an equation that NIMAS also asks for is not
-made.</p>
+another book. Underline, strike-through, colours, fonts, alignment, spacing, styles, comments, headers and footers are
+kept in the book and come back when Scan Master opens it; a DAISY player reads the book as it would without them. (The
+column widths, borders and shading of a table are not kept in a DAISY 3 or NIMAS book.) Each equation is saved with its text
+description; the fallback picture of an equation that NIMAS also asks for is not made.</p>
+<p><strong>Page numbers.</strong> A document of more than one page is saved with a page number at the start of each page,
+which a DAISY player announces and can go to. A book that already has printed page numbers of its own (one you opened from
+DAISY, say) is not given more.</p>
 
 <h2 id="print-a-document">Print a document</h2>
 <ul>

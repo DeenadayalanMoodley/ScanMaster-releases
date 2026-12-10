@@ -406,8 +406,7 @@ fn do_run(hwnd: HWND) {
                 format!("{source_stem} - {:02} - {title_component}", i + 1)
             };
             let out_path = out_dir.join(format!("{file_stem}.{ext}"));
-            let result = crate::encode_document_bytes_for_split(&slice.document, &ext)
-                .and_then(|bytes| std::fs::write(&out_path, &bytes).map_err(|e| format!("write failed: {e}")));
+            let result = crate::write_converted(&slice.document, &out_path, &ext);
             match result {
                 Ok(()) => ok += 1,
                 Err(e) => failed.push(format!("{}: {e}", out_path.display())),

@@ -9,7 +9,7 @@
 //! Markdig's `UseAdvancedExtensions()`), then delegates to the already-built
 //! `crate::html::import_html`.
 
-use crate::{Block, BlockType, Document, Run};
+use crate::{Block, BlockType, DocComment, Document, Run};
 use pulldown_cmark::{html, Event, Options, Parser};
 
 pub fn export_markdown(doc: &Document) -> String {
@@ -41,8 +41,23 @@ pub fn export_markdown(doc: &Document) -> String {
         }
         first = false;
         let mut lists = ListState::default();
-        for block in &page.blocks {
-            if block.block_kind == BlockType::List {
+        let mut as_html = 0;
+        for (i, block) in page.blocks.iter().enumerate() {
+            if as_html > 0 {
+                as_html -= 1;
+            } else if block.block_kind == BlockType::List {
+                // Markdown numbers only with figures: a list with letters or Roman numerals is
+                // written as the HTML list, which Markdown allows (and shows as lettered).
+                if !lists.open() {
+                    let list: &[Block] = &page.blocks[i..];
+                    let list = &list[..list.iter().position(|b| b.block_kind != BlockType::List).unwrap_or(list.len())];
+                    if list.iter().any(|b| b.is_ordered && matches!(b.list_style.as_str(), "lcletter" | "ucletter" | "lcroman" | "ucroman")) {
+                        crate::html::append_blocks(&mut out, list, crate::html::append_block);
+                        out.push('\n');
+                        as_html = list.len() - 1;
+                        continue;
+                    }
+                }
                 lists.item(&mut out, block);
             } else {
                 if lists.open() {
@@ -67,23 +82,87 @@ pub fn export_markdown(doc: &Document) -> String {
         out.push_str(&format!("\n[^{}]: {}\n", note_label(&n.id), text.replace('\n', " ")));
     }
 
-    // The comments, as footnotes (each commented passage is followed by its
-    // reference, `[^comment-1]`).
-    for (n, c) in crate::html::numbered_comments(doc, &doc.pages) {
-        let who = if c.author.is_empty() { "Comment".to_string() } else { format!("Comment by {}", c.author) };
-        let state = if c.resolved { " (resolved)" } else { "" };
-        let text = c.text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n    ");
-        out.push_str(&format!("\n[^comment-{n}]: {who}{state}: {text}\n"));
+    // The comments and the page headers and footers, in HTML comments: not shown when the
+    // Markdown is displayed, and read back. The commented text itself is marked where it is.
+    for (_, c) in crate::html::numbered_comments(doc, &doc.pages) {
+        if let Some(json) = crate::extras::safe_json(c) {
+            out.push_str(&format!("\n<!-- {COMMENT_MARK} {json} -->\n"));
+        }
+    }
+    if let Some(json) = crate::extras::header_footer_json(doc) {
+        out.push_str(&format!("\n<!-- {} {json} -->\n", crate::extras::HEADER_FOOTER));
     }
 
     out
 }
 
-/// Comments and bookmarks: each comment's number and last run (where its
-/// footnote reference goes), and each bookmark's first run.
+const COMMENT_MARK: &str = "scanmaster:comment";
+
+/// What is in `<!-- NAME {...} -->`.
+fn hidden<'a>(html: &'a str, name: &str) -> Option<&'a str> {
+    html.trim().strip_prefix("<!--")?.strip_suffix("-->")?.trim_start().strip_prefix(name)?.strip_prefix(' ').map(str::trim)
+}
+
+/// The Markdown with its pictures as files in the folder `folder` beside it: the text, and the
+/// files to write as (path from the Markdown file's folder, bytes). `existing` gives what a file
+/// already there holds: one with other contents is left alone and the picture gets another name.
+pub fn export_markdown_with_pictures(doc: &Document, folder: &str, existing: &dyn Fn(&str) -> Option<Vec<u8>>) -> (String, Vec<(String, Vec<u8>)>) {
+    struct Pictures<'a> {
+        doc: &'a Document,
+        folder: &'a str,
+        existing: &'a dyn Fn(&str) -> Option<Vec<u8>>,
+        /// Picture key -> the link written for it.
+        links: std::collections::HashMap<String, String>,
+        taken: std::collections::HashSet<String>,
+        files: Vec<(String, Vec<u8>)>,
+    }
+    impl Pictures<'_> {
+        fn link(&mut self, key: &str) -> Option<String> {
+            if let Some(link) = self.links.get(key) {
+                return Some(link.clone());
+            }
+            let bytes = self.doc.image_data.get(key)?;
+            let (ext, _) = crate::html::image_ext_mime(bytes, key);
+            let stem = key.rsplit(['/', '\\']).next().unwrap_or(key);
+            let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+            let stem: String = stem.chars().take(80).map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+            let stem = if stem.is_empty() { "image".to_string() } else { stem };
+            let mut n = 1;
+            let path = loop {
+                let path = if n == 1 { format!("{}/{stem}.{ext}", self.folder) } else { format!("{}/{stem}_{n}.{ext}", self.folder) };
+                n += 1;
+                if !self.taken.insert(path.to_lowercase()) {
+                    continue;
+                }
+                match (self.existing)(&path) {
+                    None => {
+                        self.files.push((path.clone(), bytes.clone()));
+                        break path;
+                    }
+                    Some(there) if there == *bytes => break path,
+                    Some(_) => {}
+                }
+            };
+            let link = path.replace('%', "%25").replace('#', "%23").replace('?', "%3F");
+            self.links.insert(key.to_string(), link.clone());
+            Some(link)
+        }
+    }
+    let mut pictures = Pictures { doc, folder, existing, links: Default::default(), taken: Default::default(), files: Vec::new() };
+    let mut written = doc.clone();
+    for b in written.pages.iter_mut().flat_map(|p| p.blocks.iter_mut()) {
+        if b.block_kind == BlockType::Image {
+            if let Some(link) = b.image_path.as_deref().and_then(|k| pictures.link(k)) {
+                b.image_path = Some(link);
+            }
+        }
+    }
+    (export_markdown(&written), pictures.files)
+}
+
+/// Bookmarks: each one's first run.
 #[derive(Default)]
 struct Marks {
-    last_comment_run: std::collections::HashMap<*const Run, usize>,
     first_bookmark_run: std::collections::HashSet<*const Run>,
 }
 
@@ -92,15 +171,9 @@ thread_local! {
 }
 
 fn prepare_marks(doc: &Document) {
-    let numbers: std::collections::HashMap<&str, usize> =
-        crate::html::numbered_comments(doc, &doc.pages).into_iter().map(|(n, c)| (c.id.as_str(), n)).collect();
-    let mut last: std::collections::HashMap<&str, *const Run> = std::collections::HashMap::new();
     let mut m = Marks::default();
     let mut seen = std::collections::HashSet::new();
     let mut visit = |r: &Run| {
-        if let Some(id) = r.comment_id.as_deref().filter(|id| numbers.contains_key(id)) {
-            last.insert(numbers.get_key_value(id).unwrap().0, r as *const Run);
-        }
         if let Some(name) = r.bookmark.as_deref().filter(|n| !n.is_empty()) {
             if seen.insert(name.to_string()) {
                 m.first_bookmark_run.insert(r as *const Run);
@@ -113,12 +186,11 @@ fn prepare_marks(doc: &Document) {
             cb.runs.iter().for_each(&mut visit);
         }
     }
-    m.last_comment_run = last.into_iter().map(|(id, r)| (r, numbers[id])).collect();
     MARKS.with(|x| *x.borrow_mut() = m);
 }
 
 /// Run text `t` with its bookmark (an HTML span with an `id`, which
-/// Markdown allows) and, after a comment's last run, its footnote reference.
+/// Markdown allows) and the mark of the comment it is part of.
 fn mark_run(r: &Run, mut t: String) -> String {
     let key = r as *const Run;
     MARKS.with(|m| {
@@ -130,8 +202,8 @@ fn mark_run(r: &Run, mut t: String) -> String {
                 crate::html::esc_attr(name)
             );
         }
-        if let Some(n) = m.last_comment_run.get(&key) {
-            t.push_str(&format!("[^comment-{n}]"));
+        if let Some(id) = r.comment_id.as_deref().filter(|i| !i.is_empty()) {
+            t = format!("<span data-comment=\"{}\">{t}</span>", crate::html::esc_attr(id));
         }
     });
     t
@@ -512,6 +584,8 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
     let mut events: Vec<Event> = Vec::new();
     let mut note_html = String::new();
     let mut numbers: Vec<String> = Vec::new();
+    let mut comments: Vec<DocComment> = Vec::new();
+    let mut header_footer: Option<String> = None;
     {
         let mut def: Option<(String, Vec<Event>)> = None;
         for event in Parser::new_ext(&md, options) {
@@ -534,6 +608,12 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
                         }
                     };
                     events.push(Event::InlineHtml(format!("<sup data-noteref=\"{}\">{n}</sup>", crate::html::esc_attr(&label)).into()));
+                }
+                Event::Html(ref h) if hidden(h, COMMENT_MARK).is_some() => {
+                    comments.extend(hidden(h, COMMENT_MARK).and_then(|j| serde_json::from_str::<DocComment>(j).ok()));
+                }
+                Event::Html(ref h) if hidden(h, crate::extras::HEADER_FOOTER).is_some() => {
+                    header_footer = hidden(h, crate::extras::HEADER_FOOTER).map(str::to_string);
                 }
                 other => match def.as_mut() {
                     Some((_, inner)) => inner.push(other),
@@ -562,6 +642,10 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
     }
 
     let mut doc = crate::html::import_html(&html_out, title);
+    doc.comments.extend(comments);
+    if let Some(json) = header_footer {
+        crate::extras::apply_header_footer_json(&mut doc, &json);
+    }
     if let Some(t) = front.get("title").filter(|t| !t.is_empty()) {
         doc.metadata.title = t.clone();
     }

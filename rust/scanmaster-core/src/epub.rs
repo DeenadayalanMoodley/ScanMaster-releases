@@ -157,7 +157,11 @@ fn write_epub_with(doc: &Document, images: &[(String, String, &'static str)]) ->
         crate::html::begin_marks(doc, &doc.pages, COMMENTS_FILE);
         for (i, page) in doc.pages.iter().enumerate() {
             let filename = format!("chapter{}.xhtml", i + 1);
-            let chapter_xml = build_chapter(page, &doc.metadata.title, &doc.metadata.lang);
+            let mut chapter_xml = build_chapter(page, &doc.metadata.title, &doc.metadata.lang);
+            if i == 0 {
+                // Headers and footers, kept where a reading system does not show them.
+                chapter_xml = chapter_xml.replacen("</head>", &format!("{}</head>", crate::html::header_footer_meta(doc)), 1);
+            }
             zip.start_file(format!("OEBPS/{filename}"), deflated)?;
             zip.write_all(chapter_xml.as_bytes())?;
             chapter_files.push(filename);
@@ -514,6 +518,7 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
     let mut spine_page_map: HashMap<String, i32> = HashMap::new();
     let mut comments = Vec::new();
     let mut notes = Vec::new();
+    let mut header_footer = crate::dom::HeaderFooter::default();
     // A chapter listed again is not read again: a few kilobytes could otherwise ask for
     // thousands of copies of one chapter.
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -540,6 +545,10 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
         let page_doc = crate::html::import_html(&xhtml, &title);
         comments.extend(page_doc.comments);
         notes.extend(page_doc.notes);
+        if page_doc.header_footer != crate::dom::HeaderFooter::default() {
+            header_footer = page_doc.header_footer;
+            image_data.extend(page_doc.image_data);
+        }
         let mut page_blocks: Vec<Block> = page_doc.pages.into_iter().flat_map(|p| p.blocks).collect();
         if page_blocks.is_empty() {
             continue;
@@ -596,6 +605,7 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
         table_of_contents: if toc.is_empty() { None } else { Some(toc) },
         comments,
         notes,
+        header_footer,
         ..Default::default()
     })
 }

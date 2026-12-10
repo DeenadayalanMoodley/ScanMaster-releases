@@ -5358,28 +5358,15 @@ fn import_by_format(path: &std::path::Path) -> Result<scanmaster_core::Document,
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
             let html = scanmaster_core::text_decode::decode_html(&bytes, system_code_page());
             let mut doc = scanmaster_core::html::import_html(&html, &title);
-            // Images referenced by relative path (e.g. an unzipped "web page
-            // with images") or embedded as data: URIs.
-            let base = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-            scanmaster_core::html::resolve_html_images(&mut doc, &|src| {
-                if src.contains("://") {
-                    return None; // never fetch from the network while opening a file
-                }
-                // Only a picture inside the page's own folder: a page that points an
-                // image at another file (an absolute path, `..\..\`, a network path)
-                // must not get that file's bytes into the document.
-                let file = scanmaster_core::safe_markup::resolve_under(&base, &percent_decode_path(src))?;
-                if std::fs::metadata(&file).ok()?.len() > scanmaster_core::safe_markup::MAX_IMPORTED_IMAGE_BYTES as u64 {
-                    return None;
-                }
-                std::fs::read(file).ok().filter(|b| scanmaster_core::safe_markup::looks_like_image(b))
-            });
+            load_pictures_beside(&mut doc, path);
             Ok(doc)
         }
         FileFormat::Markdown => {
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
             let md = scanmaster_core::text_decode::decode_text(&bytes, system_code_page());
-            Ok(scanmaster_core::markdown::import_markdown(&md, &title))
+            let mut doc = scanmaster_core::markdown::import_markdown(&md, &title);
+            load_pictures_beside(&mut doc, path);
+            Ok(doc)
         }
         FileFormat::Docx => {
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
@@ -5465,6 +5452,25 @@ fn web_page_zip_document(
 
 /// `%20`-style escapes in a relative `src` path, so `my%20pic.png` finds
 /// `my pic.png` on disk. Invalid escapes are kept as written.
+/// Takes in the pictures a web page or Markdown file at `path` points at by relative path (e.g.
+/// the folder saved beside a Markdown file), or embeds as data: URIs.
+fn load_pictures_beside(doc: &mut scanmaster_core::Document, path: &std::path::Path) {
+    let base = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    scanmaster_core::html::resolve_html_images(doc, &|src| {
+        if src.contains("://") {
+            return None; // never fetch from the network while opening a file
+        }
+        // Only a picture inside the file's own folder: a file that points an
+        // image at another file (an absolute path, `..\..\`, a network path)
+        // must not get that file's bytes into the document.
+        let file = scanmaster_core::safe_markup::resolve_under(&base, &percent_decode_path(src))?;
+        if std::fs::metadata(&file).ok()?.len() > scanmaster_core::safe_markup::MAX_IMPORTED_IMAGE_BYTES as u64 {
+            return None;
+        }
+        std::fs::read(file).ok().filter(|b| scanmaster_core::safe_markup::looks_like_image(b))
+    });
+}
+
 fn percent_decode_path(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -5782,6 +5788,15 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
             save_daisy_book(&doc, &path_for_thread, backup, daisy_navigation)
         } else if format == FileFormat::DaisyNcc {
             save_daisy202_text_book(&doc, &path_for_thread, backup)
+        } else if format == FileFormat::Markdown {
+            save_markdown(&doc, &path_for_thread, backup).map(|(byte_count, new_pictures, folder)| {
+                if new_pictures > 0 {
+                    *ENCODE_NOTICE.lock().unwrap() = Some(format!(
+                        "The pictures were saved in the folder \"{folder}\" beside the file. Keep that folder with the file if you move or send it."
+                    ));
+                }
+                byte_count
+            })
         } else {
             encode_document_bytes(&doc, format).and_then(|bytes| {
                 let byte_count = bytes.len();
@@ -8419,6 +8434,39 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
     })
 }
 
+/// Saves Markdown, with its pictures as files in `<name>_images` beside it. A file already there
+/// is never replaced by another picture. Returns the bytes written, how many picture files are
+/// new, and the folder's name.
+fn save_markdown(doc: &scanmaster_core::Document, path: &std::path::Path, backup: bool) -> Result<(usize, usize, String), String> {
+    let dir = path.parent().ok_or("the file needs a folder")?;
+    let folder = format!("{}_images", path.file_stem().and_then(|s| s.to_str()).unwrap_or("document"));
+    let file_at = |relative: &str| dir.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let existing = |relative: &str| {
+        let file = file_at(relative);
+        match std::fs::metadata(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // Something is there; what cannot be read is left alone too.
+            _ => Some(std::fs::read(&file).unwrap_or_default()),
+        }
+    };
+    let (text, pictures) = scanmaster_core::markdown::export_markdown_with_pictures(doc, &folder, &existing);
+    let mut total = text.len();
+    // The pictures first, so the file never points at pictures that are not there.
+    for (relative, bytes) in &pictures {
+        let target = file_at(relative);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("could not make the pictures folder {}: {e}", parent.display()))?;
+        }
+        safe_write::write_atomically(&target, bytes)?;
+        total += bytes.len();
+    }
+    if backup {
+        safe_write::make_backup(path)?;
+    }
+    safe_write::write_atomically(path, text.as_bytes())?;
+    Ok((total, pictures.len(), folder))
+}
+
 /// Saves a DAISY 3 / NIMAS book: the package (`name.opf`, the file chosen), the content (`name.xml`) and the
 /// pictures (`images/`), all in the chosen file's folder. The book keeps the identifier it had (read from the
 /// package that is being replaced), else its ISBN, else a new one. Returns the bytes written.
@@ -8569,6 +8617,15 @@ fn do_split_convert(hwnd: HWND) {
 /// format combo) to `FileFormat` and encodes - a thin `pub(crate)` wrapper
 /// so that dialog doesn't need `FileFormat` (a `main.rs`-private enum)
 /// exposed across the module boundary just for this one call.
+/// Writes a converted document to `path`: for Markdown, with its pictures beside it.
+pub(crate) fn write_converted(doc: &scanmaster_core::Document, path: &std::path::Path, ext: &str) -> Result<(), String> {
+    if file_format_for(std::path::Path::new(&format!("x.{ext}"))) == FileFormat::Markdown {
+        return save_markdown(doc, path, false).map(|_| ());
+    }
+    let bytes = encode_document_bytes_for_split(doc, ext)?;
+    std::fs::write(path, &bytes).map_err(|e| format!("write failed: {e}"))
+}
+
 pub(crate) fn encode_document_bytes_for_split(doc: &scanmaster_core::Document, ext: &str) -> Result<Vec<u8>, String> {
     let format = file_format_for(std::path::Path::new(&format!("x.{ext}")));
     encode_document_bytes(doc, format)
@@ -8656,6 +8713,29 @@ mod batch_convert_tests {
         let bytes = encode_document_bytes(&doc, FileFormat::PlainText).expect("plain text encode should succeed");
         let text = String::from_utf8(bytes).expect("plain text output should be valid utf-8");
         assert!(text.contains("hello from a test"));
+    }
+
+    #[test]
+    fn markdown_pictures_are_saved_beside_the_file_and_opened_again() {
+        let dir = std::env::temp_dir().join(format!("scanmaster_md_pictures_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = vec![0x89u8, b'P', b'N', b'G', 13, 10, 26, 10, 7];
+        let mut doc = scanmaster_core::Document::default();
+        doc.image_data.insert("images/dot.png".into(), png.clone());
+        doc.pages.push(scanmaster_core::Page {
+            blocks: vec![scanmaster_core::Block { block_kind: scanmaster_core::BlockType::Image, image_path: Some("images/dot.png".into()), image_alt: Some("a dot".into()), ..Default::default() }],
+            ..Default::default()
+        });
+        let path = dir.join("My book (1).md");
+        let (_, new_pictures, folder) = save_markdown(&doc, &path, false).unwrap();
+        assert_eq!((new_pictures, folder.as_str()), (1, "My book (1)_images"));
+        // Saving again writes no second copy.
+        assert_eq!(save_markdown(&doc, &path, false).unwrap().1, 0);
+        let back = import_document_from_path(&path).unwrap();
+        let picture = back.pages.iter().flat_map(|p| &p.blocks).find(|b| b.block_kind == scanmaster_core::BlockType::Image).unwrap();
+        assert_eq!(picture.image_path.as_ref().and_then(|k| back.image_data.get(k)), Some(&png));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

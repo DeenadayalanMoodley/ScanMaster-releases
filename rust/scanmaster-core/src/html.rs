@@ -219,6 +219,13 @@ fn render_html(doc: &Document, pages: &[Page]) -> String {
     out
 }
 
+/// The headers and footers as a `<meta>` line for a page's head ("" when there are none).
+pub(crate) fn header_footer_meta(doc: &Document) -> String {
+    crate::extras::header_footer_json(doc)
+        .map(|json| format!("<meta name=\"{}\" content=\"{}\" />\n", crate::extras::HEADER_FOOTER, esc_attr(&json)))
+        .unwrap_or_default()
+}
+
 fn render_html_pages(doc: &Document, pages: &[Page]) -> String {
     let mut out = String::new();
     out.push_str("<!DOCTYPE html>\n");
@@ -232,6 +239,8 @@ fn render_html_pages(doc: &Document, pages: &[Page]) -> String {
             out.push_str(&format!("<meta name=\"{name}\" content=\"{}\" />\n", esc_attr(value)));
         }
     }
+    // Page headers and footers belong to printed pages: kept where a browser does not show them.
+    out.push_str(&header_footer_meta(doc));
     out.push_str("<style>\n");
     out.push_str(&css_styles(&doc.styles));
     out.push_str("</style>\n");
@@ -584,6 +593,25 @@ pub(crate) fn block_needs_html(b: &Block) -> bool {
 /// the defaults.
 fn style_attr(b: &Block) -> String {
     let mut out = String::new();
+    let css = block_css(b);
+    if !css.is_empty() {
+        out.push_str(&format!(" style=\"{css}\""));
+    }
+    let s = b.style.as_str();
+    if !(s.is_empty() || s == "Normal" || s.starts_with("Heading ")) {
+        out.push_str(&format!(" data-style=\"{}\"", esc_attr(s)));
+    }
+    if let Some(lang) = b.lang.as_deref().filter(|l| !l.is_empty()) {
+        out.push_str(&format!(" lang=\"{}\"", esc_attr(lang)));
+    }
+    if let Some(dir @ ("rtl" | "ltr")) = b.direction.as_deref() {
+        out.push_str(&format!(" dir=\"{dir}\""));
+    }
+    out
+}
+
+/// A paragraph's alignment, indentation and spacing as CSS ("" for the defaults).
+pub(crate) fn block_css(b: &Block) -> String {
     let mut css = String::new();
     match b.alignment.as_str() {
         a @ ("center" | "right" | "justify") => css.push_str(&format!("text-align:{a};")),
@@ -608,20 +636,26 @@ fn style_attr(b: &Block) -> String {
         // 240 twips is a single line.
         css.push_str(&format!("line-height:{};", f64::from(b.line_spacing) / 240.0));
     }
-    if !css.is_empty() {
-        out.push_str(&format!(" style=\"{css}\""));
+    css
+}
+
+/// A run's font, size and colours as CSS ("" when it has none). A font name is cleaned and a
+/// colour checked, so the result can go in an attribute as it is.
+pub(crate) fn run_css(r: &Run) -> String {
+    let mut css = String::new();
+    if let Some(face) = r.font_face.as_deref().map(crate::safe_markup::css_font_name).filter(|f| !f.is_empty()) {
+        css.push_str(&format!("font-family:'{face}';"));
     }
-    let s = b.style.as_str();
-    if !(s.is_empty() || s == "Normal" || s.starts_with("Heading ")) {
-        out.push_str(&format!(" data-style=\"{}\"", esc_attr(s)));
+    if let Some(size) = r.font_size.filter(|s| *s > 0) {
+        css.push_str(&format!("font-size:{}pt;", size as f64 / 2.0));
     }
-    if let Some(lang) = b.lang.as_deref().filter(|l| !l.is_empty()) {
-        out.push_str(&format!(" lang=\"{}\"", esc_attr(lang)));
+    if let Some(colour) = r.colour.as_deref().and_then(crate::safe_markup::css_colour) {
+        css.push_str(&format!("color:{colour};"));
     }
-    if let Some(dir @ ("rtl" | "ltr")) = b.direction.as_deref() {
-        out.push_str(&format!(" dir=\"{dir}\""));
+    if let Some(bg) = r.highlight.as_deref().and_then(crate::safe_markup::css_colour) {
+        css.push_str(&format!("background-color:{bg};"));
     }
-    out
+    css
 }
 
 /// A paragraph's runs as markup. A line break inside a run is written as `<br/>`: a raw newline is white
@@ -672,19 +706,7 @@ fn append_runs_with(out: &mut String, runs: &[Run], breaks_as_tags: bool) {
         if r.subscript {
             t = format!("<sub>{t}</sub>");
         }
-        let mut css = String::new();
-        if let Some(face) = r.font_face.as_deref().map(crate::safe_markup::css_font_name).filter(|f| !f.is_empty()) {
-            css.push_str(&format!("font-family:'{face}';"));
-        }
-        if let Some(size) = r.font_size.filter(|s| *s > 0) {
-            css.push_str(&format!("font-size:{}pt;", size as f64 / 2.0));
-        }
-        if let Some(colour) = r.colour.as_deref().and_then(crate::safe_markup::css_colour) {
-            css.push_str(&format!("color:{};", esc_attr(&colour)));
-        }
-        if let Some(bg) = r.highlight.as_deref().and_then(crate::safe_markup::css_colour) {
-            css.push_str(&format!("background-color:{};", esc_attr(&bg)));
-        }
+        let css = run_css(r);
         let lang_attr = r.lang.as_deref().filter(|l| !l.is_empty()).map(|l| format!(" lang=\"{}\"", esc_attr(l))).unwrap_or_default();
         if !css.is_empty() || !lang_attr.is_empty() {
             let style = if css.is_empty() { String::new() } else { format!(" style=\"{css}\"") };
@@ -1270,7 +1292,7 @@ fn alignment_of(el: &HtmlNode) -> String {
 }
 
 /// A block with the indentation, spacing and line spacing its element's `style` says.
-fn with_block_fmt(mut b: Block, el: &HtmlNode) -> Block {
+pub(crate) fn with_block_fmt(mut b: Block, el: &HtmlNode) -> Block {
     let Some(style) = attr_of(el, "style") else { return b };
     let twips = |p: &str| style_value(style, p).and_then(parse_length_twips);
     b.indent_left = twips("margin-left").unwrap_or(0);
@@ -1964,7 +1986,11 @@ pub fn import_html(html: &str, title: &str) -> Document {
     metadata.subject = page_meta(&cleaned, "subject").unwrap_or_default();
     metadata.keywords = page_meta(&cleaned, "keywords").unwrap_or_default();
     metadata.description = page_meta(&cleaned, "description").unwrap_or_default();
-    Document { metadata, pages: split_pages(blocks), comments, notes, ..Default::default() }
+    let mut doc = Document { metadata, pages: split_pages(blocks), comments, notes, ..Default::default() };
+    if let Some(json) = page_meta(&cleaned, crate::extras::HEADER_FOOTER) {
+        crate::extras::apply_header_footer_json(&mut doc, &json);
+    }
+    doc
 }
 
 // ── Comments and bookmarks in web pages (and EPUB chapters) ──

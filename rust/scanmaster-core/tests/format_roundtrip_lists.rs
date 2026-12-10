@@ -158,10 +158,8 @@ fn epub_keeps_lists() {
 fn markdown_keeps_lists() {
     let md = markdown::export_markdown(&lists_doc());
     let back = markdown::import_markdown(&md, "x");
-    // Markdown has no lower-case-letter or roman numbering: those come back as plain numbers.
-    let got: Vec<_> = sig(&back).into_iter().map(|(l, o, _, s, t)| (l, o, s, t)).collect();
-    let want: Vec<_> = expected().into_iter().map(|(l, o, _, s, t)| (l, o, s, t)).collect();
-    assert_eq!(got, want, "\n{md}");
+    // Lists Markdown cannot number (letters, Roman numerals) are written as HTML lists.
+    assert_eq!(sig(&back), expected(), "\n{md}");
 }
 
 #[test]

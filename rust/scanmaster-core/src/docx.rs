@@ -2614,13 +2614,20 @@ mod tests {
         assert!(!rtf.contains("{ Start"), "no stray space before plain text: {rtf}");
 
         let md = crate::markdown::export_markdown(&doc);
-        assert!(md.contains("noted[^comment-1]"), "{md}");
-        assert!(md.contains("[^comment-1]: Comment by Sam Lee: Check <this> & that"), "{md}");
-        assert!(md.contains("[^comment-2]: Comment by Sam Lee (resolved): Over two\n    lines"), "{md}");
+        // The commented text is marked and the comments are in HTML comments, which are not shown.
+        assert!(md.contains(r#"<span data-comment="c1">noted</span>"#) && md.contains("<!-- scanmaster:comment {"), "{md}");
+        assert!(!md.contains("[^comment"), "{md}");
         assert!(md.contains(r#"<span id="bookmark-Chapter-notes" data-bookmark="Chapter notes">Start </span>"#), "{md}");
         let back = crate::markdown::import_markdown(&md, "t");
         let runs: Vec<&Run> = back.pages.iter().flat_map(|p| &p.blocks).flat_map(|b| &b.runs).collect();
         assert!(runs.iter().any(|r| r.text.contains("Start") && r.bookmark.as_deref() == Some("Chapter notes")), "{runs:?}");
+        let comments = |d: &Document| {
+            let mut c: Vec<(String, String, String, bool)> = d.comments.iter().map(|c| (c.id.clone(), c.author.clone(), c.text.clone(), c.resolved)).collect();
+            c.sort();
+            c
+        };
+        assert_eq!(comments(&back), comments(&doc));
+        assert!(runs.iter().any(|r| r.text == "noted" && r.comment_id.as_deref() == Some("c1")), "{runs:?}");
     }
 
     /// Writes `marked_document` to SCANMASTER_MARKS_SAMPLE (.docx), for

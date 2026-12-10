@@ -304,7 +304,13 @@ fn formats() -> Vec<(&'static str, Roundtrip)> {
             Ok(back)
         }),
         ("epub", |d| epub::read_epub(&epub::write_epub(d).map_err(|e| e.to_string())?, "T").map_err(|e| e.to_string())),
-        ("markdown", |d| Ok(markdown::import_markdown(&markdown::export_markdown(d), "T"))),
+        ("markdown", |d| {
+            // As the program saves it: the pictures in a folder beside the file.
+            let (md, files) = markdown::export_markdown_with_pictures(d, "T_images", &|_| None);
+            let mut back = markdown::import_markdown(&md, "T");
+            html::resolve_html_images(&mut back, &|src| files.iter().find(|(n, _)| n == src).map(|(_, b)| b.clone()));
+            Ok(back)
+        }),
         ("rtf", |d| Ok(rtf_read::import_rtf(rtf::export_rtf(d).as_bytes(), "T"))),
         ("odt", |d| odt::read_odt(&odt::write_odt(d)?, "T")),
         ("daisy3", |d| {
@@ -329,31 +335,6 @@ fn formats() -> Vec<(&'static str, Roundtrip)> {
 /// (format, feature) cells that are lost today. Anything not listed must survive.
 /// Fixing a loss means deleting its line here.
 const EXPECT_LOST: &[(&str, &str)] = &[
-    // Inherent: these formats have no place for the thing, and the help says so.
-    ("markdown", "image with alt text"), // the picture itself stays outside the .md file
-    ("markdown", "comments"),
-    ("markdown", "headers and footers"),
-    ("html", "headers and footers"),
-    ("epub", "headers and footers"),
-    // DAISY books carry structure, not looks: DTBook has no underline, strike-through, fonts,
-    // colours or alignment, and a book's pages are its print page numbers, not breaks.
-    ("daisy3", "bold italic underline strike"),
-    ("daisy3", "font, size, colour, highlight"),
-    ("daisy3", "bookmarks"),
-    ("daisy3", "inline monospace"),
-    ("daisy3", "page breaks"),
-    ("daisy3", "headers and footers"),
-    ("daisy3", "named paragraph style"),
-    ("daisy3", "character style"),
-    ("daisy3", "alignment"),
-    ("daisy3", "indentation"),
-    ("daisy3", "line and paragraph spacing"),
-    ("daisy3", "comments"),
-    // DAISY 2.02: notes are read back as ordinary text; no pages, headers or comments.
-    ("daisy202", "footnotes"),
-    ("daisy202", "page breaks"),
-    ("daisy202", "headers and footers"),
-    ("daisy202", "comments"),
 ];
 
 #[test]

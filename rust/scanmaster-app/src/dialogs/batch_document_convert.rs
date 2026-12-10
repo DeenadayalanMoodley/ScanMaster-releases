@@ -376,8 +376,7 @@ fn do_convert(hwnd: HWND) {
             let result = crate::import_document_from_path(path).and_then(|doc| {
                 let base = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "out".to_string());
                 let out_path = unique_output_path(&out_dir, &base, &ext);
-                let bytes = crate::encode_document_bytes_for_split(&doc, &ext)?;
-                std::fs::write(&out_path, &bytes).map_err(|e| format!("write failed: {e}"))
+                crate::write_converted(&doc, &out_path, &ext)
             });
             match result {
                 Ok(()) => ok += 1,
