@@ -126,6 +126,23 @@ fn docx_lists_inside_table_cells() {
 }
 
 #[test]
+fn rtf_keeps_lists() {
+    let back = rtf_read::import_rtf(rtf::export_rtf(&lists_doc()).as_bytes(), "x");
+    assert_eq!(sig(&back), expected());
+    let table = Block {
+        block_kind: BlockType::Table,
+        table_rows: Some(vec![vec![vec![bullet("in cell", 1), number("second", 1, "arabic", 1)]]]),
+        ..Default::default()
+    };
+    let doc = Document { pages: vec![Page { number: 1, blocks: vec![table], ..Default::default() }], ..Default::default() };
+    let back = rtf_read::import_rtf(rtf::export_rtf(&doc).as_bytes(), "x");
+    let cell = &back.pages[0].blocks[0].table_rows.as_ref().unwrap()[0][0];
+    assert_eq!(cell.len(), 2);
+    assert!(cell[0].block_kind == BlockType::List && !cell[0].is_ordered);
+    assert!(cell[1].block_kind == BlockType::List && cell[1].is_ordered);
+}
+
+#[test]
 fn html_keeps_lists() {
     let back = html::import_html(&html::export_html(&lists_doc()), "x");
     assert_eq!(sig(&back), expected());

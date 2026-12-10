@@ -52,6 +52,8 @@ pub mod pitch;
 pub mod word_timing;
 pub mod voicecreator_frontend;
 pub mod rtf;
+pub mod rtf_read;
+pub mod text_encoding;
 pub mod safe_markup;
 pub mod smdx;
 pub mod speech;

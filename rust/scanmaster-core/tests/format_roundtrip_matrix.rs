@@ -4,8 +4,7 @@
 //! `target/format-roundtrip-matrix.md`); the test fails when a cell is not what `EXPECT_LOST`
 //! says, so a loss cannot creep in and a fix has to be recorded.
 //!
-//! Formats: smdx, docx, html, epub, markdown, txt (text only), rtf (written only: the app opens
-//! RTF through RichEdit, see the matrix document).
+//! Formats: smdx, docx, html, epub, markdown, rtf.
 
 use std::collections::BTreeMap;
 
@@ -296,6 +295,7 @@ fn formats() -> Vec<(&'static str, Roundtrip)> {
         }),
         ("epub", |d| epub::read_epub(&epub::write_epub(d).map_err(|e| e.to_string())?, "T").map_err(|e| e.to_string())),
         ("markdown", |d| Ok(markdown::import_markdown(&markdown::export_markdown(d), "T"))),
+        ("rtf", |d| Ok(rtf_read::import_rtf(rtf::export_rtf(d).as_bytes(), "T"))),
     ]
 }
 

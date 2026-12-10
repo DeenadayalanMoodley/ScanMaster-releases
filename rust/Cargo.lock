@@ -4076,6 +4076,7 @@ name = "scanmaster-core"
 version = "2.72.0"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
  "fancy-regex",
  "image",
  "krilla",

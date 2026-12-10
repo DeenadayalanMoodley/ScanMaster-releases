@@ -1,14 +1,5 @@
-//! RTF export - Rust port of `legacy/ScanMaster.Core/Export/RtfExporter.cs`'s
-//! `BuildRtf` (a hand-built string writer, not RichEdit-based - despite
-//! that C# file's own stale header comment claiming `EM_STREAMOUT`, the
-//! actual `Export()` method never touches a RichEdit control at all).
-//!
-//! RTF *import* is deliberately NOT here: the C# `RtfImporter` parses RTF
-//! by streaming it into an off-screen `RICHEDIT50W` control (`EM_STREAMIN`)
-//! and reading back plain text - a genuine Win32/UI dependency this crate
-//! doesn't have (`scanmaster-core` is business logic only, no Win32). See
-//! `scanmaster-app`'s own RTF import code for that half, which reuses this
-//! crate only for the `Document` it produces.
+//! RTF export, a hand-built string writer. `crate::rtf_read` reads it back (and the
+//! RTF other programs write).
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,6 +16,79 @@ struct Marks {
     last: HashSet<*const Run>,
     first_bookmark: HashSet<*const Run>,
     last_bookmark: HashSet<*const Run>,
+    /// Font table, colour table (entry 0 is "automatic") and style sheet, by name.
+    fonts: Vec<String>,
+    colours: Vec<String>,
+    paragraph_styles: Vec<String>,
+    character_styles: Vec<String>,
+    notes: HashMap<String, (String, Vec<Run>)>,
+    images: HashMap<String, Vec<u8>>,
+}
+
+const LINK_BLUE: &str = "#0563C1";
+/// Style numbers: 0-8 are the built-in ones, then the document's own.
+const FIRST_PARAGRAPH_STYLE: usize = 9;
+const FIRST_CHARACTER_STYLE: usize = 100;
+
+/// "#RRGGBB" as three numbers.
+fn rgb(colour: &str) -> Option<(u8, u8, u8)> {
+    let h = colour.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii())?;
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some((byte(0)?, byte(2)?, byte(4)?))
+}
+
+fn colour_number(colour: &str) -> Option<usize> {
+    MARKS.with(|m| m.borrow().colours.iter().position(|c| c.eq_ignore_ascii_case(colour)).map(|i| i + 1))
+}
+
+/// Every run of the document: the body, tables, headers and footers.
+fn all_blocks(doc: &Document) -> Vec<&Block> {
+    fn add<'a>(b: &'a Block, out: &mut Vec<&'a Block>) {
+        out.push(b);
+        for cell in b.table_rows.iter().flatten().flatten() {
+            cell.iter().for_each(|c| add(c, out));
+        }
+    }
+    let hf = &doc.header_footer;
+    let mut out = Vec::new();
+    for b in doc.pages.iter().flat_map(|p| &p.blocks).chain([&hf.header, &hf.footer, &hf.even_header, &hf.even_footer, &hf.first_header, &hf.first_footer].into_iter().flatten()) {
+        add(b, &mut out);
+    }
+    out
+}
+
+fn prepare_tables(doc: &Document, m: &mut Marks) {
+    m.fonts = vec!["Times New Roman".into(), "Arial".into(), "Courier New".into()];
+    let add = |list: &mut Vec<String>, name: &str| {
+        if !name.is_empty() && !list.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            list.push(name.to_string());
+        }
+    };
+    let runs = all_blocks(doc).into_iter().flat_map(|b| &b.runs).chain(doc.notes.iter().flat_map(|n| &n.runs));
+    for r in runs {
+        if let Some(face) = &r.font_face {
+            add(&mut m.fonts, face);
+        }
+        for c in [&r.colour, &r.highlight].into_iter().flatten().filter(|c| rgb(c).is_some()) {
+            add(&mut m.colours, c);
+        }
+        if r.link.is_some() {
+            add(&mut m.colours, LINK_BLUE);
+        }
+        if let Some(style) = &r.char_style {
+            add(&mut m.character_styles, style);
+        }
+    }
+    for b in all_blocks(doc) {
+        if b.block_kind == BlockType::Paragraph && !b.style.is_empty() && b.style != "Normal" {
+            add(&mut m.paragraph_styles, &b.style);
+        }
+        for p in b.table_cells.iter().flatten().flatten().filter(|p| rgb(&p.shade).is_some()) {
+            add(&mut m.colours, &p.shade);
+        }
+    }
+    m.notes = doc.notes.iter().map(|n| (n.id.clone(), (n.kind.clone(), n.runs.clone()))).collect();
+    m.images = doc.image_data.clone();
 }
 
 thread_local! {
@@ -33,6 +97,7 @@ thread_local! {
 
 fn prepare_marks(doc: &Document) {
     let mut m = Marks::default();
+    prepare_tables(doc, &mut m);
     for (i, c) in doc.comments.iter().enumerate() {
         m.comments.insert(c.id.clone(), (i + 1, c.clone()));
     }
@@ -138,15 +203,9 @@ fn marks_after(out: &mut String, r: &Run) {
     });
 }
 
-/// Matches `RtfExporter.BuildRtf` field-for-field: same font table, same
-/// stylesheet (indices 0-8 map to Normal/Heading 1-6/Quote/Code, matching
-/// `AppendBlock`'s own `\s{level}` usage for headings), same per-block-kind
-/// formatting, same known, deliberately-unimplemented gap (run colour is
-/// read but never emitted - the C# exporter's own comment already says so:
-/// "simplified: ignore for now"; ported as-is, not silently fixed beyond
-/// what the C# version actually does).
 pub fn export_rtf(doc: &Document) -> String {
     let mut out = String::new();
+    prepare_marks(doc);
 
     out.push_str(r"{\rtf1\ansi\ansicpg1252\deff0");
     // The document language (\deflang), for spell checkers and screen readers.
@@ -154,27 +213,95 @@ pub fn export_rtf(doc: &Document) -> String {
         out.push_str(&format!(r"\deflang{lcid}"));
     }
 
-    out.push_str(r"{\fonttbl");
-    out.push_str(r"{\f0\froman\fcharset0 Times New Roman;}");
-    out.push_str(r"{\f1\fswiss\fcharset0 Arial;}");
-    out.push_str(r"{\f2\fmodern\fcharset0 Courier New;}");
-    out.push('}');
+    MARKS.with(|m| {
+        let m = m.borrow();
+        out.push_str(r"{\fonttbl");
+        for (i, name) in m.fonts.iter().enumerate() {
+            let family = match i {
+                0 => r"\froman",
+                1 => r"\fswiss",
+                2 => r"\fmodern",
+                _ => r"\fnil",
+            };
+            out.push_str(&format!(r"{{\f{i}{family}\fcharset0 {};}}", escape_rtf(name)));
+        }
+        out.push('}');
 
-    out.push_str(r"{\stylesheet");
-    out.push_str(r"{\s0\f0\fs24 Normal;}");
-    out.push_str(r"{\s1\f1\fs48\b Heading 1;}");
-    out.push_str(r"{\s2\f1\fs36\b Heading 2;}");
-    out.push_str(r"{\s3\f1\fs28\b\i Heading 3;}");
-    out.push_str(r"{\s4\f1\fs26\b Heading 4;}");
-    out.push_str(r"{\s5\f1\fs24\b\i Heading 5;}");
-    out.push_str(r"{\s6\f1\fs24\i Heading 6;}");
-    out.push_str(r"{\s7\f0\fs24\i Quote;}");
-    out.push_str(r"{\s8\f2\fs20 Code;}");
-    out.push('}');
+        if !m.colours.is_empty() {
+            out.push_str(r"{\colortbl;");
+            for colour in &m.colours {
+                let (r, g, b) = rgb(colour).unwrap_or_default();
+                out.push_str(&format!(r"\red{r}\green{g}\blue{b};"));
+            }
+            out.push('}');
+        }
 
+        out.push_str(r"{\stylesheet");
+        out.push_str(r"{\s0\f0\fs24 Normal;}");
+        out.push_str(r"{\s1\f1\fs48\b Heading 1;}");
+        out.push_str(r"{\s2\f1\fs36\b Heading 2;}");
+        out.push_str(r"{\s3\f1\fs28\b\i Heading 3;}");
+        out.push_str(r"{\s4\f1\fs26\b Heading 4;}");
+        out.push_str(r"{\s5\f1\fs24\b\i Heading 5;}");
+        out.push_str(r"{\s6\f1\fs24\i Heading 6;}");
+        out.push_str(r"{\s7\f0\fs24\i Quote;}");
+        out.push_str(r"{\s8\f2\fs20 Code;}");
+        for (i, name) in m.paragraph_styles.iter().enumerate() {
+            out.push_str(&format!(r"{{\s{}\f0\fs24 {};}}", FIRST_PARAGRAPH_STYLE + i, escape_rtf(name)));
+        }
+        for (i, name) in m.character_styles.iter().enumerate() {
+            out.push_str(&format!(r"{{\*\cs{}\additive {};}}", FIRST_CHARACTER_STYLE + i, escape_rtf(name)));
+        }
+        out.push('}');
+    });
+
+    let meta = &doc.metadata;
+    if !meta.title.is_empty() || !meta.author.is_empty() {
+        out.push_str(&format!(r"{{\info{{\title {}}}{{\author {}}}}}", escape_rtf(&meta.title), escape_rtf(&meta.author)));
+    }
+
+    let layout = &doc.page_layout;
+    out.push_str(&format!(
+        r"\paperw{}\paperh{}\margl{}\margr{}\margt{}\margb{}",
+        layout.width, layout.height, layout.margin_left, layout.margin_right, layout.margin_top, layout.margin_bottom
+    ));
+    if layout.landscape {
+        out.push_str(r"\landscape");
+    }
+    let hf = &doc.header_footer;
+    if hf.different_even {
+        out.push_str(r"\facingp");
+    }
+    if hf.different_first {
+        out.push_str(r"\titlepg");
+    }
+    // Footnotes at the foot of the page: without this Word takes them for endnotes.
+    if !doc.notes.is_empty() {
+        out.push_str(r"\ftnbj");
+    }
     out.push('\n');
 
-    prepare_marks(doc);
+    let lcid = crate::lang_tags::to_lcid(&doc.metadata.lang);
+    let parts: [(&str, &Vec<Block>, bool); 6] = [
+        (if hf.different_even { r"\headerr" } else { r"\header" }, &hf.header, true),
+        (if hf.different_even { r"\footerr" } else { r"\footer" }, &hf.footer, true),
+        (r"\headerl", &hf.even_header, hf.different_even),
+        (r"\footerl", &hf.even_footer, hf.different_even),
+        (r"\headerf", &hf.first_header, hf.different_first),
+        (r"\footerf", &hf.first_footer, hf.different_first),
+    ];
+    for (word, blocks, used) in parts {
+        if used && !blocks.is_empty() {
+            out.push('{');
+            out.push_str(word);
+            out.push(' ');
+            for block in blocks {
+                append_block(&mut out, block, None, lcid, &doc.metadata.lang);
+            }
+            out.push_str("}\n");
+        }
+    }
+
     for (i, page) in doc.pages.iter().enumerate() {
         if i > 0 {
             out.push_str(r"\page");
@@ -182,7 +309,7 @@ pub fn export_rtf(doc: &Document) -> String {
         }
         let markers = crate::dom::list_markers(&page.blocks);
         for (block, marker) in page.blocks.iter().zip(&markers) {
-            append_block(&mut out, block, marker.as_deref(), crate::lang_tags::to_lcid(&doc.metadata.lang));
+            append_block(&mut out, block, marker.as_deref(), lcid, &doc.metadata.lang);
         }
     }
 
@@ -192,16 +319,30 @@ pub fn export_rtf(doc: &Document) -> String {
     out
 }
 
-fn append_block(out: &mut String, b: &Block, marker: Option<&str>, document_lcid: Option<u32>) {
+/// `\langN`, and the exact tag where the number cannot say it (a region the table lacks).
+fn language_code(tag: &str) -> Option<String> {
+    let lcid = crate::lang_tags::to_lcid(tag)?;
+    let mut code = format!(r"\lang{lcid}");
+    if crate::lang_tags::from_lcid(lcid).as_deref() != Some(tag) {
+        code.push_str(&format!(r"{{\*\smlang {}}}", escape_rtf(tag)));
+    }
+    Some(code)
+}
+
+fn append_block(out: &mut String, b: &Block, marker: Option<&str>, document_lcid: Option<u32>, document_lang: &str) {
     let start = out.len();
     append_block_body(out, b, marker);
     // Every paragraph says its language (\langN after its \pard): its own,
     // else the document's. Relying on the group to end a foreign paragraph's
     // language isn't enough - RichEdit carried it into the next paragraph.
-    if let Some(lcid) = b.lang.as_deref().and_then(crate::lang_tags::to_lcid).or(document_lcid) {
+    let code = b
+        .lang
+        .as_deref()
+        .and_then(language_code)
+        .or_else(|| document_lcid.map(|lcid| if document_lang.contains('-') { language_code(document_lang).unwrap_or_else(|| format!(r"\lang{lcid}")) } else { format!(r"\lang{lcid}") }));
+    if let Some(code) = code {
         let mut from = start;
         while let Some(at) = out[from..].find(r"\pard").map(|i| from + i + r"\pard".len()) {
-            let code = format!(r"\lang{lcid}");
             out.insert_str(at, &code);
             from = at + code.len();
         }
@@ -213,13 +354,15 @@ fn append_block_body(out: &mut String, b: &Block, marker: Option<&str>) {
         BlockType::Heading => {
             let s_idx = b.level;
             out.push_str(&format!(r"{{\pard\s{s_idx}"));
-            append_alignment(out, &b.alignment);
+            paragraph_properties(out, b);
             out.push(' ');
             append_runs(out, &b.runs, true, false);
             out.push_str("\\par}\n");
         }
         BlockType::Quote => {
-            out.push_str(r"{\pard\s7\li720\ri720\i ");
+            out.push_str(r"{\pard\s7\li720\ri720");
+            paragraph_properties(out, b); // a set indent comes after, and wins
+            out.push_str(r"\i ");
             append_runs(out, &b.runs, false, false);
             out.push_str("\\par}\n");
         }
@@ -232,7 +375,10 @@ fn append_block_body(out: &mut String, b: &Block, marker: Option<&str>) {
             // The marker is written as text with a hanging indent: a reader sees "1." or a bullet the
             // same way in every program, and none of RTF's list tables is needed for that.
             let left = 360 * (b.level.clamp(1, 9) + 1);
-            out.push_str(&format!(r"{{\pard\s0\li{left}\fi-360\tx{left} "));
+            out.push_str(&format!(r"{{\pard\s0\li{left}\fi-360\tx{left}"));
+            // For readers of this file: the kind of list, its level and first number.
+            // (no space after the group: it would be text)
+            out.push_str(&format!(r"{{\*\smlist {} {} {}}}", b.effective_list_style(), b.level, b.list_start));
             out.push_str(&escape_rtf(marker.unwrap_or("\u{2022}")));
             out.push_str(r"\tab ");
             append_runs(out, &b.runs, false, false);
@@ -286,6 +432,9 @@ fn append_block_body(out: &mut String, b: &Block, marker: Option<&str>) {
                             "bottom" => flags.push_str(r"\clvertalb"),
                             _ => {}
                         }
+                        if let Some(n) = colour_number(&p.shade) {
+                            flags.push_str(&format!(r"\clcbpat{n}"));
+                        }
                         placed.push((Some(j), col, span, flags));
                         col += span;
                         j += 1;
@@ -311,7 +460,16 @@ fn append_block_body(out: &mut String, b: &Block, marker: Option<&str>) {
                 for (cell_number, _, span, _) in &placed {
                     out.push_str(r"\pard\intbl ");
                     if let Some(cell) = cell_number.and_then(|n| row.get(n)) {
-                        for cb in cell {
+                        let markers = crate::dom::list_markers(cell);
+                        for (n, cb) in cell.iter().enumerate() {
+                            if n > 0 {
+                                out.push_str(r"\par\pard\intbl ");
+                            }
+                            if cb.block_kind == BlockType::List {
+                                out.push_str(&format!(r"{{\*\smlist {} {} {}}}", cb.effective_list_style(), cb.level, cb.list_start));
+                                out.push_str(&escape_rtf(markers[n].as_deref().unwrap_or("\u{2022}")));
+                                out.push_str(r"\tab ");
+                            }
                             append_runs(out, &cb.runs, false, false);
                         }
                     }
@@ -323,28 +481,71 @@ fn append_block_body(out: &mut String, b: &Block, marker: Option<&str>) {
                 out.push_str("\\row}\n");
             }
         }
+        BlockType::Image => append_image(out, b),
         _ => {
-            // Paragraph (also the fallback for Image/Table-without-rows,
-            // matching the C# switch's own `default:` arm).
-            out.push_str(r"{\pard\s0");
-            append_alignment(out, &b.alignment);
-            if b.indent_left > 0 {
-                out.push_str(&format!(r"\li{}", b.indent_left));
-            }
-            if b.indent_right > 0 {
-                out.push_str(&format!(r"\ri{}", b.indent_right));
-            }
-            if b.space_before > 0 {
-                out.push_str(&format!(r"\sb{}", b.space_before));
-            }
-            if b.space_after > 0 {
-                out.push_str(&format!(r"\sa{}", b.space_after));
-            }
+            // Paragraph (also the fallback for a table without rows).
+            let style = MARKS.with(|m| m.borrow().paragraph_styles.iter().position(|n| *n == b.style).map_or(0, |i| FIRST_PARAGRAPH_STYLE + i));
+            out.push_str(&format!(r"{{\pard\s{style}"));
+            paragraph_properties(out, b);
             out.push(' ');
             append_runs(out, &b.runs, false, false);
             out.push_str("\\par}\n");
         }
     }
+}
+
+fn paragraph_properties(out: &mut String, b: &Block) {
+    append_alignment(out, &b.alignment);
+    for (word, value) in [("li", b.indent_left), ("ri", b.indent_right), ("fi", b.indent_first), ("sb", b.space_before), ("sa", b.space_after)] {
+        if value != 0 {
+            out.push_str(&format!("\\{word}{value}"));
+        }
+    }
+    if b.line_spacing > 0 {
+        out.push_str(&format!(r"\sl{}\slmult1", b.line_spacing));
+    }
+    if b.direction.as_deref() == Some("rtl") {
+        out.push_str(r"\rtlpar");
+    }
+}
+
+/// A picture as PNG or JPEG (others are converted), with its description.
+fn append_image(out: &mut String, b: &Block) {
+    let alt = b.image_alt.clone().unwrap_or_default();
+    let data = b.image_path.as_ref().and_then(|p| MARKS.with(|m| m.borrow().images.get(p).cloned()));
+    let picture = data.and_then(|data| {
+        let image = image::load_from_memory(&data).ok()?;
+        let size = (image.width() as i32, image.height() as i32);
+        if data.starts_with(&[0x89, b'P']) {
+            Some(("pngblip", data, size))
+        } else if data.starts_with(&[0xFF, 0xD8]) {
+            Some(("jpegblip", data, size))
+        } else {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+            Some(("pngblip", png.into_inner(), size))
+        }
+    });
+    let Some((kind, data, (w, h))) = picture else {
+        out.push_str(&format!("{{\\pard [Image: {}]\\par}}\n", escape_rtf(&alt)));
+        return;
+    };
+    let (w, h) = match (b.image_width, b.image_height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+        _ => (w, h),
+    };
+    out.push_str(r"{\pard\s0 {\pict");
+    if !alt.is_empty() {
+        out.push_str(&format!(r"{{\*\picprop{{\sp{{\sn wzDescription}}{{\sv {}}}}}}}", escape_rtf(&alt)));
+    }
+    out.push_str(&format!("\\{kind}\\picwgoal{}\\pichgoal{} ", w.saturating_mul(15), h.saturating_mul(15)));
+    for (i, byte) in data.iter().enumerate() {
+        if i > 0 && i % 64 == 0 {
+            out.push('\n');
+        }
+        let _ = std::fmt::Write::write_fmt(out, format_args!("{byte:02x}"));
+    }
+    out.push_str("}\\par}\n");
 }
 
 fn append_alignment(out: &mut String, align: &str) {
@@ -357,58 +558,118 @@ fn append_alignment(out: &mut String, align: &str) {
 }
 
 fn append_runs(out: &mut String, runs: &[Run], bold: bool, mono: bool) {
-    for r in runs {
-        marks_before(out, r);
-        let need_bold = r.bold || bold;
-        out.push('{');
-        if mono || r.font_face.as_deref() == Some("Courier New") {
-            out.push_str(r"\f2");
+    let mut i = 0;
+    while i < runs.len() {
+        // Runs with the same address are one link, however they are formatted.
+        let link = runs[i].link.as_deref().and_then(crate::safe_markup::safe_href);
+        let Some(link) = link else {
+            append_run(out, &runs[i], bold, mono, false);
+            i += 1;
+            continue;
+        };
+        let end = runs[i..].iter().position(|r| r.link != runs[i].link).map_or(runs.len(), |n| i + n);
+        let link = link.replace('"', "%22");
+        let instruction = match link.strip_prefix('#') {
+            Some(anchor) => format!(r#"HYPERLINK \\l "{}""#, escape_rtf(anchor)),
+            None => format!(r#"HYPERLINK "{}""#, escape_rtf(&link)),
+        };
+        out.push_str(&format!(r"{{\field{{\*\fldinst{{{instruction}}}}}{{\fldrslt{{"));
+        for r in &runs[i..end] {
+            append_run(out, r, bold, mono, true);
         }
-        if let Some(size) = r.font_size {
-            out.push_str(&format!(r"\fs{size}"));
-        }
-        if need_bold {
-            out.push_str(r"\b");
-        }
-        if r.italic {
-            out.push_str(r"\i");
-        }
-        if r.underline {
-            out.push_str(r"\ul");
-        }
-        if r.strikethrough {
-            out.push_str(r"\strike");
-        }
-        if r.superscript {
-            out.push_str(r"\super");
-        }
-        if r.subscript {
-            out.push_str(r"\sub");
-        }
-        // r.colour: inline colour via \red\green\blue - simplified: ignore
-        // for now. Matches RtfExporter.cs's own current behavior exactly,
-        // not a gap introduced by this port.
-        // The space ends the control words; straight after '{' it would be
-        // text (every plain run used to start with a stray space).
-        if !out.ends_with('{') {
-            out.push(' ');
-        }
-        out.push_str(&escape_rtf(&r.text));
-        out.push('}');
-        marks_after(out, r);
+        out.push_str("}}}");
+        i = end;
     }
+}
+
+fn append_run(out: &mut String, r: &Run, bold: bool, mono: bool, linked: bool) {
+    marks_before(out, r);
+    let note = r.note_ref.as_ref().and_then(|id| MARKS.with(|m| m.borrow().notes.get(id).cloned()));
+    if let Some((kind, runs)) = note {
+        out.push_str(r"{\super\chftn{\footnote");
+        if kind == "endnote" {
+            out.push_str(r"\ftnalt");
+        }
+        out.push_str(r"\pard\plain\fs20 {\super\chftn} ");
+        // (a note's own runs cannot hold another note)
+        for nr in &runs {
+            let mut nr = nr.clone();
+            nr.note_ref = None;
+            append_run(out, &nr, false, false, false);
+        }
+        out.push_str("}}");
+        marks_after(out, r);
+        return;
+    }
+    if let Some(math) = &r.math {
+        out.push_str(&format!(r"{{\*\smmath {}}}", escape_rtf(math)));
+    }
+    out.push('{');
+    if let Some(face) = &r.font_face {
+        if let Some(n) = MARKS.with(|m| m.borrow().fonts.iter().position(|f| f.eq_ignore_ascii_case(face))) {
+            out.push_str(&format!(r"\f{n}"));
+        }
+    } else if mono {
+        out.push_str(r"\f2");
+    }
+    if let Some(n) = r.char_style.as_ref().and_then(|s| MARKS.with(|m| m.borrow().character_styles.iter().position(|c| c == s))) {
+        out.push_str(&format!(r"\cs{}", FIRST_CHARACTER_STYLE + n));
+    }
+    if let Some(size) = r.font_size {
+        out.push_str(&format!(r"\fs{size}"));
+    }
+    for (on, word) in [
+        (r.bold || bold, r"\b"),
+        (r.italic, r"\i"),
+        (r.underline || linked, r"\ul"),
+        (r.strikethrough, r"\strike"),
+        (r.superscript, r"\super"),
+        (r.subscript, r"\sub"),
+    ] {
+        if on {
+            out.push_str(word);
+        }
+    }
+    let colour = r.colour.as_deref().or(linked.then_some(LINK_BLUE));
+    if let Some(n) = colour.and_then(colour_number) {
+        out.push_str(&format!(r"\cf{n}"));
+    }
+    if let Some(n) = r.highlight.as_deref().and_then(colour_number) {
+        out.push_str(&format!(r"\chshdng0\chcbpat{n}\cb{n}"));
+    }
+    if let Some(code) = r.lang.as_deref().and_then(language_code) {
+        out.push_str(&code);
+    }
+    // The space ends the control words; straight after '{' it would be
+    // text (every plain run used to start with a stray space).
+    // After a group (a language tag) nothing is needed.
+    if !out.ends_with('{') && !out.ends_with('}') {
+        out.push(' ');
+    }
+    out.push_str(&escape_rtf(&r.text));
+    out.push('}');
+    marks_after(out, r);
 }
 
 fn escape_rtf(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
-        if ch == '\\' || ch == '{' || ch == '}' {
-            out.push('\\');
-        }
-        if (ch as u32) < 128 {
-            out.push(ch);
-        } else {
-            out.push_str(&format!(r"\u{}?", ch as u32));
+        match ch {
+            '\\' | '{' | '}' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\n' => out.push_str("\\line "),
+            '\t' => out.push_str("\\tab "),
+            '\r' => {}
+            c if (c as u32) < 128 => out.push(c),
+            c => {
+                // \u takes a signed 16-bit number: two of them beyond that range.
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!(r"\u{}?", *unit as i16));
+                }
+            }
         }
     }
     out

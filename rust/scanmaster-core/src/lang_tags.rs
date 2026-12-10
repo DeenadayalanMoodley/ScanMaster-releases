@@ -78,6 +78,14 @@ pub fn to_lcid(tag: &str) -> Option<u32> {
     }).map(|(_, l)| *l)
 }
 
+/// Windows LCID -> language tag (0x040C -> "fr", 0x0809 -> "en-GB"), None when unknown.
+pub fn from_lcid(lcid: u32) -> Option<String> {
+    LCIDS.iter().find(|(_, l)| *l == lcid).map(|(tag, _)| match tag.split_once('-') {
+        Some((language, region)) => format!("{language}-{}", region.to_ascii_uppercase()),
+        None => tag.to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
