@@ -5,6 +5,22 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.73.0] - 2026-12-10
+
+### Fixed: formatting is kept
+
+- **Opening and saving a document no longer strips its looks.** The editor now keeps fonts, sizes, colours, highlight, indentation, spacing, footnote markers and code blocks. A view setting (View > Accessibility Template) and the way headings and links are drawn are still not written into your file.
+- **RTF files open with their formatting.** They used to open as plain text. Saving RTF now also keeps links, colours, fonts, styles, notes, comments, pictures, headers and footers.
+- **OpenDocument (.odt) is read and written by ScanMaster itself,** without Pandoc, which lost most formatting both ways.
+- **Links are saved in every format:** clickable in tagged PDF, written as addresses after their words in plain text. Tagged PDF now shows text colours and highlight.
+- **DAISY** books keep block quotes and code blocks.
+- **Markdown task boxes** open as ticked or empty ballot boxes and save as task boxes again.
+
+### Known limits
+
+- Not heard with a screen reader. RTF and ODT were checked against Microsoft Word, not LibreOffice.
+- DAISY and plain text have no place for most looks; HTML, EPUB and Markdown have none for page headers and footers. See `docs/format-roundtrip-matrix-2026-12.md`.
+
 ## [2.72.0] - 2026-12-10
 
 ### Security
