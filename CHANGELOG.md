@@ -7,6 +7,18 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ## [2.75.0] - 2026-12-10
 
+### Fixed: DAISY, web pages, EPUB and Markdown keep what the other formats do
+
+- **DAISY 3 and 2.02 books** now bring back underline, strike-through, fonts, sizes, colours, highlight, alignment, indentation, spacing, named styles, bookmarks, comments, headers, footers, footnotes and page breaks. Players pass over the extras; a document of more than one page gets page numbers, which a player announces and can go to.
+- **Web pages and EPUB** keep page headers and footers, hidden from browsers and reading apps.
+- **Markdown** keeps comments, headers, footers and lettered lists, and saves pictures in a `name_images` folder beside the file without replacing other files.
+- EPUB footnote links go to the notes page (they pointed nowhere).
+
+### Added: style sheets
+
+- DAISY 3, NIMAS, DAISY 2.02, EPUB and web pages carry formatting and named styles as a style sheet, so other programs that show them show the formatting too. Nothing extra is spoken.
+- A NIMAS save names itself "NIMAS 1.1" and includes a PDF of the first page as the title page. It still needs details added by hand before sending it to the NIMAC (see Help).
+
 ### Fixed: everything can be seen
 
 - **Windows and dialogs follow display scaling and the Windows text size,** open fully on the visible desktop, and get scroll bars when the screen is too small for them.
