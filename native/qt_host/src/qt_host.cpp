@@ -4189,6 +4189,7 @@ QString blockAttrs(const QTextBlockFormat& bf)
     }
     if (bf.intProperty(kLineSpacingProperty) > 0)
         css += QStringLiteral("line-height:%1;").arg(bf.intProperty(kLineSpacingProperty) / 240.0);
+    css.chop(1); // the last ';'
     if (!css.isEmpty()) a += QStringLiteral(" style=\"%1\"").arg(css);
     const QVariant sn = bf.property(QTextFormat::UserProperty);
     if (bf.headingLevel() == 0 && sn.isValid() && !sn.toString().isEmpty()) {
