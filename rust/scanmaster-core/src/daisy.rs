@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use crate::dom::{Block, BlockType, DocComment, Document, DocumentMetadata, Note, Page, Run, Style};
+use crate::stylesheet;
 use crate::html::{self, HtmlNode};
 
 // ---------------------------------------------------------------------------
@@ -453,7 +454,14 @@ impl<'a> Converter<'a> {
         let text = strip_doctype(&text);
         let root = html::parse_ordered(text.as_bytes()).map_err(|e| format!("{path} is not valid XML: {e}"))?;
         self.base = dir_of(path);
-        let root = rewrite(&root);
+        let own = self.own || {
+            let mut metas = Vec::new();
+            if let Some(head) = find(&root, "head") {
+                find_all(head, "meta", &mut metas);
+            }
+            metas.iter().any(|m| attr(m, "name") == Some(OWN_BOOK))
+        };
+        let root = rewrite(&root, own);
         // Notes the text refers to move out of the text.
         let mut refs: Vec<&HtmlNode> = Vec::new();
         find_all(&root, "span", &mut refs);
@@ -873,10 +881,31 @@ fn has_class(n: &HtmlNode, class: &str) -> bool {
 }
 
 /// What ScanMaster's classes say, as the attributes and elements the text reader knows.
-fn marked(name: &str, attrs: &[(String, String)], mut children: Vec<HtmlNode>) -> HtmlNode {
+fn marked(name: &str, attrs: &[(String, String)], mut children: Vec<HtmlNode>, own: bool) -> HtmlNode {
     let mut attrs: Vec<(String, String)> = attrs.to_vec();
     let classes = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("class")).map(|(_, v)| v.clone()).unwrap_or_default();
+    let mut css = String::new();
     for token in classes.split_whitespace() {
+        // The formatting classes mean something only in a book this program wrote.
+        if own {
+            if let Some(declaration) = stylesheet::declaration(token) {
+                css.push_str(&declaration);
+                continue;
+            }
+            if let Some(v) = token.strip_prefix("style-").and_then(stylesheet::decode) {
+                attrs.push(("data-style".to_string(), v));
+                continue;
+            }
+            if let Some(v) = token.strip_prefix("char-").and_then(stylesheet::decode) {
+                attrs.push(("data-char-style".to_string(), v));
+                continue;
+            }
+            if token == "underline" || token == "strike" {
+                let name = if token == "underline" { "u" } else { "s" };
+                children = vec![element(name, Vec::new(), std::mem::take(&mut children))];
+                continue;
+            }
+        }
         let mut add = |key: &str, value: &str| attrs.push((key.to_string(), unclass(value)));
         if let Some(v) = token.strip_prefix("sm-css-") {
             add("style", v);
@@ -892,7 +921,18 @@ fn marked(name: &str, attrs: &[(String, String)], mut children: Vec<HtmlNode>) -
             children = vec![element(&token[3..], Vec::new(), std::mem::take(&mut children))];
         }
     }
+    if !css.is_empty() {
+        attrs.push(("style".to_string(), css));
+    }
     HtmlNode::Element { name: name.to_string(), attrs, children }
+}
+
+/// The classes for a paragraph's or run's CSS; a value with no class of its own is kept as it is.
+fn format_classes(css: &str) -> Vec<String> {
+    if css.is_empty() {
+        return Vec::new();
+    }
+    stylesheet::classes_for(css).unwrap_or_else(|| vec![format!("sm-css-{}", class_value(css))])
 }
 
 /// A value as one class name (and back): only the space that separates classes, and `%`, are encoded.
@@ -905,16 +945,16 @@ fn unclass(v: &str) -> String {
 }
 
 /// `noteref` becomes a span the text reader knows (`data-noteref`: the note's id).
-fn rewrite(n: &HtmlNode) -> HtmlNode {
+fn rewrite(n: &HtmlNode, own: bool) -> HtmlNode {
     match n {
         HtmlNode::Text(t) => HtmlNode::Text(t.clone()),
         HtmlNode::Element { name, attrs, children } => {
-            let children: Vec<HtmlNode> = children.iter().map(rewrite).collect();
+            let children: Vec<HtmlNode> = children.iter().map(|c| rewrite(c, own)).collect();
             if name.eq_ignore_ascii_case("noteref") {
                 let id = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("idref")).map(|(_, v)| v.trim_start_matches('#').to_string()).unwrap_or_default();
                 return element("span", vec![("data-noteref".to_string(), id)], children);
             }
-            marked(name, attrs, children)
+            marked(name, attrs, children, own)
         }
     }
 }
@@ -1125,15 +1165,60 @@ fn fileset(doc: &Document, base: &str, identifier: &str, with_navigation: bool) 
         images.push((format!("images/{name}"), mime.to_string()));
         files.push((format!("images/{name}"), bytes.clone()));
     }
+    // The style sheet, linked as Z39.86-2005 section 12.2 asks (an XML-Style instruction with `media`).
+    // A player that shows no text, or ignores style sheets, reads the book the same.
+    let css = format!("{DTBOOK_CSS}{}", stylesheet::rules(&stylesheet::classes_in(&dtbook), &doc.styles));
+    let instruction = format!("<?xml-stylesheet href=\"{}.css\" type=\"text/css\" media=\"all\"?>\n", href(&base));
+    let dtbook = dtbook.replacen("?>\n", &format!("?>\n{instruction}"), 1);
+    files.push((format!("{base}.css"), css.into_bytes()));
     files.push((format!("{base}.xml"), dtbook.into_bytes()));
     if with_navigation {
         files.push((format!("{base}.ncx"), ncx_xml(doc, &base, identifier, &writer.headings, &writer.page_numbers).into_bytes()));
     }
-    files.push((format!("{base}.opf"), package_xml(doc, &base, identifier, &images, with_navigation).into_bytes()));
+    // NIMAS 1.1 also asks for a PDF of the title page (or the page with the ISBN and copyright): the first.
+    let mut title_page = false;
+    if !with_navigation {
+        let mut first = doc.clone();
+        first.pages.truncate(1);
+        if let Ok((pdf, _)) = crate::tagged_pdf::export_tagged_pdf(&first) {
+            files.push((format!("{base}_title_page.pdf"), pdf));
+            title_page = true;
+        }
+    }
+    files.push((format!("{base}.opf"), package_xml(doc, &base, identifier, &images, with_navigation, title_page).into_bytes()));
     Ok(files)
 }
 
-fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, String)], with_navigation: bool) -> String {
+/// How a DTBook looks in a program that shows it: DTBook's element names mean nothing to CSS by themselves.
+const DTBOOK_CSS: &str = "head { display: none; }\n\
+book, frontmatter, bodymatter, rearmatter, level, level1, level2, level3, level4, level5, level6, doctitle, docauthor, covertitle, bridgehead, h1, h2, h3, h4, h5, h6, p, list, div, blockquote, poem, linegroup, line, note, prodnote, sidebar, imggroup, caption, pagenum { display: block; }\n\
+body, book { font-family: serif; margin: 1em; }\n\
+doctitle, h1 { font-size: 2em; font-weight: bold; margin: 0.67em 0; }\n\
+h2 { font-size: 1.5em; font-weight: bold; margin: 0.75em 0; }\n\
+h3 { font-size: 1.17em; font-weight: bold; margin: 0.83em 0; }\n\
+h4, h5, h6 { font-weight: bold; margin: 1em 0; }\n\
+p, list, blockquote { margin: 0.5em 0; }\n\
+list { padding-left: 2em; }\n\
+li { display: list-item; }\n\
+blockquote { margin-left: 2em; }\n\
+strong { font-weight: bold; }\n\
+em { font-style: italic; }\n\
+sup { vertical-align: super; font-size: smaller; }\n\
+sub { vertical-align: sub; font-size: smaller; }\n\
+table { display: table; border-collapse: collapse; }\n\
+thead { display: table-header-group; }\n\
+tbody { display: table-row-group; }\n\
+tr { display: table-row; }\n\
+th, td { display: table-cell; border: 1px solid #999; padding: 0.25em; }\n\
+th { font-weight: bold; }\n";
+
+/// A file name as the target of a link.
+fn href(name: &str) -> String {
+    html::esc_attr(&name.replace('%', "%25").replace(' ', "%20"))
+}
+
+/// The package file. Without navigation the book is a NIMAS one, which names itself and its source.
+fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, String)], with_navigation: bool, title_page: bool) -> String {
     let m = &doc.metadata;
     let esc = html::esc;
     let mut opf = String::new();
@@ -1147,7 +1232,13 @@ fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, 
     if !m.publisher.trim().is_empty() {
         opf.push_str(&format!("<dc:Publisher>{}</dc:Publisher>\n", esc(&m.publisher)));
     }
-    if !m.publication_date.trim().is_empty() {
+    if !with_navigation {
+        // NIMAS: the date is the day the file was made, and the source the printed book.
+        opf.push_str(&format!("<dc:Date>{}</dc:Date>\n", today()));
+        if !m.isbn.trim().is_empty() {
+            opf.push_str(&format!("<dc:Source>{}</dc:Source>\n", esc(m.isbn.trim())));
+        }
+    } else if !m.publication_date.trim().is_empty() {
         opf.push_str(&format!("<dc:Date>{}</dc:Date>\n", esc(&m.publication_date)));
     }
     for subject in m.subject.split(';').map(str::trim).filter(|c| !c.is_empty()) {
@@ -1156,13 +1247,21 @@ fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, 
     if !m.description.trim().is_empty() {
         opf.push_str(&format!("<dc:Description>{}</dc:Description>\n", esc(&m.description)));
     }
-    opf.push_str("<dc:Format>ANSI/NISO Z39.86-2005</dc:Format>\n");
+    opf.push_str(if with_navigation { "<dc:Format>ANSI/NISO Z39.86-2005</dc:Format>\n" } else { "<dc:Format>NIMAS 1.1</dc:Format>\n" });
     opf.push_str(&format!("<dc:Identifier id=\"uid\">{}</dc:Identifier>\n<dc:Language>{}</dc:Language>\n</dc-metadata>\n", esc(identifier), esc(&m.lang)));
-    opf.push_str("<x-metadata>\n<meta name=\"dtb:multimediaType\" content=\"textNCX\" />\n<meta name=\"dtb:multimediaContent\" content=\"text\" />\n</x-metadata>\n</metadata>\n<manifest>\n");
+    opf.push_str("<x-metadata>\n<meta name=\"dtb:multimediaType\" content=\"textNCX\" />\n<meta name=\"dtb:multimediaContent\" content=\"text\" />\n");
+    if !with_navigation && !m.publication_date.trim().is_empty() {
+        opf.push_str(&format!("<meta name=\"nimas-SourceDate\" content=\"{}\" />\n", html::esc_attr(m.publication_date.trim())));
+    }
+    opf.push_str("</x-metadata>\n</metadata>\n<manifest>\n");
     opf.push_str(&format!("<item id=\"opf\" href=\"{}.opf\" media-type=\"text/xml\" />\n", html::esc_attr(base)));
     opf.push_str(&format!("<item id=\"dtbook\" href=\"{}.xml\" media-type=\"application/x-dtbook+xml\" />\n", html::esc_attr(base)));
+    opf.push_str(&format!("<item id=\"css\" href=\"{}.css\" media-type=\"text/css\" />\n", html::esc_attr(base)));
     if with_navigation {
         opf.push_str(&format!("<item id=\"ncx\" href=\"{}.ncx\" media-type=\"application/x-dtbncx+xml\" />\n", html::esc_attr(base)));
+    }
+    if title_page {
+        opf.push_str(&format!("<item id=\"titlepage\" href=\"{}_title_page.pdf\" media-type=\"application/pdf\" />\n", html::esc_attr(base)));
     }
     for (i, (path, mime)) in images.iter().enumerate() {
         opf.push_str(&format!("<item id=\"img{}\" href=\"{}\" media-type=\"{mime}\" />\n", i + 1, html::esc_attr(path)));
@@ -1264,6 +1363,9 @@ fn today() -> String {
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
 }
+
+/// The style sheet of a DAISY 2.02 book (a name no other file of the folder is likely to have).
+const DAISY202_CSS: &str = "daisy-book.css";
 
 /// A DAISY 2.02 text book (no audio): `ncc.html` (the navigation control centre), `content.html` (the whole
 /// text, with the book's styles and layout), a SMIL file for each part from one heading to the next (the
@@ -1376,9 +1478,11 @@ pub fn export_daisy202_text(doc: &Document, identifier: &str) -> Vec<(String, Ve
     ));
     // Headers and footers, kept where a player does not read them.
     content.push_str(&html::header_footer_meta(doc));
-    content.push_str(&format!("<style type=\"text/css\">\n{}</style>\n</head>\n<body>\n<a id=\"sm0\"></a>\n{body}\n</body>\n</html>\n", parts.css));
+    // DAISY 2.02 section 2.1.13.2: style sheets are linked with <link>, naming the medium.
+    let stylesheet_link = format!("<link rel=\"stylesheet\" type=\"text/css\" href=\"{DAISY202_CSS}\" media=\"all\" />\n");
+    content.push_str(&format!("<meta name=\"{}\" content=\"1\" />\n{stylesheet_link}</head>\n<body>\n<a id=\"sm0\"></a>\n{body}\n</body>\n</html>\n", stylesheet::CLASSES_META));
 
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut files: Vec<(String, Vec<u8>)> = vec![(DAISY202_CSS.to_string(), parts.css.clone().into_bytes())];
 
     // The navigation: the first entry is the book's title, then every heading, one level deeper at most each time.
     let mut ncc = String::new();
@@ -1409,7 +1513,7 @@ pub fn export_daisy202_text(doc: &Document, identifier: &str) -> Vec<(String, Ve
         ("dc:publisher", if m.publisher.trim().is_empty() { generator.clone() } else { m.publisher.clone() }),
         ("ncc:charset", "utf-8".to_string()),
         ("ncc:depth", max_level.to_string()),
-        ("ncc:files", (3 + book_parts.len() + parts.images.len()).to_string()),
+        ("ncc:files", (4 + book_parts.len() + parts.images.len()).to_string()),
         ("ncc:footnotes", "0".to_string()),
         ("ncc:generator", generator.clone()),
         ("ncc:kByteSize", "0".to_string()),
@@ -1430,7 +1534,7 @@ pub fn export_daisy202_text(doc: &Document, identifier: &str) -> Vec<(String, Ve
         }
         ncc.push_str(&format!("<meta name=\"{name}\" content=\"{}\" />\n", esc_a(&value)));
     }
-    ncc.push_str(&format!("</head>\n<body>\n{entries}</body>\n</html>\n"));
+    ncc.push_str(&format!("{stylesheet_link}</head>\n<body>\n{entries}</body>\n</html>\n"));
     files.push(("ncc.html".to_string(), ncc.into_bytes()));
     files.push(("content.html".to_string(), content.into_bytes()));
 
@@ -1576,7 +1680,8 @@ impl<'a> DtbWriter<'a> {
         let mut s = String::new();
         s.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE dtbook PUBLIC \"-//NISO//DTD dtbook 2005-3//EN\" \"http://www.daisy.org/z3986/2005/dtbook-2005-3.dtd\">\n");
         s.push_str(&format!(
-            "<dtbook xmlns=\"http://www.daisy.org/z3986/2005/dtbook/\" xmlns:m=\"http://www.w3.org/1998/Math/MathML\" version=\"2005-3\" xml:lang=\"{}\">\n<head>\n",
+            "<dtbook xmlns=\"http://www.daisy.org/z3986/2005/dtbook/\"{} version=\"2005-3\" xml:lang=\"{}\">\n<head>\n",
+            if has_math(doc) { " xmlns:m=\"http://www.w3.org/1998/Math/MathML\"" } else { "" },
             esc_a(lang)
         ));
         s.push_str(&format!("<meta name=\"dtb:uid\" content=\"{}\" />\n<meta name=\"dc:Title\" content=\"{}\" />\n", esc_a(identifier), esc_a(&m.title)));
@@ -2059,16 +2164,18 @@ impl<'a> DtbWriter<'a> {
     fn mark(&mut self, r: &Run, t: String) -> String {
         let mut classes: Vec<String> = Vec::new();
         if r.underline && r.math.is_none() {
-            classes.push("sm-u".into());
+            classes.push("underline".into());
         }
         if r.strikethrough && r.math.is_none() {
-            classes.push("sm-s".into());
+            classes.push("strike".into());
         }
-        let css = html::run_css(r);
-        if !css.is_empty() && r.math.is_none() {
-            classes.push(format!("sm-css-{}", class_value(&css)));
+        if r.math.is_none() {
+            classes.extend(format_classes(&html::run_css(r)));
         }
-        for (prefix, value) in [("sm-cs-", &r.char_style), ("sm-bm-", &r.bookmark), ("sm-cm-", &r.comment_id)] {
+        if let Some(name) = r.char_style.as_deref().filter(|v| !v.is_empty()) {
+            classes.push(format!("char-{}", stylesheet::encode(name)));
+        }
+        for (prefix, value) in [("sm-bm-", &r.bookmark), ("sm-cm-", &r.comment_id)] {
             if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
                 classes.push(format!("{prefix}{}", class_value(v)));
             }
@@ -2145,6 +2252,17 @@ impl<'a> DtbWriter<'a> {
     }
 }
 
+/// Whether any text, note, header or footer holds an equation.
+fn has_math(doc: &Document) -> bool {
+    fn runs_have(runs: &[Run]) -> bool {
+        runs.iter().any(|r| r.math.is_some())
+    }
+    fn block_has(b: &Block) -> bool {
+        runs_have(&b.runs) || b.table_rows.as_ref().is_some_and(|rows| rows.iter().flatten().flatten().any(block_has))
+    }
+    doc.pages.iter().flat_map(|p| &p.blocks).any(block_has) || doc.notes.iter().any(|n| runs_have(&n.runs))
+}
+
 /// Whether the document has printed page numbers of its own (as an opened DAISY book does).
 fn has_page_numbers(doc: &Document) -> bool {
     doc.pages.iter().flat_map(|p| &p.blocks).any(|b| b.style == PAGE_NUMBER || b.runs.iter().any(|r| r.char_style.as_deref() == Some(PAGE_NUMBER)))
@@ -2156,12 +2274,9 @@ fn block_class(b: &Block, implied: &[&str]) -> String {
     let mut classes: Vec<String> = Vec::new();
     let s = b.style.as_str();
     if !(s.is_empty() || s == "Normal" || s.starts_with("Heading ") || implied.contains(&s)) {
-        classes.push(format!("sm-ps-{}", class_value(s)));
+        classes.push(format!("style-{}", stylesheet::encode(s)));
     }
-    let css = html::block_css(b);
-    if !css.is_empty() {
-        classes.push(format!("sm-css-{}", class_value(&css)));
-    }
+    classes.extend(format_classes(&html::block_css(b)));
     let class = if classes.is_empty() { String::new() } else { format!(" class=\"{}\"", html::esc_attr(&classes.join(" "))) };
     match b.direction.as_deref() {
         Some(dir @ ("rtl" | "ltr")) => format!("{class} dir=\"{dir}\""),
@@ -2496,7 +2611,7 @@ mod tests {
         assert!(xml.contains("alt=\"A red rectangle on white\""), "{xml}");
         assert!(xml.contains("The rectangle is bright red."));
         // (inside a span that only carries the character style's name)
-        assert!(xml.contains("<span class=\"sm-cs-Image%20Description\">The rectangle is bright red.</span></prodnote>") && xml.contains("<prodnote render=\"optional\" imgref=\"img"), "{xml}");
+        assert!(xml.contains("<span class=\"char-Image_20_Description\">The rectangle is bright red.</span></prodnote>") && xml.contains("<prodnote render=\"optional\" imgref=\"img"), "{xml}");
         let back = import_package(&Mem(files.into_iter().collect()), "d.opf", "x").unwrap();
         let img = all_blocks(&back).into_iter().find(|b| b.block_kind == BlockType::Image).unwrap();
         assert_eq!(img.image_alt.as_deref(), Some("A red rectangle on white"));

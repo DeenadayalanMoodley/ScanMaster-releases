@@ -45,8 +45,9 @@ Markdown pictures folder) are in `format_roundtrip_books.rs`.
 All of it is where other programs neither show nor speak it.
 
 - **HTML, EPUB, DAISY 2.02**: headers and footers (with their pictures) in a `<meta>` of the page.
-- **DAISY 3 / NIMAS**: looks and style names as `class` values on DTBook elements (`span` for text);
-  comments, style definitions, headers and footers in `<meta>` elements of the head.
+- **DAISY 3 / NIMAS**: looks and style names as `class` values on DTBook elements (`span` for text),
+  with a style sheet that shows them; comments, style definitions, headers and footers in `<meta>`
+  elements of the head.
 - **Markdown**: comments, headers and footers in HTML comments; pictures in `<name>_images` beside
   the file.
 - **DAISY page breaks** are `pagenum` (3) and `page-normal` (2.02) with a page list for the player,
@@ -64,6 +65,29 @@ angle brackets after the linked words.
 save would write. Fonts, sizes, colours, highlight, links, footnote markers, indents, spacing,
 alignment, block quotes, code blocks, lists, tables and task boxes survive, as does formatting
 applied in the editor and copied and pasted text.
+
+## Style sheets
+
+Classes say what they do (`align-center`, `size-12pt`, `style-Caption`, `char-Speaker_20_1`); ScanMaster
+reads them back without the sheet, and still reads the earlier `sm-` classes. No rule is `!important`.
+
+| Format | Style sheet | Rule followed |
+|---|---|---|
+| DAISY 3 | `name.css`, `<?xml-stylesheet ... media="all"?>`, in the package manifest as `text/css` | Z39.86-2005 section 12.2 (XML-Style instruction with `media`; users must be able to override) and 3.3 (manifest lists style sheets) |
+| NIMAS | the same | NIMAS 1.1 says nothing about style sheets; its content must be valid Z39.86-2005, which allows them |
+| DAISY 2.02 | `daisy-book.css`, `<link>` in `ncc.html` and `content.html`, counted in `ncc:files` | DAISY 2.02 section 2.1.13.2 |
+| EPUB | `style.css` in the manifest, no `direction` or `unicode-bidi` | EPUB 3.3 sections 5.6.1 and 6.3.1.2 |
+| HTML | embedded `<style>`, so the file stays self-contained | |
+| Word, ODT, RTF | their own named paragraph and character styles | |
+
+Talking books (DAISY and EPUB with audio) carry the text, headings and audio timing, not text
+formatting.
+
+NIMAS 1.1 (AEM Center annotated specification): ScanMaster writes the DTBook, package, pictures and a
+PDF of the first page, `dc:Format` "NIMAS 1.1", `dc:Source` (the ISBN, when set) and `nimas-SourceDate`
+(the publication date, when set). Not conforming: no `nimas-SourceEdition` or `dc:Rights`, publisher
+only when set, identifier not in the "ISBN followed by NIMAS" form, picture resolution not checked, no
+`altimg` for equations, and the `<head>` (which "should be empty") holds ScanMaster's own data.
 
 ## Losses
 
@@ -86,10 +110,11 @@ applied in the editor and copied and pasted text.
 ## Not checked
 
 - Not heard with a screen reader or a DAISY player.
-- The DAISY 3 and 2.02 output was checked to be well-formed and to use elements and attributes the
-  DTBook and XHTML rules allow, but not validated against the DTDs or with DAISY Pipeline or the
-  DAISY 2.02 validator (not installed here). A sample EPUB using headers, comments and styles passed
-  EPUBCheck with no errors or warnings.
+- A sample DAISY 3 and NIMAS DTBook (formatting, notes, link, picture, table, quote, code) validates
+  against dtbook-2005-3.dtd. Books with equations were not validated: the DTD does not declare MathML.
+  Package files, NCX, SMIL and DAISY 2.02 files were checked to be well-formed only (no DAISY Pipeline
+  or 2.02 validator here). A sample EPUB passed EPUBCheck with no errors or warnings.
+- The style sheets were not looked at in a DAISY player or a browser.
 - RTF and ODT were checked in Microsoft Word, not LibreOffice (2.73.0).
 - Pasting from another program into the editor keeps the formatting Qt takes from the clipboard;
   this was tested only with text copied inside the editor.

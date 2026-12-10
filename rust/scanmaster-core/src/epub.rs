@@ -153,6 +153,8 @@ fn write_epub_with(doc: &Document, images: &[(String, String, &'static str)]) ->
         zip.write_all(CONTAINER_XML.as_bytes())?;
 
         let mut chapter_files = Vec::with_capacity(doc.pages.len() + 1);
+        // The formatting classes the pages use, for the book's style sheet.
+        let mut used = std::collections::BTreeSet::new();
         // Comments link to their own page at the end of the book.
         crate::html::begin_marks(doc, &doc.pages, COMMENTS_FILE);
         for (i, page) in doc.pages.iter().enumerate() {
@@ -163,7 +165,7 @@ fn write_epub_with(doc: &Document, images: &[(String, String, &'static str)]) ->
                 chapter_xml = chapter_xml.replacen("</head>", &format!("{}</head>", crate::html::header_footer_meta(doc)), 1);
             }
             zip.start_file(format!("OEBPS/{filename}"), deflated)?;
-            zip.write_all(chapter_xml.as_bytes())?;
+            zip.write_all(classified(&chapter_xml, &mut used).as_bytes())?;
             chapter_files.push(filename);
         }
         let comments = crate::html::comments_section(doc, &doc.pages, &|page| format!("chapter{}.xhtml", page + 1));
@@ -171,12 +173,12 @@ fn write_epub_with(doc: &Document, images: &[(String, String, &'static str)]) ->
         let notes = crate::html::notes_section(doc);
         if !notes.is_empty() {
             zip.start_file(format!("OEBPS/{NOTES_FILE}"), deflated)?;
-            zip.write_all(build_notes_page(&notes, &doc.metadata.title, &doc.metadata.lang).as_bytes())?;
+            zip.write_all(classified(&build_notes_page(&notes, &doc.metadata.title, &doc.metadata.lang), &mut used).as_bytes())?;
             chapter_files.push(NOTES_FILE.to_string());
         }
         if !comments.is_empty() {
             zip.start_file(format!("OEBPS/{COMMENTS_FILE}"), deflated)?;
-            zip.write_all(build_comments_page(&comments, &doc.metadata.title, &doc.metadata.lang).as_bytes())?;
+            zip.write_all(classified(&build_comments_page(&comments, &doc.metadata.title, &doc.metadata.lang), &mut used).as_bytes())?;
             chapter_files.push(COMMENTS_FILE.to_string());
         }
 
@@ -194,7 +196,7 @@ fn write_epub_with(doc: &Document, images: &[(String, String, &'static str)]) ->
         zip.write_all(build_nav(&chapter_files).as_bytes())?;
 
         zip.start_file("OEBPS/style.css", deflated)?;
-        zip.write_all(CSS.as_bytes())?;
+        zip.write_all(format!("{CSS}{}", crate::stylesheet::rules(&used, &doc.styles)).as_bytes())?;
 
         zip.finish()?;
     }
@@ -218,6 +220,15 @@ blockquote { font-style: italic; margin-left: 2em; color: #555; }\n\
 pre { font-family: monospace; background: #f4f4f4; padding: 0.5em; }\n\
 table { border-collapse: collapse; width: 100%; }\n\
 td, th { border: 1px solid #ccc; padding: 0.25em; }\n";
+
+/// A page with its formatting as classes of the book's style sheet.
+fn classified(page: &str, used: &mut std::collections::BTreeSet<String>) -> String {
+    let (head, body) = page.split_at(page.find("<body>").unwrap_or(0));
+    let marker = format!("<meta name=\"{}\" content=\"1\"/>\n</head>", crate::stylesheet::CLASSES_META);
+    // Footnotes are on their own page, so a reference links there.
+    let body = body.replace("<a href=\"#fn-", &format!("<a href=\"{NOTES_FILE}#fn-"));
+    format!("{}{}", head.replacen("</head>", &marker, 1), crate::stylesheet::classify(&body, used))
+}
 
 /// The page listing the book's comments.
 const COMMENTS_FILE: &str = "comments.xhtml";

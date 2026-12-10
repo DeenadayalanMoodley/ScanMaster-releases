@@ -94,7 +94,8 @@ pub(crate) fn export_html_parts(doc: &Document) -> HtmlParts {
     let start = html.find("<body>").map_or(0, |i| i + "<body>".len());
     let end = html.rfind("</body>").unwrap_or(html.len());
     let body = html[start..end].replace("<!-- page -->\n", "").trim().to_string();
-    HtmlParts { body, css: css_styles(&doc.styles), images }
+    let css = html.split_once("<style>\n").and_then(|(_, rest)| rest.split_once("</style>")).map(|(css, _)| css.to_string()).unwrap_or_default();
+    HtmlParts { body, css, images }
 }
 
 /// A copy of the document's pages where every image block's `image_path` is
@@ -216,7 +217,18 @@ fn render_html(doc: &Document, pages: &[Page]) -> String {
     begin_marks(doc, pages, "");
     let out = render_html_pages(doc, pages);
     end_marks();
-    out
+    // Formatting as classes, with their rules in the page's style sheet.
+    let at = out.find("</head><body>").unwrap_or(0);
+    let (head, body) = out.split_at(at);
+    let mut used = std::collections::BTreeSet::new();
+    let body = crate::stylesheet::classify(body, &mut used);
+    let rules = crate::stylesheet::rules(&used, &doc.styles);
+    let head = head.replacen("<style>\n", &format!("<meta name=\"{}\" content=\"1\" />\n<style>\n", crate::stylesheet::CLASSES_META), 1);
+    let head = match head.rfind("</style>") {
+        Some(end) => format!("{}{rules}{}", &head[..end], &head[end..]),
+        None => head,
+    };
+    format!("{head}{body}")
 }
 
 /// The headers and footers as a `<meta>` line for a page's head ("" when there are none).
@@ -1962,6 +1974,9 @@ pub fn import_html(html: &str, title: &str) -> Document {
     let mut notes = Vec::new();
     let blocks = match try_parse(&cleaned) {
         Some(mut root) => {
+            if page_meta(&cleaned, crate::stylesheet::CLASSES_META).is_some() {
+                crate::stylesheet::apply_classes(&mut root);
+            }
             notes = take_notes(&mut root);
             // The comments list (from ScanMaster's own pages) is the
             // document's comments, not text.

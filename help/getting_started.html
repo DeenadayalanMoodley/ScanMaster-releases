@@ -200,11 +200,13 @@ DAISY 2.02, DAISY 3 or EPUB 3 there.</p>
 <ul>
   <li><strong>DAISY 3 Book, text with pictures (NISO Z39.86)</strong> (<kbd>.opf</kbd>): the package (<code>name.opf</code>), the
       DTBook content (<code>name.xml</code>), a navigation file (<code>name.ncx</code>) listing the headings, and the pictures
-      (an <code>images</code> folder), in the folder of the file you chose.</li>
-  <li><strong>NIMAS Book, text with pictures</strong> (<kbd>.opf</kbd>): the same without the navigation file, as NIMAS packages are.</li>
+      (an <code>images</code> folder), with a style sheet (<code>name.css</code>), in the folder of the file you chose.</li>
+  <li><strong>NIMAS Book, text with pictures</strong> (<kbd>.opf</kbd>): the same without the navigation file, plus a PDF of the
+      first page (<code>name_title_page.pdf</code>), which NIMAS asks for as the title page. Make sure the first page of your
+      document is the one with the title, ISBN and copyright.</li>
   <li><strong>DAISY 2.02 Book, text with pictures</strong> (<kbd>ncc.html</kbd>): the navigation control file (<code>ncc.html</code>),
-      the text (<code>content.html</code>, with the book's styles and layout), a SMIL file for each part from one heading to the
-      next, and the pictures. Unless the name you type is <kbd>ncc</kbd>, the book is made in a new folder with that name.</li>
+      the text (<code>content.html</code>), its style sheet (<code>daisy-book.css</code>), a SMIL file for each part from one
+      heading to the next, and the pictures. Unless the name you type is <kbd>ncc</kbd>, the book is made in a new folder with that name.</li>
 </ul>
 <p>Saving a book that was opened from its <kbd>.opf</kbd> or <kbd>ncc.html</kbd> writes it back in place, in the same kind. A
 DAISY 2.02 book that has audio is refused, because the audio would no longer match the text: use Save As to save its text as
@@ -212,6 +214,11 @@ another book. Underline, strike-through, colours, fonts, alignment, spacing, sty
 kept in the book and come back when Scan Master opens it; a DAISY player reads the book as it would without them. (The
 column widths, borders and shading of a table are not kept in a DAISY 3 or NIMAS book.) Each equation is saved with its text
 description; the fallback picture of an equation that NIMAS also asks for is not made.</p>
+<p><strong>Style sheets.</strong> The fonts, colours, alignment and styles are written as a style sheet, so a program that
+shows the book on screen shows them too. Nothing in a style sheet is spoken.</p>
+<p><strong>NIMAS for publishing.</strong> A book meant for the NIMAC needs details Scan Master does not ask for or make: the
+printed book's edition and rights statement, the identifier written as the ISBN followed by <code>NIMAS</code>, pictures
+scanned at 300 dots per inch, and a picture of each equation. Add or check these before sending one.</p>
 <p><strong>Page numbers.</strong> A document of more than one page is saved with a page number at the start of each page,
 which a DAISY player announces and can go to. A book that already has printed page numbers of its own (one you opened from
 DAISY, say) is not given more.</p>

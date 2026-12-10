@@ -172,7 +172,8 @@ spacing and alignment, as far as the format you save in can hold them.</p>
       RTF are read and written by Scan Master itself; no other program is needed.</li>
   <li><strong>HTML and EPUB</strong> keep the same. They have no page headers and footers of their own, so
       Scan Master stores them in the file where a browser or reading app neither shows nor reads them, and
-      brings them back when it opens the file.</li>
+      brings them back when it opens the file. Formatting and named styles are written as a style sheet (inside the
+      web page; a file inside the EPUB).</li>
   <li><strong>Markdown</strong> keeps the same. Comments, headers and footers are stored as HTML comments,
       which are not shown when the Markdown is displayed. <strong>Pictures are saved as files in a folder
       beside the document</strong>, named after it (<code>My Book_images</code> for <code>My Book.md</code>);
