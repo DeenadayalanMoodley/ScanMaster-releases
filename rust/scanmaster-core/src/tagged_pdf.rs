@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 use krilla::color::rgb;
 use krilla::configure::{Accessibility, ConfigurationBuilder};
+use krilla::action::LinkAction;
+use krilla::annotation::{Annotation, LinkAnnotation, Target};
 use krilla::destination::XyzDestination;
 use krilla::geom::{PathBuilder, Point, Rect, Size, Transform};
 use krilla::image::Image;
@@ -178,13 +180,21 @@ impl<'a> Shaper<'a> {
 // Layout model
 // ---------------------------------------------------------------------------
 
+/// How a piece of text is drawn.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    underline: bool,
+    colour: Option<[u8; 3]>,
+    highlight: Option<[u8; 3]>,
+}
+
 /// A piece of one line drawn with one font.
 #[derive(Clone)]
 struct Seg {
     font: usize,
     size: f32,
     rise: f32,
-    underline: bool,
+    look: Look,
     text: String,
     glyphs: Vec<KrillaGlyph>,
     width: f32,
@@ -200,6 +210,8 @@ struct Atom {
     line_break: bool,
     /// Part of this equation (its key in `Layout::formulas`).
     formula: Option<usize>,
+    /// Part of this link (its key in `Layout::links`).
+    link: Option<usize>,
 }
 
 struct TextStyle {
@@ -214,6 +226,7 @@ enum Op {
     Glyphs { x: f32, y: f32, seg: Seg },
     Rect { rect: Rect, filled: bool },
     Image { image: Image, rect: Rect },
+    Highlight { rect: Rect, colour: [u8; 3] },
 }
 
 /// Content marked with one tag: a line of text (Span), an image (Other) or
@@ -235,6 +248,17 @@ enum MarkKind {
 enum Node {
     Group(TagKind, Vec<Node>),
     Content(usize),
+    /// The clickable area over the content with this id.
+    Annotation(usize),
+}
+
+/// One line's piece of a link: where it leads, its words, and its area.
+struct LinkPiece {
+    key: usize,
+    url: String,
+    label: String,
+    page: usize,
+    rect: Rect,
 }
 
 struct Layout<'a> {
@@ -263,6 +287,9 @@ struct Layout<'a> {
     /// its alternative text, as PDF/UA requires.
     formulas: HashMap<usize, (usize, String)>,
     next_formula: usize,
+    /// Content that is (part of) a link, by content id.
+    links: HashMap<usize, LinkPiece>,
+    next_link: usize,
 }
 
 const BODY_SIZE: f32 = 11.0;
@@ -397,10 +424,11 @@ impl<'a> Layout<'a> {
 
     /// Splits runs into atoms (a word and its following spaces), each
     /// shaped in the run's style, with font fallback per character.
-    fn atoms(&self, runs: &[Run], style: &TextStyle, formula_of_run: &[Option<usize>]) -> Vec<Atom> {
+    fn atoms(&self, runs: &[Run], style: &TextStyle, formula_of_run: &[Option<usize>], link_of_run: &[Option<usize>]) -> Vec<Atom> {
         let mut atoms: Vec<Atom> = Vec::new();
         let mut open = false; // the last atom has no trailing space yet: a new run continues its word
         let mut last_formula = None;
+        let mut last_link = None;
         for (ri, run) in runs.iter().enumerate() {
             if run.text.is_empty() {
                 continue;
@@ -411,6 +439,14 @@ impl<'a> Layout<'a> {
                 open = false;
             }
             last_formula = formula;
+            // So does a link.
+            let link = link_of_run.get(ri).copied().flatten();
+            if link != last_link {
+                open = false;
+            }
+            last_link = link;
+            let colour = run.colour.as_deref().and_then(rgb_of).or(link.map(|_| LINK_BLUE));
+            let look = Look { underline: run.underline || link.is_some(), colour, highlight: run.highlight.as_deref().and_then(rgb_of) };
             let bold = style.bold || run.bold;
             let italic = style.italic || run.italic;
             let primary = if style.mono {
@@ -459,13 +495,13 @@ impl<'a> Layout<'a> {
                 for c in token.chars() {
                     let f = self.shaper.font_for(primary, c);
                     if f != piece_font && !piece.is_empty() {
-                        segs.push(self.seg(piece_font, size, rise, run.underline, std::mem::take(&mut piece)));
+                        segs.push(self.seg(piece_font, size, rise, look, std::mem::take(&mut piece)));
                     }
                     piece_font = f;
                     piece.push(c);
                 }
                 if !piece.is_empty() {
-                    segs.push(self.seg(piece_font, size, rise, run.underline, piece));
+                    segs.push(self.seg(piece_font, size, rise, look, piece));
                 }
                 let trailing: f32 = segs.last().map_or(0.0, |s| trailing_width(s));
                 let width: f32 = segs.iter().map(|s| s.width).sum();
@@ -477,7 +513,7 @@ impl<'a> Layout<'a> {
                     last.segs.extend(segs);
                     last.line_break |= line_break;
                 } else if !segs.is_empty() || line_break {
-                    atoms.push(Atom { segs, width, trailing, lang: lang.clone(), line_break, formula });
+                    atoms.push(Atom { segs, width, trailing, lang: lang.clone(), line_break, formula, link });
                 }
                 open = !ends_in_space && !line_break && !token.is_empty();
             }
@@ -485,15 +521,15 @@ impl<'a> Layout<'a> {
         atoms
     }
 
-    fn seg(&self, font: usize, size: f32, rise: f32, underline: bool, text: String) -> Seg {
+    fn seg(&self, font: usize, size: f32, rise: f32, look: Look, text: String) -> Seg {
         let (glyphs, width) = self.shaper.shape(font, &text, size);
-        Seg { font, size, rise, underline, text, glyphs, width }
+        Seg { font, size, rise, look, text, glyphs, width }
     }
 
     /// Splits an atom wider than `width` (a long URL) into pieces that fit.
     fn split_atom(&self, atom: Atom, width: f32) -> Vec<Atom> {
         let mut out = Vec::new();
-        let mut cur = Atom { lang: atom.lang.clone(), formula: atom.formula, ..Default::default() };
+        let mut cur = Atom { lang: atom.lang.clone(), formula: atom.formula, link: atom.link, ..Default::default() };
         for seg in atom.segs {
             let mut piece = String::new();
             for c in seg.text.chars() {
@@ -502,16 +538,16 @@ impl<'a> Layout<'a> {
                 let (_, w) = self.shaper.shape(seg.font, &trial, seg.size);
                 if cur.width + w > width && !(piece.is_empty() && cur.segs.is_empty()) {
                     if !piece.is_empty() {
-                        let s = self.seg(seg.font, seg.size, seg.rise, seg.underline, std::mem::take(&mut piece));
+                        let s = self.seg(seg.font, seg.size, seg.rise, seg.look, std::mem::take(&mut piece));
                         cur.width += s.width;
                         cur.segs.push(s);
                     }
-                    out.push(std::mem::replace(&mut cur, Atom { lang: atom.lang.clone(), formula: atom.formula, ..Default::default() }));
+                    out.push(std::mem::replace(&mut cur, Atom { lang: atom.lang.clone(), formula: atom.formula, link: atom.link, ..Default::default() }));
                 }
                 piece.push(c);
             }
             if !piece.is_empty() {
-                let s = self.seg(seg.font, seg.size, seg.rise, seg.underline, piece);
+                let s = self.seg(seg.font, seg.size, seg.rise, seg.look, piece);
                 cur.width += s.width;
                 cur.segs.push(s);
             }
@@ -539,9 +575,32 @@ impl<'a> Layout<'a> {
                 Some(self.next_formula)
             })
             .collect();
+        // Consecutive runs with one address are one link. Web, mail and phone addresses and
+        // places in this document can be followed; others stay plain text.
+        let mut link_info: HashMap<usize, (String, String)> = HashMap::new();
+        let mut link_of_run: Vec<Option<usize>> = Vec::with_capacity(runs.len());
+        for (i, r) in runs.iter().enumerate() {
+            let url = r.link.as_deref().and_then(crate::safe_markup::safe_href).filter(|u| {
+                let lower = u.to_ascii_lowercase();
+                ["http:", "https:", "mailto:", "tel:", "#"].iter().any(|p| lower.starts_with(p))
+            });
+            let key = url.map(|url| {
+                let same = i > 0 && runs[i - 1].link == r.link;
+                let key = match link_of_run.last().copied().flatten().filter(|_| same) {
+                    Some(key) => key,
+                    None => {
+                        self.next_link += 1;
+                        self.next_link
+                    }
+                };
+                link_info.entry(key).or_insert_with(|| (url, String::new())).1.push_str(&r.text);
+                key
+            });
+            link_of_run.push(key);
+        }
         let mut lines: Vec<Vec<Atom>> = vec![Vec::new()];
         let mut line_w = 0.0;
-        for atom in self.atoms(runs, &style, &formula_of_run) {
+        for atom in self.atoms(runs, &style, &formula_of_run, &link_of_run) {
             let pieces = if atom.width - atom.trailing > width { self.split_atom(atom, width) } else { vec![atom] };
             for atom in pieces {
                 let line = lines.last_mut().unwrap();
@@ -583,21 +642,29 @@ impl<'a> Layout<'a> {
             if first.is_none() {
                 first = Some((self.page_index(), baseline));
             }
-            // The line is marked in pieces: an equation is a piece of its own.
+            // The line is marked in pieces: an equation or a link is a piece of its own.
             let mut piece_formula: Option<usize> = None;
+            let mut piece_link: Option<usize> = None;
+            let mut piece_left = x;
             let order: Vec<&Atom> = if rtl { line.iter().rev().collect() } else { line.iter().collect() };
             for atom in order {
-                if atom.formula != piece_formula && !ops.is_empty() {
+                if (atom.formula != piece_formula || atom.link != piece_link) && !ops.is_empty() {
                     if let Some(id) = self.mark(MarkKind::Span(line_lang.clone()), std::mem::take(&mut ops), true) {
                         ids.push(id);
                         if let Some(k) = piece_formula {
                             self.formulas.insert(id, (k, formula_words.get(&k).cloned().unwrap_or_default()));
                         }
+                        self.link_area(id, piece_link, &link_info, piece_left, x, baseline, max_size);
                     }
+                    piece_left = x;
+                }
+                if ops.is_empty() {
+                    piece_left = x;
                 }
                 piece_formula = atom.formula;
+                piece_link = atom.link;
                 for seg in &atom.segs {
-                    if seg.underline {
+                    if seg.look.underline {
                         let w = seg.width - trailing_width(seg);
                         if let Some(r) = Rect::from_xywh(x, baseline + seg.size * 0.12, w.max(0.1), (seg.size * 0.05).max(0.5)) {
                             underlines.push(Op::Rect { rect: r, filled: true });
@@ -606,7 +673,7 @@ impl<'a> Layout<'a> {
                     // Pieces in the same font one after another become one
                     // run of glyphs (text extraction reads it as one string).
                     let merged = match ops.last_mut() {
-                        Some(Op::Glyphs { seg: prev, .. }) if prev.font == seg.font && prev.size == seg.size && prev.rise == seg.rise && !rtl => {
+                        Some(Op::Glyphs { seg: prev, .. }) if prev.font == seg.font && prev.size == seg.size && prev.rise == seg.rise && prev.look == seg.look && seg.look.highlight.is_none() && !rtl => {
                             let shift = prev.text.len();
                             prev.text.push_str(&seg.text);
                             prev.glyphs.extend(seg.glyphs.iter().map(|g| {
@@ -620,6 +687,11 @@ impl<'a> Layout<'a> {
                         _ => false,
                     };
                     if !merged {
+                        if let Some(colour) = seg.look.highlight {
+                            if let Some(rect) = Rect::from_xywh(x, baseline - seg.rise - seg.size * 0.85, seg.width.max(0.1), seg.size * 1.1) {
+                                ops.push(Op::Highlight { rect, colour });
+                            }
+                        }
                         ops.push(Op::Glyphs { x, y: baseline - seg.rise, seg: seg.clone() });
                     }
                     x += seg.width;
@@ -630,6 +702,7 @@ impl<'a> Layout<'a> {
                 if let Some(k) = piece_formula {
                     self.formulas.insert(id, (k, formula_words.get(&k).cloned().unwrap_or_default()));
                 }
+                self.link_area(id, piece_link, &link_info, piece_left, x, baseline, max_size);
             }
             if !underlines.is_empty() {
                 self.mark(MarkKind::Artifact(ArtifactType::Layout), underlines, false);
@@ -649,6 +722,16 @@ impl<'a> Layout<'a> {
 }
 
 impl Layout<'_> {
+    /// Remembers the clickable area of one line's piece of a link.
+    #[allow(clippy::too_many_arguments)]
+    fn link_area(&mut self, id: usize, link: Option<usize>, info: &HashMap<usize, (String, String)>, left: f32, right: f32, baseline: f32, size: f32) {
+        let Some((key, (url, label))) = link.and_then(|k| info.get(&k).map(|i| (k, i))) else { return };
+        let Some(rect) = Rect::from_xywh(left, baseline - size, (right - left).max(1.0), size * 1.25) else { return };
+        let label = label.trim();
+        let label = if label.is_empty() { url.clone() } else { label.to_string() };
+        self.links.insert(id, LinkPiece { key, url: url.clone(), label, page: self.page_index(), rect });
+    }
+
     /// Lays a header (`from_bottom` false: `distance` from the top edge) or
     /// footer (`distance` from the bottom edge, ending there) out on page
     /// `page`, as `artifact`.
@@ -701,7 +784,20 @@ impl Layout<'_> {
     fn leaves(&self, ids: Vec<usize>) -> Vec<Node> {
         let mut out: Vec<Node> = Vec::new();
         let mut last_formula = None;
+        let mut last_link = None;
         for id in ids {
+            if let Some(link) = self.links.get(&id) {
+                // A Link element holds the words and the clickable area over them.
+                let kids = [Node::Content(id), Node::Annotation(id)];
+                match out.last_mut() {
+                    Some(Node::Group(_, group)) if last_link == Some(link.key) => group.extend(kids),
+                    _ => out.push(Node::Group(Tag::Link.into(), kids.into())),
+                }
+                last_link = Some(link.key);
+                last_formula = None;
+                continue;
+            }
+            last_link = None;
             match self.formulas.get(&id) {
                 Some((key, words)) => {
                     if last_formula == Some(*key) {
@@ -823,7 +919,7 @@ impl Layout<'_> {
             let mut li = Vec::new();
             if let Some((page, baseline)) = first {
                 // The label on the first line's baseline, in the margin.
-                let atoms = self.atoms(&[Run { text: label, ..Default::default() }], &TextStyle { size: BODY_SIZE, bold: false, italic: false, mono: false }, &[]);
+                let atoms = self.atoms(&[Run { text: label, ..Default::default() }], &TextStyle { size: BODY_SIZE, bold: false, italic: false, mono: false }, &[], &[]);
                 let ops: Vec<Op> = atoms
                     .into_iter()
                     .flat_map(|a| a.segs)
@@ -1079,6 +1175,8 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
         artifact: None,
         formulas: HashMap::new(),
         next_formula: 0,
+        links: HashMap::new(),
+        next_link: 0,
     };
     if layout.content_width() < 72.0 || layout.page_h - layout.top - layout.bottom < 72.0 {
         layout.left = 72.0;
@@ -1176,7 +1274,7 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
         }
     }
     for p in (0..total).filter(|_| !doc.has_headers_footers()) {
-        let atoms = layout.atoms(&[Run { text: format!("{}", p + 1), ..Default::default() }], &TextStyle { size: 9.0, bold: false, italic: false, mono: false }, &[]);
+        let atoms = layout.atoms(&[Run { text: format!("{}", p + 1), ..Default::default() }], &TextStyle { size: 9.0, bold: false, italic: false, mono: false }, &[], &[]);
         let width: f32 = atoms.iter().map(|a| a.width).sum();
         let y = page_h - layout.bottom / 2.0;
         let mut x = (page_w - width) / 2.0;
@@ -1201,7 +1299,8 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
     let settings = SerializeSettings { configuration, enable_tagging: true, ..Default::default() };
     let mut pdf = PdfDocument::new_with(settings);
     let mut identifiers: HashMap<usize, krilla::tagging::Identifier> = HashMap::new();
-    for page_marks in &layout.pages {
+    let mut annotations: HashMap<usize, krilla::tagging::Identifier> = HashMap::new();
+    for (page_number, page_marks) in layout.pages.iter().enumerate() {
         let mut page = pdf.start_page_with(PageSettings::from_wh(page_w, page_h).ok_or("bad page size")?);
         let mut surface = page.surface();
         surface.set_fill(Some(Fill { paint: rgb::Color::new(0, 0, 0).into(), ..Default::default() }));
@@ -1223,12 +1322,25 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
             }
         }
         surface.finish();
+        for marked in page_marks {
+            let Some((id, link)) = marked.id.and_then(|id| layout.links.get(&id).map(|l| (id, l))) else { continue };
+            debug_assert_eq!(link.page, page_number);
+            let target = match link.url.strip_prefix('#') {
+                Some(name) => match layout.bookmarks.iter().find(|(b, _, _)| b == name) {
+                    Some((_, p, y)) => Target::Destination(XyzDestination::new(*p, Point::from_xy(0.0, *y)).into()),
+                    None => continue,
+                },
+                None => Target::Action(LinkAction::new(link.url.clone()).into()),
+            };
+            let annotation = Annotation::new_link(LinkAnnotation::new(link.rect, target), Some(link.label.clone()));
+            annotations.insert(id, page.add_tagged_annotation(annotation));
+        }
         page.finish();
     }
 
     let mut tree = TagTree::new();
     for node in nodes {
-        if let Some(n) = build_node(node, &mut identifiers) {
+        if let Some(n) = build_node(node, &mut identifiers, &mut annotations) {
             tree.push(n);
         }
     }
@@ -1256,11 +1368,33 @@ fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Resu
     Ok((bytes, layout.report))
 }
 
+const LINK_BLUE: [u8; 3] = [0x05, 0x63, 0xC1];
+
+fn rgb_of(colour: &str) -> Option<[u8; 3]> {
+    let h = colour.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii())?;
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+fn fill(colour: [u8; 3]) -> Fill {
+    Fill { paint: rgb::Color::new(colour[0], colour[1], colour[2]).into(), ..Default::default() }
+}
+
 fn draw(surface: &mut Surface, fonts: &PdfFonts, ops: &[Op]) {
     for op in ops {
         match op {
+            Op::Highlight { rect, colour } => {
+                let mut pb = PathBuilder::new();
+                pb.push_rect(*rect);
+                let Some(path) = pb.finish() else { continue };
+                surface.set_fill(Some(fill(*colour)));
+                surface.draw_path(&path);
+                surface.set_fill(Some(fill([0, 0, 0])));
+            }
             Op::Glyphs { x, y, seg } => {
+                surface.set_fill(Some(fill(seg.look.colour.unwrap_or([0, 0, 0]))));
                 surface.draw_glyphs(Point::from_xy(*x, *y), &seg.glyphs, fonts.files[seg.font].font.clone(), &seg.text, seg.size, false);
+                surface.set_fill(Some(fill([0, 0, 0])));
             }
             Op::Rect { rect, filled } => {
                 let mut pb = PathBuilder::new();
@@ -1288,11 +1422,12 @@ fn draw(surface: &mut Surface, fonts: &PdfFonts, ops: &[Op]) {
 }
 
 /// Turns the layout's tag tree into krilla's; groups left empty are dropped.
-fn build_node(node: Node, ids: &mut HashMap<usize, krilla::tagging::Identifier>) -> Option<krilla::tagging::Node> {
+fn build_node(node: Node, ids: &mut HashMap<usize, krilla::tagging::Identifier>, annotations: &mut HashMap<usize, krilla::tagging::Identifier>) -> Option<krilla::tagging::Node> {
     match node {
         Node::Content(id) => ids.remove(&id).map(krilla::tagging::Node::from),
+        Node::Annotation(id) => annotations.remove(&id).map(krilla::tagging::Node::from),
         Node::Group(kind, children) => {
-            let children: Vec<krilla::tagging::Node> = children.into_iter().filter_map(|c| build_node(c, ids)).collect();
+            let children: Vec<krilla::tagging::Node> = children.into_iter().filter_map(|c| build_node(c, ids, annotations)).collect();
             (!children.is_empty()).then(|| TagGroup::with_children(kind, children).into())
         }
     }
@@ -1398,6 +1533,32 @@ mod tests {
         assert!(text(3).contains("Odd header Fruit") && text(3).contains("Page 3 of 4"), "{}", text(3));
         assert!(text(4).contains("Own header") && !text(4).contains("Even"), "own header, no footer: {}", text(4));
         assert!(text(3).contains("Body of page 3"));
+    }
+
+    #[test]
+    fn links_can_be_followed_and_are_tagged() {
+        let Some(fonts) = fonts() else { return };
+        let run = |t: &str, link: Option<&str>| Run { text: t.into(), link: link.map(str::to_string), ..Default::default() };
+        let mut start = para("");
+        start.runs = vec![run("See ", None), run("the ", Some("https://example.com/a")), Run { bold: true, ..run("site", Some("https://example.com/a")) }, run(", ", None), run("back", Some("#top")), run(" or ", None), run("run", Some("file:///c:/x.exe")), run(".", None)];
+        let mut long = para("");
+        long.runs = vec![run(&"a long link that wraps over lines ".repeat(8), Some("mailto:a@example.com"))];
+        let mut top = para("");
+        top.runs = vec![Run { text: "Top".into(), bookmark: Some("top".into()), ..Default::default() }];
+        let doc = Document { metadata: DocumentMetadata { title: "Links".into(), lang: "en".into(), ..Default::default() }, pages: vec![Page { number: 1, blocks: vec![top, start, long], ..Default::default() }], ..Default::default() };
+        let (bytes, _) = export_tagged_pdf_with(&doc, &fonts).expect("export (PDF/UA is validated)");
+        if let Ok(path) = std::env::var("SCANMASTER_TAGGED_LINKS_OUT") {
+            std::fs::write(path, &bytes).unwrap();
+        }
+        let pdf = lopdf::Document::load_mem(&bytes).expect("reads back");
+        let dicts: Vec<&lopdf::Dictionary> = pdf.objects.values().filter_map(|o| o.as_dict().ok()).collect();
+        let named = |d: &lopdf::Dictionary, key: &[u8], value: &[u8]| d.get(key).and_then(|v| v.as_name()).is_ok_and(|n| n == value);
+        let annotations = dicts.iter().filter(|d| named(d, b"Subtype", b"Link")).count();
+        assert!(annotations >= 4, "the site, back, and each line of the long link: {annotations}");
+        let elements = dicts.iter().filter(|d| named(d, b"S", b"Link")).count();
+        assert_eq!(elements, 3, "one Link element for each link; the file: address is plain text");
+        let all = format!("{:?}", pdf.objects);
+        assert!(all.contains("https://example.com/a") && all.contains("mailto:a@example.com") && !all.contains("x.exe"));
     }
 
     #[test]

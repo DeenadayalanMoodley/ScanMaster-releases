@@ -57,6 +57,27 @@ pub fn import_text(text: &str, title: &str) -> Document {
     }
 }
 
+/// For formats that cannot make words clickable: the address to write after run `i`, when
+/// a web, mail or phone link ends there and its words do not already say the address.
+pub(crate) fn link_address_after(runs: &[crate::dom::Run], i: usize) -> Option<String> {
+    let link = runs[i].link.as_deref()?;
+    if runs.get(i + 1).is_some_and(|next| next.link.as_deref() == Some(link)) {
+        return None;
+    }
+    let link = crate::safe_markup::safe_href(link)?;
+    let lower = link.to_ascii_lowercase();
+    if !["http:", "https:", "mailto:", "tel:"].iter().any(|p| lower.starts_with(p)) {
+        return None;
+    }
+    let start = runs[..i].iter().rposition(|r| r.link != runs[i].link).map_or(0, |p| p + 1);
+    let words: String = runs[start..=i].iter().map(|r| r.text.as_str()).collect();
+    let bare = |s: &str| {
+        let s = s.trim().trim_end_matches('/').to_ascii_lowercase();
+        ["https://", "http://", "mailto:", "tel:"].iter().find_map(|p| s.strip_prefix(p).map(str::to_string)).unwrap_or(s)
+    };
+    (bare(&words) != bare(&link)).then_some(link)
+}
+
 /// One line per block's concatenated run text, a form-feed between pages -
 /// same shape as `PlainTextExporter`'s output (a real page separator
 /// convention, not just a blank line, so a downstream reader can tell pages
@@ -72,8 +93,11 @@ pub fn export_text(doc: &Document) -> String {
                 out.push_str(m);
                 out.push(' ');
             }
-            for run in &block.runs {
+            for (i, run) in block.runs.iter().enumerate() {
                 out.push_str(&run.text);
+                if let Some(address) = link_address_after(&block.runs, i) {
+                    out.push_str(&format!(" <{address}>"));
+                }
             }
             out.push('\n');
         }
@@ -85,6 +109,22 @@ pub fn export_text(doc: &Document) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_text_says_where_a_link_leads() {
+        let run = |t: &str, link: &str| crate::dom::Run { text: t.into(), link: Some(link.into()), ..Default::default() };
+        let doc = crate::dom::Document {
+            pages: vec![crate::dom::Page {
+                blocks: vec![crate::dom::Block {
+                    runs: vec![run("the ", "https://example.com/"), run("site", "https://example.com/"), crate::dom::Run { text: ", ".into(), ..Default::default() }, run("example.org", "https://example.org/")],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(export_text(&doc).starts_with("the site <https://example.com/>, example.org\n"));
+    }
 
     #[test]
     fn import_builds_one_paragraph_per_line() {

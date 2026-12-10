@@ -795,7 +795,7 @@ fn append_image(
 }
 
 fn append_runs(out: &mut String, runs: &[Run]) {
-    for r in runs {
+    for (i, r) in runs.iter().enumerate() {
         let mut t = esc(&r.text);
         if r.bold {
             t = format!("<strong>{t}</strong>");
@@ -819,6 +819,10 @@ fn append_runs(out: &mut String, runs: &[Run]) {
             t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(colour));
         }
         out.push_str(&t);
+        // This writer cannot make words clickable, so it says where a link leads.
+        if let Some(address) = crate::text::link_address_after(runs, i) {
+            out.push_str(&format!(" &lt;{}&gt;", esc(&address)));
+        }
     }
 }
 
