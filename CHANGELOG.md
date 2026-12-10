@@ -5,6 +5,31 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.72.0] - 2026-12-10
+
+### Security
+
+Fixes from a security audit (`docs/audit-security-2026-12.md`). Nothing in it was known to have been used against anyone.
+
+- **Updates:** a released ScanMaster no longer reads `SCANMASTER_UPDATE_FEED`, a variable for testing that switched off the signature check. A release whose version number holds anything but version characters is ignored, and each download goes into a new folder under a fixed name.
+- **Speech engine programs:** the pipe ScanMaster speaks to them over now has a name nobody can guess, and ScanMaster sends text only to the program it started. Newly built engine programs also let only you, on this computer, open it.
+- **Libraries** that ScanMaster is built from were updated (TLS and certificate checking, the settings database, JSON, ZIP and compression).
+- **Exports:** Word and DAISY files no longer carry links that would run a program or open a file (HTML already left them out). The words stay.
+- **Crafted books:** an EPUB that lists one chapter thousands of times is read once, and a book of more than 500,000 paragraphs is refused.
+- **Very large files** (512 MB of text, 2 GB otherwise) and library downloads over 4 GB are refused with a message.
+- **Grammar:** the bundled LanguageTool uses a free port of its own and only the program ScanMaster started is sent your text.
+- Gemini and Google Cloud keys are sent in a request header instead of the web address; cloud speech is kept in ScanMaster's own folder for two days instead of the temporary folder for a week; system libraries are loaded from Windows' own folder only.
+
+### Fixed
+
+- A fault inside a menu command no longer closes ScanMaster with every open document: you are told the action was stopped.
+
+### Not done
+
+- The three engine programs you may already have installed (Kokoro, Piper, Supertonic and others) were not republished, so their own side of the pipe protection arrives with their next version; ScanMaster's side works with them now.
+- One older ZIP library remains inside the equation reader (MathCAT), which only opens its own built-in files.
+- Not tried with a screen reader.
+
 ## [2.71.0] - 2026-12-09
 
 ### Fixed
