@@ -169,10 +169,28 @@ impl ListState {
         out.push_str(&" ".repeat(indent));
         out.push_str(&marker);
         out.push(' ');
-        out.push_str(&rendered_inline_escaped(&b.runs));
+        // A ballot box at the start of an item is a task-list box.
+        let task = b.runs.first().and_then(|r| {
+            let rest = r.text.strip_prefix(TASK_DONE).map(|rest| ("[x] ", rest)).or_else(|| r.text.strip_prefix(TASK_TO_DO).map(|rest| ("[ ] ", rest)))?;
+            Some((rest.0, rest.1.trim_start().to_string()))
+        });
+        match task {
+            Some((marker, rest)) => {
+                let mut runs = b.runs.clone();
+                runs[0].text = rest;
+                runs.retain(|r| !r.text.is_empty());
+                out.push_str(marker);
+                out.push_str(&rendered_inline_escaped(&runs));
+            }
+            None => out.push_str(&rendered_inline_escaped(&b.runs)),
+        }
         out.push('\n');
     }
 }
+
+/// How a task-list box reads in the document: a screen reader says "ballot box" (with a cross).
+const TASK_DONE: char = '\u{2612}';
+const TASK_TO_DO: char = '\u{2610}';
 
 fn append_block(out: &mut String, b: &Block) {
     // Alignment, indentation, spacing, a named style or a language have no Markdown form: such a
@@ -534,6 +552,7 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
             Ok(mathml) => Event::InlineHtml(mathml.into()),
             Err(_) => Event::Text(format!("$${latex}$$").into()),
         },
+        Event::TaskListMarker(done) => Event::Text(format!("{} ", if done { TASK_DONE } else { TASK_TO_DO }).into()),
         other => other,
     });
     let mut html_out = String::new();

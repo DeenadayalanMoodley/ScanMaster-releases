@@ -1275,7 +1275,13 @@ fn with_block_fmt(mut b: Block, el: &HtmlNode) -> Block {
     let twips = |p: &str| style_value(style, p).and_then(parse_length_twips);
     b.indent_left = twips("margin-left").unwrap_or(0);
     b.indent_right = twips("margin-right").unwrap_or(0);
-    b.indent_first = twips("text-indent").unwrap_or(0);
+    // (a hanging indent is a negative one)
+    b.indent_first = style_value(style, "text-indent")
+        .and_then(|v| match v.trim().strip_prefix('-') {
+            Some(hanging) => parse_length_twips(hanging).map(|t| -t),
+            None => parse_length_twips(v),
+        })
+        .unwrap_or(0);
     b.space_before = twips("margin-top").unwrap_or(0);
     b.space_after = twips("margin-bottom").unwrap_or(0);
     if let Some(lh) = style_value(style, "line-height").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v > 0.0 && *v < 20.0) {

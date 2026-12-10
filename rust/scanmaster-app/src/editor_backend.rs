@@ -929,6 +929,24 @@ pub(crate) fn build_html_chunks<'a>(
                 }
             }
         }
+        fn run_css(run: &Run) -> String {
+            use scanmaster_core::safe_markup::{css_colour, css_font_name};
+            let mut css = String::new();
+            if let Some(face) = run.font_face.as_deref().map(css_font_name).filter(|f| !f.is_empty()) {
+                css.push_str(&format!("font-family:'{face}';"));
+            }
+            if let Some(size) = run.font_size.filter(|s| *s > 0) {
+                css.push_str(&format!("font-size:{}pt;", size as f64 / 2.0));
+            }
+            // Black is the editor's own text colour (and would vanish on a dark theme).
+            if let Some(colour) = run.colour.as_deref().and_then(css_colour).filter(|c| !c.eq_ignore_ascii_case("#000000")) {
+                css.push_str(&format!("color:{colour};"));
+            }
+            if let Some(colour) = run.highlight.as_deref().and_then(css_colour) {
+                css.push_str(&format!("background-color:{colour};"));
+            }
+            css
+        }
         fn runs_html(runs: &[Run], out: &mut String) -> bool {
             let mut any = false;
             for run in runs {
@@ -963,6 +981,9 @@ pub(crate) fn build_html_chunks<'a>(
                 if let Some(url) = run.link.as_deref().filter(|s| !s.is_empty()) {
                     anchors.push(("smqhlnk:", url));
                 }
+                if let Some(id) = run.note_ref.as_deref().filter(|s| !s.is_empty()) {
+                    anchors.push(("smqhnote:", id));
+                }
                 match (math, char_style) {
                     (Some(m), _) => anchors.push(("smqhmath:", m)),
                     (None, Some(cs)) => anchors.push(("smqhcs:", cs)),
@@ -979,12 +1000,20 @@ pub(crate) fn build_html_chunks<'a>(
                     }
                     out.push_str("\">");
                 }
+                // The text's own font, size and colours; the editor remembers them for saving.
+                let css = run_css(run);
+                if !css.is_empty() {
+                    out.push_str(&format!("<span style=\"{css}\">"));
+                }
                 for (on, t) in tags.iter() {
                     if *on { out.push('<'); out.push_str(t); out.push('>'); }
                 }
                 esc(&cleaned, out);
                 for (on, t) in tags.iter().rev() {
                     if *on { out.push_str("</"); out.push_str(t); out.push('>'); }
+                }
+                if !css.is_empty() {
+                    out.push_str("</span>");
                 }
                 for _ in &anchors {
                     out.push_str("</a>");
@@ -1051,14 +1080,32 @@ pub(crate) fn build_html_chunks<'a>(
             let style = match block.block_kind {
                 BlockType::Heading => "", // the heading level is the style
                 BlockType::Quote if block.style.is_empty() || block.style == "Normal" => "Quote",
+                BlockType::Code if block.style.is_empty() || block.style == "Normal" => "Code",
                 _ => block.style.as_str(),
             };
             let style = if style == "Normal" || style.starts_with("Heading ") { "" } else { style };
             let lang = block.lang.as_deref().unwrap_or("");
-            if style.is_empty() && lang.is_empty() {
+            // Indents and spacing (a list's indent is the list's own).
+            let list = block.block_kind == BlockType::List;
+            let layout = [
+                if list { 0 } else { block.indent_left },
+                block.indent_right,
+                if list { 0 } else { block.indent_first },
+                block.space_before,
+                block.space_after,
+                block.line_spacing,
+            ];
+            let layout = if layout.iter().all(|v| *v == 0) { String::new() } else { layout.map(|v| v.to_string()).join(",") };
+            if style.is_empty() && lang.is_empty() && layout.is_empty() {
                 return None;
             }
-            let entry = if lang.is_empty() { style.to_string() } else { format!("{style}\u{1F}{lang}") };
+            let entry = if !layout.is_empty() {
+                format!("{style}\u{1F}{lang}\u{1F}{layout}")
+            } else if !lang.is_empty() {
+                format!("{style}\u{1F}{lang}")
+            } else {
+                style.to_string()
+            };
             Some(names.iter().position(|n| *n == entry).unwrap_or_else(|| {
                 names.push(entry);
                 names.len() - 1
@@ -3007,5 +3054,198 @@ mod table_command_tests {
         assert_eq!((c.column_span, c.row_span), (2, 3));
         let old = TableCell::parse("1	0	3	2	1	Name	Ann").unwrap();
         assert_eq!((old.column_span, old.row_span), (1, 1));
+    }
+}
+
+/// Open-then-save through the real Qt editor. Needs the shim and Qt beside the test
+/// program: `scripts/editor-roundtrip-test.ps1` arranges that and runs it.
+#[cfg(all(test, feature = "qt-editor"))]
+mod live_editor_roundtrip {
+    use super::{build_html_chunks, document_from_structured_html};
+    use scanmaster_core::{Block, BlockType, Document, Note, Page, Run};
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW, RegisterClassW, TranslateMessage, MSG, PM_REMOVE, WINDOW_EX_STYLE, WNDCLASSW,
+        WS_OVERLAPPEDWINDOW,
+    };
+
+    unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, w, l) }
+    }
+
+    fn pump(host: &scanmaster_qt_host::QtHost) {
+        unsafe {
+            let mut msg = MSG::default();
+            for _ in 0..5 {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).into() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                host.pump_events();
+            }
+        }
+    }
+
+    fn run(t: &str) -> Run {
+        Run { text: t.into(), ..Default::default() }
+    }
+
+    fn sample() -> Document {
+        let para = |runs: Vec<Run>| Block { block_kind: BlockType::Paragraph, runs, ..Default::default() };
+        let item = |t: &str| Block { block_kind: BlockType::List, level: 1, runs: vec![run(t)], space_after: 120, ..Default::default() };
+        let cell = |r: Run| vec![para(vec![r])];
+        let blocks = vec![
+            Block { block_kind: BlockType::Heading, level: 1, runs: vec![run("A heading")], ..Default::default() },
+            para(vec![run("Plain words only.")]),
+            para(vec![
+                run("plain "),
+                Run { font_face: Some("Arial".into()), font_size: Some(28), colour: Some("#FF0000".into()), ..run("styled") },
+                run(" "),
+                Run { highlight: Some("#FFFF00".into()), ..run("marked") },
+                run(" "),
+                Run { font_face: Some("Courier New".into()), ..run("mono()") },
+                run(" "),
+                Run { link: Some("https://example.com/a".into()), ..run("a link") },
+                run(" note"),
+                Run { note_ref: Some("n1".into()), superscript: true, ..run("1") },
+                run(" end"),
+            ]),
+            Block { alignment: "center".into(), indent_left: 720, indent_right: 360, indent_first: 360, space_before: 240, space_after: 120, line_spacing: 360, ..para(vec![run("indented and spaced")]) },
+            Block { indent_left: 720, indent_first: -360, ..para(vec![run("hanging")]) },
+            para(vec![run("flush again")]),
+            Block { block_kind: BlockType::Quote, runs: vec![run("quoted words")], ..Default::default() },
+            Block { block_kind: BlockType::Code, runs: vec![run("let x = 1;")], ..Default::default() },
+            item("one"),
+            item("two"),
+            Block { block_kind: BlockType::Table, table_rows: Some(vec![vec![cell(run("Name")), cell(Run { colour: Some("#0000FF".into()), ..run("blue cell") })]]), ..Default::default() },
+            para(vec![run("last")]),
+        ];
+        let mut doc = Document { pages: vec![Page { number: 1, blocks, ..Default::default() }], ..Default::default() };
+        doc.notes.push(Note { id: "n1".into(), kind: "footnote".into(), runs: vec![run("The note.")] });
+        doc
+    }
+
+    /// What each block says about its formatting.
+    fn signature(blocks: &[Block]) -> Vec<String> {
+        blocks
+            .iter()
+            .map(|b| {
+                let mut runs: Vec<(String, String)> = Vec::new();
+                for r in &b.runs {
+                    let look = format!("{:?}/{:?}/{:?}/{:?}/{:?}/{:?}", r.font_face, r.font_size, r.colour, r.highlight, r.link, r.note_ref);
+                    match runs.last_mut() {
+                        Some((l, t)) if *l == look => t.push_str(&r.text),
+                        _ => runs.push((look, r.text.clone())),
+                    }
+                }
+                let cells: Vec<Vec<String>> = b.table_rows.iter().flatten().flatten().map(|c| signature(c)).collect();
+                let align = if b.alignment.is_empty() { "left" } else { &b.alignment };
+                format!(
+                    "{:?} {align} ind={}/{}/{} space={}/{}/{} {runs:?} {cells:?}",
+                    b.block_kind, b.indent_left, b.indent_right, b.indent_first, b.space_before, b.space_after, b.line_spacing
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "needs the Qt shim; run scripts/editor-roundtrip-test.ps1"]
+    fn open_then_save_keeps_formatting() {
+        let host = scanmaster_qt_host::QtHost::load_default().expect("the editor shim");
+        let editor = unsafe {
+            let class = w!("SmqhRoundtripHost");
+            let wc = WNDCLASSW { lpfnWndProc: Some(wnd_proc), lpszClassName: class, ..Default::default() };
+            RegisterClassW(&wc);
+            // Never shown.
+            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("round trip"), WS_OVERLAPPEDWINDOW, 0, 0, 800, 600, None, None, None, None).expect("window");
+            host.create_editor(parent.0 as *mut _, 0, 0, 800, 600).expect("editor")
+        };
+        pump(&host);
+        let doc = sample();
+        let expected = signature(&doc.pages[0].blocks);
+        // All at once, and one block to a chunk (how a large file is loaded).
+        for max_blocks in [1000, 1] {
+            let (chunks, _) = build_html_chunks(&doc.pages, None, max_blocks);
+            if max_blocks > 1 {
+                editor.load_html_document(&chunks[0], &[]).expect("load");
+            } else {
+                editor.load_html_begin(&chunks, &[]).expect("load in chunks");
+                while editor.load_html_poll().0 == 1 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(editor.load_html_finish());
+            }
+            pump(&host);
+            let (saved, _) = document_from_structured_html(&editor.structured_html(), |_| None);
+            let got = signature(&saved.pages[0].blocks);
+            assert_eq!(got.join("\n"), expected.join("\n"), "chunks of {max_blocks}\n{}", editor.structured_html());
+        }
+
+        // Links in a Markdown file and an EPUB book: opened, then saved in each format.
+        let markdown = "# Links\n\nSee [the site](https://example.com/page) and write to [us](mailto:a@example.com).\n\n- [x] done\n- [ ] to do\n";
+        let links = |d: &Document| -> Vec<(String, String)> {
+            d.pages.iter().flat_map(|p| &p.blocks).flat_map(|b| &b.runs).filter_map(|r| r.link.clone().map(|l| (r.text.clone(), l))).collect()
+        };
+        let wanted = vec![("the site".to_string(), "https://example.com/page".to_string()), ("us".to_string(), "mailto:a@example.com".to_string())];
+        let from_markdown = scanmaster_core::markdown::import_markdown(markdown, "links");
+        let from_epub = scanmaster_core::epub::read_epub(&scanmaster_core::epub::write_epub(&from_markdown).expect("epub"), "links").expect("read epub");
+        for opened in [from_markdown, from_epub] {
+            assert_eq!(links(&opened), wanted);
+            editor.load_html_document(&build_html_chunks(&opened.pages, None, 1000).0[0], &[]).expect("load");
+            pump(&host);
+            let (saved, _) = document_from_structured_html(&editor.structured_html(), |_| None);
+            assert_eq!(links(&saved), wanted, "{}", editor.structured_html());
+            let md = scanmaster_core::markdown::export_markdown(&saved);
+            assert!(md.contains("[the site](https://example.com/page)") && md.contains("- [x] done") && md.contains("- [ ] to do"), "{md}");
+            let epub = scanmaster_core::epub::read_epub(&scanmaster_core::epub::write_epub(&saved).expect("epub"), "links").expect("read epub");
+            assert_eq!(links(&epub), wanted);
+            let docx = scanmaster_core::docx::read_docx(&scanmaster_core::docx::write_docx(&saved).expect("docx"), "links").expect("read docx");
+            assert_eq!(links(&docx), wanted);
+            assert_eq!(links(&scanmaster_core::rtf_read::import_rtf(scanmaster_core::rtf::export_rtf(&saved).as_bytes(), "links")), wanted);
+        }
+
+        // Formatting given in the editor is saved; a view over the whole document is not.
+        let save = || document_from_structured_html(&editor.structured_html(), |_| None).0.pages[0].blocks[0].clone();
+        let load = |text: &str| {
+            let doc = Document { pages: vec![Page { number: 1, blocks: vec![Block { runs: vec![run(text)], ..Default::default() }], ..Default::default() }], ..Default::default() };
+            editor.load_html_document(&build_html_chunks(&doc.pages, None, 10).0[0], &[]).expect("load");
+            pump(&host);
+        };
+        load("format me");
+        editor.set_selection(0, 6);
+        editor.set_font_family("Arial");
+        editor.set_font_size(14.0);
+        editor.set_foreground_color(0x008000);
+        editor.set_highlight_color(Some(0xFFFF00));
+        editor.set_left_indent_twips(720);
+        editor.set_whole_document_font_and_color("Verdana", Some(20.0), Some(0xFFFFFF));
+        let b = save();
+        let r = &b.runs[0];
+        assert_eq!((r.text.as_str(), r.font_face.as_deref(), r.font_size), ("format", Some("Arial"), Some(28)));
+        assert_eq!((r.colour.as_deref(), r.highlight.as_deref()), (Some("#008000"), Some("#FFFF00")));
+        assert_eq!(b.indent_left, 720);
+        assert!(b.runs[1].font_face.is_none() && b.runs[1].colour.is_none() && b.runs[1].font_size.is_none(), "{:?}", b.runs[1]);
+
+        // Making a paragraph a heading drops the size it had: the heading's size is its look.
+        load("title");
+        editor.set_selection(0, 5);
+        editor.set_font_size(14.0);
+        editor.set_selection(0, 0);
+        editor.set_heading_level(2);
+        let b = save();
+        assert_eq!((b.block_kind, b.runs[0].font_size), (BlockType::Heading, None));
+
+        // Copied and pasted text keeps its formatting.
+        load("copy");
+        editor.set_selection(0, 4);
+        editor.set_foreground_color(0xFF0000);
+        editor.copy();
+        editor.set_selection(4, 4);
+        editor.paste();
+        pump(&host);
+        let b = save();
+        let red: String = b.runs.iter().filter(|r| r.colour.as_deref() == Some("#FF0000")).map(|r| r.text.as_str()).collect();
+        assert_eq!(red, "copycopy", "{:?}", b.runs);
     }
 }

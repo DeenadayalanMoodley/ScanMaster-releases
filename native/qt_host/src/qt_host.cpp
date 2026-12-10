@@ -288,11 +288,16 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
         const int commentProperty = QTextFormat::UserProperty + 4; // kCommentProperty
         const int bookmarkProperty = QTextFormat::UserProperty + 5; // kBookmarkProperty
         if (!m_edit || m_edit->textCursor().hasSelection()) return;
-        if (!f.hasProperty(mathProperty) && !f.hasProperty(commentProperty) && !f.hasProperty(bookmarkProperty)) return;
+        const int noteProperty = QTextFormat::UserProperty + 7; // kNoteProperty
+        if (!f.hasProperty(mathProperty) && !f.hasProperty(commentProperty) && !f.hasProperty(bookmarkProperty) && !f.hasProperty(noteProperty)) return;
         QTextCharFormat typing = f;
         typing.clearProperty(mathProperty);
         typing.clearProperty(commentProperty);
         typing.clearProperty(bookmarkProperty);
+        if (typing.hasProperty(noteProperty)) {
+            typing.clearProperty(noteProperty);
+            typing.setVerticalAlignment(QTextCharFormat::AlignNormal);
+        }
         m_edit->setCurrentCharFormat(typing);
     });
 
@@ -495,6 +500,83 @@ constexpr int kCommentProperty = QTextFormat::UserProperty + 4;
 constexpr int kBookmarkProperty = QTextFormat::UserProperty + 5;
 // Character property holding a hyperlink's address (Insert > Hyperlink).
 constexpr int kLinkProperty = QTextFormat::UserProperty + 6;
+// Character property holding the id of the footnote or endnote the marker refers to.
+constexpr int kNoteProperty = QTextFormat::UserProperty + 7;
+
+// The document's own formatting, which is what a save writes: kept apart from
+// how the editor happens to draw the text (heading sizes, link blue, a View >
+// accessibility template), so a view never becomes part of the file.
+constexpr int kRunFontProperty = QTextFormat::UserProperty + 20;      // family name
+constexpr int kRunSizeProperty = QTextFormat::UserProperty + 21;      // points; 0 none
+constexpr int kRunColourProperty = QTextFormat::UserProperty + 22;    // 0xRRGGBB; -1 none
+constexpr int kRunHighlightProperty = QTextFormat::UserProperty + 23; // 0xRRGGBB; -1 none
+constexpr int kIndentLeftProperty = QTextFormat::UserProperty + 24;   // twips, as are the next four
+constexpr int kIndentRightProperty = QTextFormat::UserProperty + 25;
+constexpr int kIndentFirstProperty = QTextFormat::UserProperty + 26;
+constexpr int kSpaceBeforeProperty = QTextFormat::UserProperty + 27;
+constexpr int kSpaceAfterProperty = QTextFormat::UserProperty + 28;
+constexpr int kLineSpacingProperty = QTextFormat::UserProperty + 29;  // 240ths of a line
+
+int rgbValue(const QColor& c)
+{
+    return (c.red() << 16) | (c.green() << 8) | c.blue();
+}
+
+// Records the formatting text in [from, to) was given (by a loaded file or a
+// paste) as the document's own.
+void captureRunFormats(QTextDocument* doc, int from, int to)
+{
+    struct Piece { int start; int end; QTextCharFormat add; };
+    QVector<Piece> pieces;
+    for (QTextBlock b = doc->findBlock(from); b.isValid() && b.position() < to; b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            if (!f.isValid()) continue;
+            const int fs = qMax(f.position(), from), fe = qMin(f.position() + f.length(), to);
+            if (fe <= fs) continue;
+            const QTextCharFormat cf = f.charFormat();
+            if (cf.isImageFormat()) continue;
+            QTextCharFormat add;
+            const QStringList families = cf.fontFamilies().toStringList();
+            if (!families.isEmpty() && cf.property(kRunFontProperty).toString() != families.first())
+                add.setProperty(kRunFontProperty, families.first());
+            if (cf.hasProperty(QTextFormat::FontPointSize) && cf.fontPointSize() > 0
+                && cf.property(kRunSizeProperty).toDouble() != cf.fontPointSize())
+                add.setProperty(kRunSizeProperty, cf.fontPointSize());
+            if (cf.hasProperty(QTextFormat::ForegroundBrush) && cf.foreground().style() == Qt::SolidPattern)
+                add.setProperty(kRunColourProperty, rgbValue(cf.foreground().color()));
+            if (cf.hasProperty(QTextFormat::BackgroundBrush) && cf.background().style() == Qt::SolidPattern
+                && cf.background().color().alpha() > 0)
+                add.setProperty(kRunHighlightProperty, rgbValue(cf.background().color()));
+            if (add.propertyCount() > 0) pieces.push_back({ fs, fe, add });
+        }
+    }
+    for (const Piece& p : pieces) {
+        QTextCursor c(doc);
+        c.setPosition(p.start);
+        c.setPosition(p.end, QTextCursor::KeepAnchor);
+        c.mergeCharFormat(p.add);
+    }
+}
+
+// "left,right,first,before,after,line" from the load table, as paragraph
+// formatting that is drawn and remembered.
+void applyBlockLayout(QTextBlockFormat& bf, const QString& spec)
+{
+    const QStringList v = spec.split(QLatin1Char(','));
+    if (v.size() < 6) return;
+    const int left = v[0].toInt(), right = v[1].toInt(), first = v[2].toInt();
+    const int before = v[3].toInt(), after = v[4].toInt(), line = v[5].toInt();
+    if (left) { bf.setProperty(kIndentLeftProperty, left); bf.setLeftMargin(left / 15.0); }
+    if (right) { bf.setProperty(kIndentRightProperty, right); bf.setRightMargin(right / 15.0); }
+    if (first) { bf.setProperty(kIndentFirstProperty, first); bf.setTextIndent(first / 15.0); }
+    if (before) { bf.setProperty(kSpaceBeforeProperty, before); bf.setTopMargin(before / 15.0); }
+    if (after) { bf.setProperty(kSpaceAfterProperty, after); bf.setBottomMargin(after / 15.0); }
+    if (line > 0) {
+        bf.setProperty(kLineSpacingProperty, line);
+        bf.setLineHeight(line * 100.0 / 240.0, QTextBlockFormat::ProportionalHeight);
+    }
+}
 
 // How a hyperlink is drawn: blue and underlined.
 void styleAsLink(QTextCharFormat& f, bool on)
@@ -522,7 +604,10 @@ void applyCharStyleAnchors(QTextDocument* doc)
     static const QString commentPrefix = QStringLiteral("smqhcmt:");
     static const QString bookmarkPrefix = QStringLiteral("smqhbm:");
     static const QString linkPrefix = QStringLiteral("smqhlnk:");
-    struct Span { int start; int end; QString name; QString math; QTextCharFormat first; int firstLen; QString comment; QString bookmark; QString link; };
+    static const QString notePrefix = QStringLiteral("smqhnote:");
+    // First, before anything below draws looks of its own over the text.
+    captureRunFormats(doc, 0, doc->characterCount());
+    struct Span { int start; int end; QString name; QString math; QTextCharFormat first; int firstLen; QString comment; QString bookmark; QString link; QString note; };
     QVector<Span> spans;
     // "LEN:VALUE" -> VALUE, setting `end` from LEN when there is one.
     auto value = [](const QString& rest, int start, int& end) {
@@ -539,7 +624,7 @@ void applyCharStyleAnchors(QTextDocument* doc)
             if (!f.isValid()) continue;
             const QTextCharFormat cf = f.charFormat();
             if (!cf.isAnchor()) continue;
-            Span sp{ f.position(), f.position() + f.length(), QString(), QString(), cf, f.length(), QString(), QString(), QString() };
+            Span sp{ f.position(), f.position() + f.length(), QString(), QString(), cf, f.length(), QString(), QString(), QString(), QString() };
             for (const QString& n : cf.anchorNames()) {
                 if (n.startsWith(prefix))
                     sp.name = value(n.mid(prefix.size()), sp.start, sp.end);
@@ -551,8 +636,10 @@ void applyCharStyleAnchors(QTextDocument* doc)
                     sp.bookmark = value(n.mid(bookmarkPrefix.size()), sp.start, sp.end);
                 else if (n.startsWith(linkPrefix))
                     sp.link = value(n.mid(linkPrefix.size()), sp.start, sp.end);
+                else if (n.startsWith(notePrefix))
+                    sp.note = value(n.mid(notePrefix.size()), sp.start, sp.end);
             }
-            if (!sp.name.isEmpty() || !sp.math.isEmpty() || !sp.comment.isEmpty() || !sp.bookmark.isEmpty() || !sp.link.isEmpty()) spans.push_back(sp);
+            if (!sp.name.isEmpty() || !sp.math.isEmpty() || !sp.comment.isEmpty() || !sp.bookmark.isEmpty() || !sp.link.isEmpty() || !sp.note.isEmpty()) spans.push_back(sp);
         }
     }
     for (const Span& sp : spans) {
@@ -574,6 +661,7 @@ void applyCharStyleAnchors(QTextDocument* doc)
         if (!sp.math.isEmpty()) f.setProperty(kMathProperty, sp.math);
         if (!sp.comment.isEmpty()) f.setProperty(kCommentProperty, sp.comment);
         if (!sp.bookmark.isEmpty()) f.setProperty(kBookmarkProperty, sp.bookmark);
+        if (!sp.note.isEmpty()) f.setProperty(kNoteProperty, sp.note);
         if (!sp.link.isEmpty()) {
             f.setProperty(kLinkProperty, sp.link);
             styleAsLink(f, true);
@@ -631,7 +719,9 @@ void applyStyleTable(QTextDocument* doc, const QStringList& names)
         if (k >= names.size()) continue;
         const QString style = names[k].section(QChar(0x1F), 0, 0);
         const QString lang = names[k].section(QChar(0x1F), 1, 1);
+        const QString layout = names[k].section(QChar(0x1F), 2, 2);
         QTextBlockFormat bf = b.blockFormat();
+        applyBlockLayout(bf, layout);
         if (!style.isEmpty()) bf.setProperty(QTextFormat::UserProperty, style);
         if (!lang.isEmpty()) bf.setProperty(kLanguageProperty, lang);
         QTextCursor(b).setBlockFormat(bf);
@@ -1134,6 +1224,7 @@ void SmqhEditor::setFontFamily(const wchar_t* family)
     QTextCharFormat fmt;
     fmt.setFontFamilies(QStringList()
         << QString::fromWCharArray(family ? family : L""));
+    fmt.setProperty(kRunFontProperty, QString::fromWCharArray(family ? family : L""));
     m_edit->mergeCurrentCharFormat(fmt);
 }
 
@@ -1142,6 +1233,7 @@ void SmqhEditor::setFontSize(double points)
     if (!m_edit || points <= 0.0) return;
     QTextCharFormat fmt;
     fmt.setFontPointSize(points);
+    fmt.setProperty(kRunSizeProperty, points);
     m_edit->mergeCurrentCharFormat(fmt);
 }
 
@@ -1179,6 +1271,7 @@ void SmqhEditor::setForegroundColor(int rgb)
     if (!m_edit) return;
     QTextCharFormat fmt;
     fmt.setForeground(QBrush(intToRgb(rgb)));
+    fmt.setProperty(kRunColourProperty, rgb & 0xFFFFFF);
     m_edit->mergeCurrentCharFormat(fmt);
 }
 
@@ -1191,6 +1284,7 @@ void SmqhEditor::setHighlightColor(int rgb_or_minus_one)
     } else {
         fmt.setBackground(QBrush(intToRgb(rgb_or_minus_one)));
     }
+    fmt.setProperty(kRunHighlightProperty, rgb_or_minus_one < 0 ? -1 : (rgb_or_minus_one & 0xFFFFFF));
     m_edit->mergeCurrentCharFormat(fmt);
 }
 
@@ -1685,6 +1779,7 @@ void SmqhEditor::setLeftIndentTwips(int twips)
     QTextCursor c = m_edit->textCursor();
     QTextBlockFormat bf = c.blockFormat();
     bf.setLeftMargin(twipsToPixels(twips));
+    bf.setProperty(kIndentLeftProperty, twips);
     c.setBlockFormat(bf);
 }
 void SmqhEditor::setSpaceBeforeTwips(int twips)
@@ -1693,6 +1788,7 @@ void SmqhEditor::setSpaceBeforeTwips(int twips)
     QTextCursor c = m_edit->textCursor();
     QTextBlockFormat bf = c.blockFormat();
     bf.setTopMargin(twipsToPixels(twips));
+    bf.setProperty(kSpaceBeforeProperty, twips);
     c.setBlockFormat(bf);
 }
 void SmqhEditor::setSpaceAfterTwips(int twips)
@@ -1701,6 +1797,7 @@ void SmqhEditor::setSpaceAfterTwips(int twips)
     QTextCursor c = m_edit->textCursor();
     QTextBlockFormat bf = c.blockFormat();
     bf.setBottomMargin(twipsToPixels(twips));
+    bf.setProperty(kSpaceAfterProperty, twips);
     c.setBlockFormat(bf);
 }
 
@@ -3853,7 +3950,20 @@ void SmqhEditor::paste()
     if (!m_edit) return;
     const bool cells = m_tableClip && !m_edit->textCursor().currentTable()
                        && QGuiApplication::clipboard()->text() == m_tableClip->text;
-    if (!cells) { m_edit->paste(); return; }
+    if (!cells) {
+        QTextDocument* doc = m_edit->document();
+        const int start = m_edit->textCursor().selectionStart();
+        const int before = doc->characterCount() - (m_edit->textCursor().selectionEnd() - start);
+        m_edit->paste();
+        const int end = start + (doc->characterCount() - before);
+        if (end > start) {
+            QTextCursor edit(doc);
+            edit.joinPreviousEditBlock();
+            captureRunFormats(doc, start, end);
+            edit.endEditBlock();
+        }
+        return;
+    }
     QTextDocument* doc = m_edit->document();
     const int start = m_edit->textCursor().selectionStart();
     const int sizeBefore = doc->characterCount();
@@ -3910,6 +4020,8 @@ void SmqhEditor::setHeadingLevel(int level)
         cf.setFontWeight(QFont::Normal);
         cf.setFontPointSize(9);
     }
+    // The size is the level's look now, not one the text was given.
+    cf.setProperty(kRunSizeProperty, 0.0);
     // Apply char format to the whole paragraph.
     QTextCursor block = c;
     block.movePosition(QTextCursor::StartOfBlock);
@@ -3994,6 +4106,26 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
         const QString comment = cf.property(kCommentProperty).toString();
         const QString bookmark = cf.property(kBookmarkProperty).toString();
         const QString link = cf.property(kLinkProperty).toString();
+        const QString note = cf.property(kNoteProperty).toString();
+        QString css;
+        const QString family = cf.property(kRunFontProperty).toString();
+        if (!family.isEmpty() && !family.contains(QLatin1Char('\'')))
+            css += QStringLiteral("font-family:'%1';").arg(family);
+        const double points = cf.property(kRunSizeProperty).toDouble();
+        if (points > 0) css += QStringLiteral("font-size:%1pt;").arg(points);
+        auto hex = [](int v) { return QStringLiteral("#%1").arg(v, 6, 16, QLatin1Char('0')).toUpper(); };
+        if (link.isEmpty() && cf.hasProperty(kRunColourProperty) && cf.intProperty(kRunColourProperty) >= 0)
+            css += QStringLiteral("color:%1;").arg(hex(cf.intProperty(kRunColourProperty)));
+        if (cf.hasProperty(kRunHighlightProperty) && cf.intProperty(kRunHighlightProperty) >= 0)
+            css += QStringLiteral("background-color:%1;").arg(hex(cf.intProperty(kRunHighlightProperty)));
+        if (!note.isEmpty()) {
+            out += QStringLiteral("<sup data-noteref=\"");
+            appendEscaped(out, note);
+            out += QStringLiteral("\">");
+            appendEscaped(out, text);
+            out += QStringLiteral("</sup>");
+            continue;
+        }
         if (!link.isEmpty()) {
             out += QStringLiteral("<a href=\"");
             appendEscaped(out, link);
@@ -4019,11 +4151,17 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
             appendEscaped(out, math);
             out += QStringLiteral("\">");
         }
+        if (!css.isEmpty()) {
+            out += QStringLiteral("<span style=\"");
+            appendEscaped(out, css);
+            out += QStringLiteral("\">");
+        }
         for (int i = 0; i < 6; ++i)
             if (on[i]) out += QStringLiteral("<%1>").arg(QLatin1String(tags[i]));
         appendEscaped(out, text);
         for (int i = 5; i >= 0; --i)
             if (on[i]) out += QStringLiteral("</%1>").arg(QLatin1String(tags[i]));
+        if (!css.isEmpty()) out += QStringLiteral("</span>");
         if (!math.isEmpty()) out += QStringLiteral("</span>");
         if (!charStyle.isEmpty()) out += QStringLiteral("</span>");
         if (!comment.isEmpty()) out += QStringLiteral("</span>");
@@ -4035,10 +4173,23 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
 QString blockAttrs(const QTextBlockFormat& bf)
 {
     QString a;
+    QString css;
     const Qt::Alignment al = bf.alignment() & Qt::AlignHorizontal_Mask;
-    if (al & Qt::AlignHCenter) a += QStringLiteral(" style=\"text-align:center\"");
-    else if (al & Qt::AlignRight) a += QStringLiteral(" style=\"text-align:right\"");
-    else if (al & Qt::AlignJustify) a += QStringLiteral(" style=\"text-align:justify\"");
+    if (al & Qt::AlignHCenter) css += QStringLiteral("text-align:center;");
+    else if (al & Qt::AlignRight) css += QStringLiteral("text-align:right;");
+    else if (al & Qt::AlignJustify) css += QStringLiteral("text-align:justify;");
+    const struct { int property; const char* name; } lengths[] = {
+        { kIndentLeftProperty, "margin-left" }, { kIndentRightProperty, "margin-right" },
+        { kIndentFirstProperty, "text-indent" }, { kSpaceBeforeProperty, "margin-top" },
+        { kSpaceAfterProperty, "margin-bottom" },
+    };
+    for (const auto& l : lengths) {
+        const int twips = bf.intProperty(l.property);
+        if (twips != 0) css += QStringLiteral("%1:%2pt;").arg(QLatin1String(l.name)).arg(twips / 20.0);
+    }
+    if (bf.intProperty(kLineSpacingProperty) > 0)
+        css += QStringLiteral("line-height:%1;").arg(bf.intProperty(kLineSpacingProperty) / 240.0);
+    if (!css.isEmpty()) a += QStringLiteral(" style=\"%1\"").arg(css);
     const QVariant sn = bf.property(QTextFormat::UserProperty);
     if (bf.headingLevel() == 0 && sn.isValid() && !sn.toString().isEmpty()) {
         a += QStringLiteral(" data-style=\"");
