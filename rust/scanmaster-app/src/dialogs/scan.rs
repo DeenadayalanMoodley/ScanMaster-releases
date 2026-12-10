@@ -286,7 +286,7 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     // time. Confirmed live: `STM_GETIMAGE` read back `0` immediately
     // after a same-process `STM_SETIMAGE` call with the wrong style bit,
     // and correctly read back the real bitmap handle once fixed.
-    framework::control(hwnd, instance, &static_class, "", 0x000E /* SS_BITMAP */ | 0x1000 /* SS_SUNKEN */,
+    framework::control(hwnd, instance, &static_class, "", 0x000E /* SS_BITMAP */ | 0x0200 /* SS_CENTERIMAGE */ | 0x1000 /* SS_SUNKEN */,
         480, 60, 220, 240, SCAN_ID_PREVIEW);
 
     // Scan / Cancel / Close buttons
@@ -896,7 +896,7 @@ fn set_preview(hwnd: HWND, image_bytes: &[u8]) {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, STM_SETIMAGE, IMAGE_BITMAP};
         use windows::Win32::Graphics::Gdi::HGDIOBJ;
         let Ok(preview) = GetDlgItem(Some(hwnd), SCAN_ID_PREVIEW) else { return };
-        let Some(hbitmap_raw) = crate::richedit_bridge::create_bitmap_from_bytes(image_bytes, Some(216), Some(236)) else { return };
+        let Some(hbitmap_raw) = crate::richedit_bridge::create_bitmap_from_bytes(image_bytes, Some(framework::dpi_scale(hwnd, 216)), Some(framework::dpi_scale(hwnd, 236))) else { return };
         let old = SendMessageW(
             preview, STM_SETIMAGE,
             Some(WPARAM(IMAGE_BITMAP.0 as usize)),

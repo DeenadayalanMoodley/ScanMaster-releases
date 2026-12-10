@@ -72,6 +72,7 @@ pub(crate) fn is_dark() -> bool {
 
 /// Switches the dark frame on or off for the main window `main`.
 pub(crate) fn set_dark(main: HWND, dark: bool) {
+    let dark = dark && !crate::dialogs::framework::high_contrast();
     if DARK.swap(dark, Ordering::Relaxed) == dark && !dark {
         return; // light and staying light: leave Windows' defaults alone
     }

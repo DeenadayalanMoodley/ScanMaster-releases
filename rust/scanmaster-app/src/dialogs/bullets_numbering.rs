@@ -123,14 +123,14 @@ fn create_bn_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     framework::control(hwnd, instance, &button_class, "\u{25A0} &Square", radio_style, 196, 138, 80, 20, BN_ID_SQUARE);
 
     // Number style group
-    framework::control(hwnd, instance, &button_class, "Number style", framework::GROUPBOX_STYLE, 12, 178, 300, 50, 0);
+    framework::control(hwnd, instance, &button_class, "Number style", framework::GROUPBOX_STYLE, 12, 178, 300, 68, 0);
     framework::control(hwnd, instance, &button_class, "&Arabic (1, 2, 3)", radio_style, 24, 196, 120, 20, BN_ID_ARABIC);
     framework::control(hwnd, instance, &button_class, "&Lowercase (a, b, c)", radio_style, 150, 196, 150, 20, BN_ID_LC_LETTER);
     framework::control(hwnd, instance, &button_class, "&Uppercase (A, B, C)", radio_style, 24, 216, 150, 20, BN_ID_UC_LETTER);
 
     // OK + Cancel
-    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 160, 236, 70, 24, BN_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 238, 236, 70, 24, BN_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 160, 256, 70, 24, BN_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 238, 256, 70, 24, BN_ID_CLOSE_BTN);
 }
 
 unsafe extern "system" fn bn_wndproc(

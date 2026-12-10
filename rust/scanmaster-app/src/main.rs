@@ -1296,6 +1296,99 @@ fn window_height(hwnd: HWND) -> i32 {
 /// resized, so after a maximize the Formatting toolbar sat on top of the
 /// Standard one.
 const CCS_NOPARENTALIGN: u32 = 0x8;
+/// A toolbar narrower than its buttons puts the rest on a new row.
+const TBSTYLE_WRAPABLE: u32 = 0x200;
+/// The toolbar keeps the size `reflow_layout` gives it (all its rows), instead of choosing its own.
+const CCS_NORESIZE: u32 = 0x4;
+
+/// Lays a toolbar's buttons out for `width` and returns the height all its rows need.
+fn fit_toolbar(bar: HWND, width: i32) -> i32 {
+    const TB_BUTTONCOUNT: u32 = 0x0418;
+    const TB_GETITEMRECT: u32 = 0x041D;
+    unsafe {
+        let _ = SetWindowPos(bar, None, 0, 0, width, window_height(bar).max(24), SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0 | SWP_NOMOVE.0));
+        SendMessageW(bar, TB_AUTOSIZE, Some(WPARAM(0)), Some(LPARAM(0)));
+        let count = SendMessageW(bar, TB_BUTTONCOUNT, None, None).0.max(0);
+        let (mut top, mut bottom) = (i32::MAX, 0);
+        for i in 0..count {
+            let mut r = RECT::default();
+            SendMessageW(bar, TB_GETITEMRECT, Some(WPARAM(i as usize)), Some(LPARAM(&mut r as *mut _ as isize)));
+            top = top.min(r.top);
+            bottom = bottom.max(r.bottom);
+        }
+        if count == 0 { window_height(bar) } else { bottom + top.max(0) + 4 }
+    }
+}
+
+/// The side panes take a fixed width, scaled, but never so much that the text has no room.
+fn outline_pane_width(hwnd: HWND, client_width: i32) -> i32 {
+    if OUTLINE_VISIBLE.with(std::cell::Cell::get) {
+        dialogs::framework::dpi_scale(hwnd, OUTLINE_WIDTH).min(client_width / 4)
+    } else {
+        0
+    }
+}
+
+fn styles_panel_width(hwnd: HWND, client_width: i32) -> i32 {
+    if STYLES_PANE_VISIBLE.with(std::cell::Cell::get) {
+        dialogs::framework::dpi_scale(hwnd, STYLES_PANE_WIDTH).min(client_width / 4)
+    } else {
+        0
+    }
+}
+
+/// Gives the main window's panes the font the dialogs use, at the screen's scaling and the user's text
+/// size (they started in the small bold "System" font). The toolbars and status bar keep Windows' own
+/// font unless that scaling or text size differs from what Windows already applies to it.
+fn apply_main_fonts(hwnd: HWND) {
+    use windows::Win32::UI::HiDpi::GetDpiForSystem;
+    let font = dialogs::framework::font_for(hwnd);
+    if font.0.is_null() {
+        return;
+    }
+    let set = |pane: Option<HWND>| {
+        if let Some(pane) = pane {
+            unsafe {
+                SendMessageW(pane, 0x0030 /* WM_SETFONT */, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+            }
+        }
+    };
+    set(TAB_STRIP.with(|c| *c.borrow()));
+    set(OUTLINE.with(|c| *c.borrow()));
+    set(STYLES_PANE.with(|c| *c.borrow()));
+    if dialogs::framework::ui_dpi(hwnd) as u32 != unsafe { GetDpiForSystem() } {
+        set(TOOLBAR.with(|c| *c.borrow()));
+        set(FMT_TOOLBAR.with(|c| *c.borrow()));
+        set(STATUSBAR.with(|c| *c.borrow()));
+        if let Some(status) = STATUSBAR.with(|c| *c.borrow()) {
+            // The status bar takes its new height when told its size changed.
+            unsafe {
+                SendMessageW(status, WM_SIZE, Some(WPARAM(0)), Some(LPARAM(0)));
+            }
+        }
+        for bar in [TOOLBAR.with(|c| *c.borrow()), FMT_TOOLBAR.with(|c| *c.borrow())].into_iter().flatten() {
+            unsafe {
+                SendMessageW(bar, TB_AUTOSIZE, Some(WPARAM(0)), Some(LPARAM(0)));
+            }
+        }
+    }
+}
+
+/// Starts the main window no bigger than the screen and wholly on it.
+fn fit_main_window(hwnd: HWND) {
+    let work = dialogs::framework::work_area(hwnd);
+    let mut now = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut now);
+    }
+    let width = dialogs::framework::dpi_scale(hwnd, 900).min(work.right - work.left);
+    let height = dialogs::framework::dpi_scale(hwnd, 700).min(work.bottom - work.top);
+    let x = now.left.min(work.right - width).max(work.left);
+    let y = now.top.min(work.bottom - height).max(work.top);
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, x, y, width, height, SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0 | 0x0010 /* NOACTIVATE */));
+    }
+}
 
 fn create_toolbar(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINSTANCE) -> HWND {
     unsafe {
@@ -1304,7 +1397,7 @@ fn create_toolbar(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINST
             Default::default(),
             PCWSTR(class_name.as_ptr()),
             None,
-            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_NOPARENTALIGN),
+            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_NOPARENTALIGN | CCS_NORESIZE | TBSTYLE_WRAPABLE),
             0,
             0,
             0,
@@ -1465,7 +1558,7 @@ fn create_formatting_toolbar(hwnd_parent: HWND, instance: windows::Win32::Founda
             Default::default(),
             PCWSTR(class_name.as_ptr()),
             None,
-            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_NOPARENTALIGN),
+            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_NOPARENTALIGN | CCS_NORESIZE | TBSTYLE_WRAPABLE),
             0,
             0,
             0,
@@ -1769,7 +1862,7 @@ fn populate_styles_pane(hwnd_list: HWND) {
         let mut header = to_wide("Style");
         let column = LVCOLUMNW {
             mask: LVCF_TEXT | LVCF_WIDTH,
-            cx: STYLES_PANE_WIDTH - 24,
+            cx: dialogs::framework::dpi_scale(hwnd_list, STYLES_PANE_WIDTH - 24),
             pszText: windows::core::PWSTR(header.as_mut_ptr()),
             ..Default::default()
         };
@@ -1821,7 +1914,7 @@ fn page_image_panel_width(available: i32) -> i32 {
     match PAGE_VIEW_MODE.with(std::cell::Cell::get) {
         PageViewMode::TextOnly => 0,
         PageViewMode::ImageOnly => available.max(0),
-        PageViewMode::Both => (available * 2 / 5).max(PAGE_IMAGE_PANEL_WIDTH).min(available.max(0)),
+        PageViewMode::Both => (available * 2 / 5).max(PAGE_IMAGE_PANEL_WIDTH.min(available / 2)).min(available.max(0)),
     }
 }
 
@@ -1863,7 +1956,8 @@ fn reflow_layout(hwnd_parent: HWND) {
         let _ = GetClientRect(hwnd_parent, &mut client_rect);
     }
 
-    let toolbar_height = TOOLBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0));
+    let client_width = client_rect.right - client_rect.left;
+    let toolbar_height = TOOLBAR.with(|cell| cell.borrow().map(|bar| fit_toolbar(bar, client_width)).unwrap_or(0));
 
     // Investigated (not a bug in this positioning, confirmed via live
     // measurement): NVDA's "report status bar" command (NVDA+End) is
@@ -1927,7 +2021,7 @@ fn reflow_layout(hwnd_parent: HWND) {
     // "present but zero-size" convention the outline/styles panes use.
     let fmt_toolbar_visible = FMT_TOOLBAR_VISIBLE.with(std::cell::Cell::get);
     let fmt_toolbar_height = if fmt_toolbar_visible {
-        FMT_TOOLBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0))
+        FMT_TOOLBAR.with(|cell| cell.borrow().map(|bar| fit_toolbar(bar, client_width)).unwrap_or(0))
     } else {
         0
     };
@@ -1965,7 +2059,7 @@ fn reflow_layout(hwnd_parent: HWND) {
     // status bar above. Uses the fixed TAB_STRIP_HEIGHT constant, not a
     // measure-then-set of the control's own current height (see that
     // constant's doc comment for why measuring doesn't work here).
-    let tab_strip_height = TAB_STRIP_HEIGHT;
+    let tab_strip_height = dialogs::framework::dpi_scale(hwnd_parent, TAB_STRIP_HEIGHT);
     TAB_STRIP.with(|cell| {
         if let Some(hwnd_tabstrip) = *cell.borrow() {
             unsafe {
@@ -1983,8 +2077,7 @@ fn reflow_layout(hwnd_parent: HWND) {
     });
     let content_top = toolbar_height + tab_strip_height;
 
-    let outline_visible = OUTLINE_VISIBLE.with(std::cell::Cell::get);
-    let outline_width = if outline_visible { OUTLINE_WIDTH } else { 0 };
+    let outline_width = outline_pane_width(hwnd_parent, client_width);
     let content_height =
         (client_rect.bottom - client_rect.top - content_top - statusbar_height).max(0);
     OUTLINE.with(|cell| {
@@ -2003,8 +2096,7 @@ fn reflow_layout(hwnd_parent: HWND) {
         }
     });
 
-    let styles_pane_visible = STYLES_PANE_VISIBLE.with(std::cell::Cell::get);
-    let styles_pane_width = if styles_pane_visible { STYLES_PANE_WIDTH } else { 0 };
+    let styles_pane_width = styles_panel_width(hwnd_parent, client_width);
     STYLES_PANE.with(|cell| {
         if let Some(hwnd_styles) = *cell.borrow() {
             unsafe {
@@ -2077,11 +2169,9 @@ fn compute_editor_rect(hwnd_frame: HWND) -> (i32, i32, i32, i32) {
         0
     };
     let statusbar_height = STATUSBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0));
-    let content_top = toolbar_height + fmt_toolbar_height + TAB_STRIP_HEIGHT;
-    let outline_visible = OUTLINE_VISIBLE.with(std::cell::Cell::get);
-    let outline_width = if outline_visible { OUTLINE_WIDTH } else { 0 };
-    let styles_pane_visible = STYLES_PANE_VISIBLE.with(std::cell::Cell::get);
-    let styles_pane_width = if styles_pane_visible { STYLES_PANE_WIDTH } else { 0 };
+    let content_top = toolbar_height + fmt_toolbar_height + dialogs::framework::dpi_scale(hwnd_frame, TAB_STRIP_HEIGHT);
+    let outline_width = outline_pane_width(hwnd_frame, client_rect.right - client_rect.left);
+    let styles_pane_width = styles_panel_width(hwnd_frame, client_rect.right - client_rect.left);
     let content_height =
         (client_rect.bottom - client_rect.top - content_top - statusbar_height).max(0);
     // View > Image Only shrinks the editor to zero width, matching the
@@ -3224,6 +3314,8 @@ fn run_app(
         let hwnd_status = create_statusbar(hwnd, hinstance);
         STATUSBAR.with(|cell| *cell.borrow_mut() = Some(hwnd_status));
     }
+    apply_main_fonts(hwnd);
+    reflow_layout(hwnd);
 
     // Multi-tab Stage 1: wrap the startup handle into the first (and,
     // until Stage 2, only) tab, and give the tab strip its one item so
@@ -7722,7 +7814,7 @@ pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, def
             PCWSTR(class_w.as_ptr()),
             PCWSTR(title_w.as_ptr()),
             WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WS_VISIBLE | WINDOW_STYLE(0),
-            CW_USEDEFAULT, CW_USEDEFAULT, 400, 140,
+            CW_USEDEFAULT, CW_USEDEFAULT, dialogs::framework::dpi_scale(hwnd_owner, 400), dialogs::framework::dpi_scale(hwnd_owner, 160),
             Some(hwnd_owner), None, Some(instance), None,
         ).expect("CreateWindowExW(input dialog) failed")
     };
@@ -7745,7 +7837,7 @@ pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, def
     unsafe {
         let _ = CreateWindowExW(
             Default::default(), PCWSTR(static_class.as_ptr()), PCWSTR(prompt_w.as_ptr()),
-            WS_CHILD | WS_VISIBLE, 12, 10, 376, 18,
+            WS_CHILD | WS_VISIBLE, dialogs::framework::dpi_scale(hwnd_dlg, 12), dialogs::framework::dpi_scale(hwnd_dlg, 10), dialogs::framework::dpi_scale(hwnd_dlg, 376), dialogs::framework::dpi_scale(hwnd_dlg, 34),
             Some(hwnd_dlg), None, Some(instance), None,
         ).expect("static");
         // Real bug fixed here: the edit box used to be id=1 and OK id=2.
@@ -7762,7 +7854,7 @@ pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, def
         let edit = CreateWindowExW(
             Default::default(), PCWSTR(edit_class.as_ptr()), PCWSTR(default_w.as_ptr()),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0080 | WS_BORDER.0 | if INPUT_DIALOG_MASKED.with(|c| c.get()) { 0x0020 /* ES_PASSWORD */ } else { 0 }),
-             12, 34, 376, 24,
+             dialogs::framework::dpi_scale(hwnd_dlg, 12), dialogs::framework::dpi_scale(hwnd_dlg, 48), dialogs::framework::dpi_scale(hwnd_dlg, 376), dialogs::framework::dpi_scale(hwnd_dlg, 24),
             Some(hwnd_dlg), Some(HMENU(100 as *mut _)), Some(instance), None,
         ).expect("edit");
         let _ = SetFocus(Some(edit));
@@ -7773,13 +7865,13 @@ pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, def
         let _ = CreateWindowExW(
             Default::default(), PCWSTR(button_class.as_ptr()), PCWSTR(to_wide("OK").as_ptr()),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0001),
-            200, 70, 80, 24,
+            dialogs::framework::dpi_scale(hwnd_dlg, 200), dialogs::framework::dpi_scale(hwnd_dlg, 84), dialogs::framework::dpi_scale(hwnd_dlg, 80), dialogs::framework::dpi_scale(hwnd_dlg, 24),
             Some(hwnd_dlg), Some(HMENU(1 as *mut _)), Some(instance), None,
         ).expect("ok");
         let _ = CreateWindowExW(
             Default::default(), PCWSTR(button_class.as_ptr()), PCWSTR(to_wide("Cancel").as_ptr()),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0000),
-            290, 70, 80, 24,
+            dialogs::framework::dpi_scale(hwnd_dlg, 290), dialogs::framework::dpi_scale(hwnd_dlg, 84), dialogs::framework::dpi_scale(hwnd_dlg, 80), dialogs::framework::dpi_scale(hwnd_dlg, 24),
             Some(hwnd_dlg), Some(HMENU(2 as *mut _)), Some(instance), None,
         ).expect("cancel");
         // Fit the controls (the fixed size clipped the prompt and the box)
@@ -10651,10 +10743,13 @@ pub(crate) fn apply_theme() {
         "light" => false,
         _ => windows_apps_use_dark_mode(),
     };
+    // In high contrast the user's own colours win over either theme.
+    let contrast = dialogs::framework::high_contrast();
+    let dark = dark && !contrast;
     #[cfg(feature = "qt-editor")]
     if editor_backend::active_backend_kind() == editor_backend::BackendKind::Qt {
         if let Some(host) = editor_backend::qt_host() {
-            host.set_color_scheme(match theme.as_str() { "dark" => 2, "light" => 1, _ => 0 });
+            host.set_color_scheme(match theme.as_str() { "dark" if !contrast => 2, "light" if !contrast => 1, _ => 0 });
         }
     }
     let Some(main) = MAIN_HWND.with(|c| *c.borrow()) else { return };
@@ -10673,10 +10768,13 @@ pub(crate) fn apply_theme() {
         }
         if let Some(list) = STYLES_PANE.with(|c| *c.borrow()) {
             let _ = SetWindowTheme(list, PCWSTR(theme_name.as_ptr()), PCWSTR::null());
-            let lv_bk = if dark { 0x202020 } else { 0xFF00_0000u32 as i32 as isize }; // CLR_DEFAULT
+            // The system's own colours by number: CLR_DEFAULT was painted black below the last style.
+            use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW, COLOR_WINDOWTEXT};
+            let lv_bk = if dark { 0x202020 } else { GetSysColor(COLOR_WINDOW) as isize };
+            let lv_fg = if dark { 0xF0F0F0 } else { GetSysColor(COLOR_WINDOWTEXT) as isize };
             SendMessageW(list, 0x1001, None, Some(LPARAM(lv_bk)));
             SendMessageW(list, 0x1026, None, Some(LPARAM(lv_bk)));
-            SendMessageW(list, 0x1024, None, Some(LPARAM(if dark { 0xF0F0F0 } else { 0xFF00_0000u32 as i32 as isize })));
+            SendMessageW(list, 0x1024, None, Some(LPARAM(lv_fg)));
         }
         dark_mode::set_dark(main, dark);
         for bar in [TOOLBAR.with(|c| *c.borrow()), FMT_TOOLBAR.with(|c| *c.borrow())].into_iter().flatten() {
@@ -11801,6 +11899,17 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                 }
                 LRESULT(0)
             }
+            // Small enough for a small screen, not so small that the text area disappears.
+            0x0024 /* WM_GETMINMAXINFO */ => {
+                use windows::Win32::UI::WindowsAndMessaging::MINMAXINFO;
+                let work = dialogs::framework::work_area(hwnd);
+                unsafe {
+                    let info = &mut *(lparam.0 as *mut MINMAXINFO);
+                    info.ptMinTrackSize.x = dialogs::framework::dpi_scale(hwnd, 640).min(work.right - work.left);
+                    info.ptMinTrackSize.y = dialogs::framework::dpi_scale(hwnd, 480).min(work.bottom - work.top);
+                }
+                LRESULT(0)
+            }
             // The window moved to a monitor with another scaling (or the scaling was
             // changed): take the rectangle Windows suggests, which is what makes it
             // measure the title bar and menu bar for the new scaling.
@@ -11820,6 +11929,7 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                 }
                 log_frame_metrics(hwnd, &format!("dpi changed to {}", (wparam.0 >> 16) & 0xFFFF));
                 menu_bar_check::check_and_repair(hwnd);
+                apply_main_fonts(hwnd);
                 reflow_layout(hwnd);
                 LRESULT(0)
             }
@@ -12235,6 +12345,8 @@ fn main() -> windows::core::Result<()> {
             Some(instance.into()),
             None,
         )?;
+
+        fit_main_window(hwnd);
 
         // Suppress unused-variable/CREATESTRUCTW import warnings until Phase 1
         // wires up WM_CREATE-based state (kept here so the import list matches

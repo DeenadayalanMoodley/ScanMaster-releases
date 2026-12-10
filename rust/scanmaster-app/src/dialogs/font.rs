@@ -155,7 +155,7 @@ fn create_font_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
         // list, but selection-change notifications and sorting were both
         // silently not actually happening.
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */ | 0x0002 /* LBS_SORT */ | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
-        12, 30, 200, 200, FONT_ID_FONT_LIST,
+        12, 30, 208, 200, FONT_ID_FONT_LIST,
     );
     populate_font_list(font_list);
 

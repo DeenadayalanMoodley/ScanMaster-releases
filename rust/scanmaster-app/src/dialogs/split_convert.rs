@@ -260,7 +260,7 @@ fn create_list(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINSTANC
             PCWSTR(class_name.as_ptr()),
             None,
             WS_BORDER | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | LVS_REPORT | LVS_SINGLESEL) | windows::Win32::UI::WindowsAndMessaging::WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WS_CHILD,
-            x, y, w, h,
+            framework::dpi_scale(hwnd_parent, x), framework::dpi_scale(hwnd_parent, y), framework::dpi_scale(hwnd_parent, w), framework::dpi_scale(hwnd_parent, h),
             Some(hwnd_parent),
             Some(windows::Win32::UI::WindowsAndMessaging::HMENU(id as *mut _)),
             Some(instance),

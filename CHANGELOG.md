@@ -5,6 +5,16 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.75.0] - 2026-12-10
+
+### Fixed: everything can be seen
+
+- **Windows and dialogs follow display scaling and the Windows text size,** open fully on the visible desktop, and get scroll bars when the screen is too small for them.
+- **The main window's toolbars wrap onto more rows** instead of losing buttons, and it has a smallest size. The page view's buttons wrap too, and the side panes leave room for the text.
+- The Styles pane no longer shows a black area under the list, and high contrast is respected.
+- Cut-off or overlapping text fixed in Print Preview, Find, Font, Bullets and Numbering, Speech Settings, Scan, Save as Audio, Add an online library, and several Preferences pages.
+- Tab order, labels and access keys are unchanged.
+
 ## [2.74.0] - 2026-12-10
 
 ### Fixed

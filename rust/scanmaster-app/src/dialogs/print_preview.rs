@@ -200,7 +200,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let static_class = framework::to_wide("STATIC");
     let button_class = framework::to_wide("BUTTON");
 
-    framework::control(hwnd, instance, &static_class, "", 0x000E /* SS_BITMAP */ | 0x1000 /* SS_SUNKEN */,
+    framework::control(hwnd, instance, &static_class, "", 0x000E /* SS_BITMAP */ | 0x0200 /* SS_CENTERIMAGE */ | 0x1000 /* SS_SUNKEN */,
         12, 12, 440, 520, ID_PREVIEW);
 
     framework::control(hwnd, instance, &static_class, "", 0x0001 /* SS_CENTER */, 12, 540, 440, 18, ID_PAGE_LABEL);
@@ -217,6 +217,15 @@ fn margins_from_state() -> MarginsTwips {
     MarginsTwips { left, top, right, bottom }
 }
 
+/// The width to draw a page at so that all of it fits the preview box, whatever the screen's scaling.
+fn preview_width(hwnd: HWND, paper_w: i32, paper_h: i32) -> i32 {
+    let (room_w, room_h) = (framework::dpi_scale(hwnd, 428), framework::dpi_scale(hwnd, 508));
+    if paper_h <= 0 {
+        return room_w;
+    }
+    room_w.min((room_h as i64 * paper_w as i64 / paper_h as i64) as i32).max(1)
+}
+
 fn render_pages(hwnd: HWND) {
     // Free any previously rendered set's bitmaps before replacing it -
     // the same real GDI-leak fix `dialogs::scan`'s own preview pane
@@ -226,7 +235,7 @@ fn render_pages(hwnd: HWND) {
     set_text(hwnd, ID_STATUS, "Rendering pages...");
     let (paper_w, paper_h) = PAPER_SIZE.with(|c| c.get());
     let pages = SOURCE.with(|c| match c.borrow().as_ref() {
-        Some(source) => printing::render_preview_pages(source, margins_from_state(), 420, paper_w, paper_h),
+        Some(source) => printing::render_preview_pages(source, margins_from_state(), preview_width(hwnd, paper_w, paper_h), paper_w, paper_h),
         None => Vec::new(),
     });
 

@@ -171,16 +171,16 @@ unsafe extern "system" fn focus_subclass_proc(
     use windows::Win32::Foundation::{HANDLE, LRESULT};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
     use windows::Win32::UI::WindowsAndMessaging::{GetPropW, IsChild, IsWindowVisible, RemovePropW, SetPropW, WM_ACTIVATE, WM_NCDESTROY, WM_SETFOCUS};
-    let prop = windows::core::w!("ScanMasterSavedFocus");
+    let focus_prop = windows::core::w!("ScanMasterSavedFocus");
     let saved = || -> Option<HWND> {
-        let h = HWND(unsafe { GetPropW(hwnd, prop) }.0);
+        let h = HWND(unsafe { GetPropW(hwnd, focus_prop) }.0);
         (!h.0.is_null() && unsafe { IsChild(hwnd, h).as_bool() && IsWindowVisible(h).as_bool() && IsWindowEnabled(h).as_bool() }).then_some(h)
     };
     match msg {
         WM_ACTIVATE if wparam.0 & 0xFFFF == 0 /* WA_INACTIVE */ => {
             let focus = unsafe { GetFocus() };
             if !focus.0.is_null() && unsafe { IsChild(hwnd, focus).as_bool() } {
-                let _ = unsafe { SetPropW(hwnd, prop, Some(HANDLE(focus.0))) };
+                let _ = unsafe { SetPropW(hwnd, focus_prop, Some(HANDLE(focus.0))) };
             }
         }
         WM_ACTIVATE => {
@@ -197,8 +197,33 @@ unsafe extern "system" fn focus_subclass_proc(
                 return LRESULT(0);
             }
         }
+        // Late contents (voices, file names, messages) are fitted as they arrive.
+        0x0113 /* WM_TIMER */ if wparam.0 == FIT_TIMER => {
+            if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                fit_contents(hwnd);
+                follow_focus(hwnd);
+            }
+            return LRESULT(0);
+        }
+        // The window's own scroll bars (a slider's messages carry its handle).
+        0x0114 | 0x0115 if lparam.0 == 0 && scrolled_height(hwnd) != 0 => {
+            on_scroll(hwnd, msg == 0x0115, (wparam.0 & 0xFFFF) as u32);
+            return LRESULT(0);
+        }
+        0x020A /* WM_MOUSEWHEEL */ if scrolled_height(hwnd) != 0 => {
+            let turn = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let (x, y) = scroll_offset(hwnd);
+            scroll_to(hwnd, x, y - turn * dpi_scale(hwnd, 48) / 120);
+            return LRESULT(0);
+        }
+        0x02E0 /* WM_DPICHANGED */ => {
+            let suggested = unsafe { *(lparam.0 as *const windows::Win32::Foundation::RECT) };
+            move_to(hwnd, suggested.left, suggested.top, suggested.right - suggested.left, suggested.bottom - suggested.top);
+            place_dialog(hwnd);
+            return LRESULT(0);
+        }
         WM_NCDESTROY => {
-            let _ = unsafe { RemovePropW(hwnd, prop) };
+            let _ = unsafe { RemovePropW(hwnd, focus_prop) };
             let _ = unsafe { windows::Win32::UI::Shell::RemoveWindowSubclass(hwnd, Some(focus_subclass_proc), FOCUS_SUBCLASS_ID) };
         }
         _ => {}
@@ -206,48 +231,308 @@ unsafe extern "system" fn focus_subclass_proc(
     unsafe { windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-/// The standard Windows dialog font (the message font, Segoe UI on current
-/// Windows), created once.
-fn dialog_font() -> windows::Win32::Graphics::Gdi::HFONT {
-    use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, HFONT};
-    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
-    static FONT: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
-    HFONT(*FONT.get_or_init(|| unsafe {
-        let mut metrics = NONCLIENTMETRICSW { cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
-        if SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, metrics.cbSize, Some(&mut metrics as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_err() {
-            return 0;
+/// Whether Windows is in high contrast: custom colours are then left out.
+pub(crate) fn high_contrast() -> bool {
+    use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    // For the layout check.
+    if std::env::var_os("SCANMASTER_TEST_HIGH_CONTRAST").is_some() {
+        return true;
+    }
+    let mut info = HIGHCONTRASTW { cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    let read = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, info.cbSize, Some(&mut info as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    read.is_ok() && info.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+/// A percentage from the environment: the layout check (`scripts/layout-check.py`) simulates display
+/// scaling and text size with these, without changing anything on the computer.
+fn test_percent(name: &str) -> Option<i32> {
+    std::env::var(name).ok()?.trim().parse().ok().filter(|p| (50..=400).contains(p))
+}
+
+/// How much bigger than normal the user wants text, in percent: Windows' "Text size" setting
+/// (Settings > Accessibility), or a larger message font set the older way, whichever is more.
+/// Windows applies neither to windows laid out by hand, so the dialogs do it themselves.
+pub(crate) fn text_percent() -> i32 {
+    static PERCENT: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *PERCENT.get_or_init(|| {
+        if let Some(p) = test_percent("SCANMASTER_TEST_TEXT_SCALE") {
+            return p;
         }
-        CreateFontIndirectW(&metrics.lfMessageFont).0 as isize
-    }) as *mut _)
+        let mut factor = 100u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        unsafe {
+            use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+            let _ = RegGetValueW(
+                HKEY_CURRENT_USER,
+                windows::core::w!("Software\\Microsoft\\Accessibility"),
+                windows::core::w!("TextScaleFactor"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut factor as *mut _ as *mut _),
+                Some(&mut size),
+            );
+        }
+        // The message font at 100% display scaling is normally 12 pixels high (Segoe UI 9 point).
+        let font = message_font(96).map_or(100, |f| f.lfHeight.abs() * 100 / 12);
+        (factor as i32).max(font).clamp(100, 250)
+    })
+}
+
+fn message_font(dpi: u32) -> Option<windows::Win32::Graphics::Gdi::LOGFONTW> {
+    use windows::Win32::UI::HiDpi::SystemParametersInfoForDpi;
+    use windows::Win32::UI::WindowsAndMessaging::{NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS};
+    let mut metrics = NONCLIENTMETRICSW { cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
+    unsafe { SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS.0, metrics.cbSize, Some(&mut metrics as *mut _ as *mut _), 0, dpi).ok()? };
+    Some(metrics.lfMessageFont)
+}
+
+/// The dots per inch a window's contents are laid out for: its display scaling, enlarged by the
+/// user's text size. 96 is a normal screen with normal text.
+pub(crate) fn ui_dpi(hwnd: HWND) -> i32 {
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    let display = match test_percent("SCANMASTER_TEST_DPI") {
+        Some(percent) => 96 * percent / 100,
+        None => unsafe { GetDpiForWindow(hwnd) }.max(96) as i32,
+    };
+    display * text_percent() / 100
+}
+
+/// Fonts made by `dialog_font`, one per size.
+static FONTS: std::sync::Mutex<Vec<(i32, isize)>> = std::sync::Mutex::new(Vec::new());
+
+/// The standard Windows dialog font (the message font, Segoe UI on current Windows) at `dpi` (see
+/// `ui_dpi`), created once for each size.
+fn dialog_font(dpi: i32) -> windows::Win32::Graphics::Gdi::HFONT {
+    use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, HFONT};
+    let mut fonts = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, font)) = fonts.iter().find(|(d, _)| *d == dpi) {
+        return HFONT(*font as *mut _);
+    }
+    let Some(mut face) = message_font(96) else { return HFONT::default() };
+    face.lfHeight = -((12 * dpi + 48) / 96);
+    face.lfWidth = 0;
+    let font = unsafe { CreateFontIndirectW(&face) };
+    fonts.push((dpi, font.0 as isize));
+    font
+}
+
+/// The dialog font sized for `hwnd`, for windows that set fonts themselves (the main window's panes).
+pub(crate) fn font_for(hwnd: HWND) -> windows::Win32::Graphics::Gdi::HFONT {
+    dialog_font(ui_dpi(hwnd))
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut class = [0u16; 64];
+    let n = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut class) };
+    String::from_utf16_lossy(&class[..n.max(0) as usize]).to_ascii_lowercase()
+}
+
+fn children(hwnd: HWND) -> Vec<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_CHILD, GW_HWNDNEXT};
+    let mut all = Vec::new();
+    let mut child = unsafe { GetWindow(hwnd, GW_CHILD) }.ok();
+    while let Some(c) = child {
+        all.push(c);
+        child = unsafe { GetWindow(c, GW_HWNDNEXT) }.ok();
+    }
+    all
+}
+
+/// A child's rectangle in its parent's client coordinates.
+fn child_rect(parent: HWND, child: HWND) -> windows::Win32::Foundation::RECT {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::MapWindowPoints;
+    let mut r = RECT::default();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(child, &mut r);
+        let mut pts = [POINT { x: r.left, y: r.top }, POINT { x: r.right, y: r.bottom }];
+        MapWindowPoints(None, Some(parent), &mut pts);
+        RECT { left: pts[0].x, top: pts[0].y, right: pts[1].x, bottom: pts[1].y }
+    }
+}
+
+fn style_of(hwnd: HWND) -> u32 {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWL_STYLE) as u32 }
+}
+
+const WS_VISIBLE_BIT: u32 = 0x1000_0000;
+
+fn send(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+    unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam))).0 }
+}
+
+fn move_to(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 
 /// Gives every control of a dialog the standard dialog font. Controls made
 /// with CreateWindowExW start in the old bold "System" font, which is wider
 /// than the layouts were sized for, so labels were cut off ("Operatio").
-/// Controls that already have a font keep it.
+/// Controls that were given a font of their own keep it.
 pub(crate) fn apply_dialog_font(hwnd: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, SendMessageW, WM_GETFONT, WM_SETFONT};
-    let font = dialog_font();
+    let font = dialog_font(ui_dpi(hwnd));
     if font.0.is_null() {
         return;
     }
-    unsafe extern "system" fn set_font(child: HWND, font: LPARAM) -> windows::core::BOOL {
-        unsafe {
-            // Rich-edit boxes are skipped: their text has its own formatting,
-            // which WM_SETFONT would replace (and they always report no font).
-            let mut class = [0u16; 32];
-            let n = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(child, &mut class);
-            if String::from_utf16_lossy(&class[..n.max(0) as usize]).to_ascii_uppercase().starts_with("RICHEDIT") {
-                return true.into();
-            }
-            if SendMessageW(child, WM_GETFONT, None, None).0 == 0 {
-                SendMessageW(child, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
-            }
+    let ours: Vec<isize> = FONTS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, f)| *f).collect();
+    for child in children(hwnd) {
+        // Rich-edit boxes are skipped: their text has its own formatting,
+        // which WM_SETFONT would replace (and they always report no font).
+        if class_name(child).starts_with("richedit") {
+            continue;
         }
-        true.into()
+        let current = send(child, 0x0031 /* WM_GETFONT */, 0, 0);
+        if current == 0 || (current != font.0 as isize && ours.contains(&current)) {
+            send(child, 0x0030 /* WM_SETFONT */, font.0 as usize, 1);
+        }
     }
+}
+
+/// Width and height `text` takes in the control's font; wrapped to `width` when one is given.
+fn text_size(hwnd: HWND, text: &str, width: Option<i32>, prefix: bool) -> (i32, i32) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{DrawTextW, GetDC, ReleaseDC, SelectObject, DT_CALCRECT, DT_EXPANDTABS, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, HFONT, HGDIOBJ};
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    if wide.is_empty() {
+        return (0, 0);
+    }
+    let mut flags = DT_CALCRECT | DT_EXPANDTABS;
+    flags |= if width.is_some() { DT_WORDBREAK } else { DT_SINGLELINE };
+    if !prefix {
+        flags |= DT_NOPREFIX;
+    }
+    let mut rect = RECT { left: 0, top: 0, right: width.unwrap_or(0), bottom: 0 };
     unsafe {
-        let _ = EnumChildWindows(Some(hwnd), Some(set_font), LPARAM(font.0 as isize));
+        let dc = GetDC(Some(hwnd));
+        let font = HFONT(send(hwnd, 0x0031 /* WM_GETFONT */, 0, 0) as *mut _);
+        let old = (!font.0.is_null()).then(|| SelectObject(dc, HGDIOBJ(font.0)));
+        DrawTextW(dc, &mut wide, &mut rect, flags);
+        if let Some(old) = old {
+            SelectObject(dc, old);
+        }
+        ReleaseDC(Some(hwnd), dc);
+    }
+    (rect.right - rect.left, rect.bottom - rect.top)
+}
+
+/// Every entry of a combo box or list box.
+fn entries(hwnd: HWND, count_msg: u32, length_msg: u32, text_msg: u32) -> Vec<String> {
+    let count = send(hwnd, count_msg, 0, 0).clamp(0, 3000) as usize;
+    (0..count)
+        .filter_map(|i| {
+            let len = send(hwnd, length_msg, i, 0);
+            if !(1..=2000).contains(&len) {
+                return None;
+            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let got = send(hwnd, text_msg, i, buf.as_mut_ptr() as isize).clamp(0, len) as usize;
+            Some(String::from_utf16_lossy(&buf[..got]))
+        })
+        .collect()
+}
+
+fn widest(hwnd: HWND, items: &[String]) -> i32 {
+    // Measuring each of thousands of names is not worth it: the longest ones decide.
+    let mut longest: Vec<&String> = items.iter().collect();
+    longest.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
+    longest.iter().take(40).map(|s| text_size(hwnd, s, None, false).0).max().unwrap_or(0)
+}
+
+/// Whether a visible control of `all` other than `me` lies in `area`.
+fn occupied(parent: HWND, all: &[HWND], me: HWND, area: &windows::Win32::Foundation::RECT) -> bool {
+    all.iter().any(|&other| {
+        if other == me || style_of(other) & WS_VISIBLE_BIT == 0 || (class_name(other) == "button" && style_of(other) & 0xF == 7) {
+            return false;
+        }
+        let r = child_rect(parent, other);
+        r.left < area.right && r.right > area.left && r.top < area.bottom && r.bottom > area.top
+    })
+}
+
+/// Makes long entries and long messages readable on screen: a drop-down list opens as wide as its
+/// longest entry (and the box itself widens into free space), a list gets a sideways scroll bar, and a
+/// message too long for its line wraps onto free space below. Contents arrive and change after a dialog
+/// is shown, so this runs again from the dialog's timer; nothing a screen reader uses changes.
+fn fit_contents(hwnd: HWND) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER};
+    const WS_HSCROLL: u32 = 0x0010_0000;
+    let all = children(hwnd);
+    let mut client = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client);
+    }
+    for &child in &all {
+        let style = style_of(child);
+        if style & WS_VISIBLE_BIT == 0 {
+            continue;
+        }
+        let r = child_rect(hwnd, child);
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        match class_name(child).as_str() {
+            "combobox" => {
+                let items = entries(child, 0x146 /* CB_GETCOUNT */, 0x149, 0x148);
+                if items.is_empty() {
+                    continue;
+                }
+                let need = widest(child, &items) + dpi_scale(hwnd, 30);
+                if need <= width {
+                    continue;
+                }
+                send(child, 0x160 /* CB_SETDROPPEDWIDTH */, need as usize, 0);
+                // Widen the box itself up to the next control on its row, or the dialog's edge.
+                let limit = all
+                    .iter()
+                    .filter(|&&o| o != child && style_of(o) & WS_VISIBLE_BIT != 0)
+                    .map(|&o| child_rect(hwnd, o))
+                    .filter(|o| o.top < r.bottom && o.bottom > r.top && o.left >= r.right)
+                    .map(|o| o.left - dpi_scale(hwnd, 6))
+                    .min()
+                    .unwrap_or(client.right - dpi_scale(hwnd, 10));
+                let wider = need.min(limit - r.left);
+                if wider > width {
+                    // A combo box's height, when set, is that of its opened list.
+                    let mut dropped = RECT::default();
+                    send(child, 0x152 /* CB_GETDROPPEDCONTROLRECT */, 0, &mut dropped as *mut _ as isize);
+                    move_to(child, r.left, r.top, wider, (dropped.bottom - dropped.top).max(height));
+                }
+            }
+            "listbox" if style & (0x0200 /* LBS_MULTICOLUMN */ | 0x0030 /* owner drawn */) == 0 => {
+                let items = entries(child, 0x18B /* LB_GETCOUNT */, 0x18A, 0x189);
+                // The room is inside the borders and any vertical scroll bar.
+                let need = widest(child, &items) + dpi_scale(hwnd, 5);
+                if need <= client_of(child).right {
+                    continue;
+                }
+                if style & WS_HSCROLL == 0 {
+                    unsafe {
+                        SetWindowLongW(child, GWL_STYLE, (style | WS_HSCROLL) as i32);
+                        let _ = SetWindowPos(child, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                }
+                if send(child, 0x193 /* LB_GETHORIZONTALEXTENT */, 0, 0) != need as isize {
+                    send(child, 0x194 /* LB_SETHORIZONTALEXTENT */, need as usize, 0);
+                }
+            }
+            "static" if matches!(style & 0x1F, 0..=2) && style & 0xC000 == 0 => {
+                let text = get_control_text(child);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let (_, need) = text_size(child, &text, Some(width), style & 0x80 == 0);
+                if need > height + 2 {
+                    let below = RECT { left: r.left, top: r.bottom, right: r.right, bottom: r.top + need };
+                    if !occupied(hwnd, &all, child, &below) {
+                        move_to(child, r.left, r.top, width, need);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -298,8 +583,8 @@ pub(crate) fn fit_text_controls(hwnd: HWND) {
                 // One-line text statics (left, centre, right, simple, no-wrap).
                 "static" if matches!(style & 0x1F, 0 | 1 | 2 | 11 | 12) && height <= dpi_scale(hwnd, 28) => 2,
                 "button" => match style & 0xF {
-                    2..=6 | 9 => 22, // check box / radio button
-                    0 | 1 => 14,     // push button
+                    2..=6 | 9 => dpi_scale(hwnd, 22), // check box / radio button
+                    0 | 1 => dpi_scale(hwnd, 14),     // push button
                     _ => continue,   // group box and others
                 },
                 _ => continue,
@@ -362,64 +647,312 @@ pub(crate) fn fit_text_controls(hwnd: HWND) {
     }
 }
 
-/// Makes a dialog fully visible when it's shown: grows the window until its
-/// client area holds every control with a margin (the fixed sizes chosen in
-/// code left bottom rows clipped - e.g. Preferences' OK/Cancel - because the
-/// title bar and borders take different room on different systems), then
-/// centres it over its owner and keeps it inside the screen's work area.
+/// The screen area a window may use: its monitor without the taskbar.
+pub(crate) fn work_area(anchor: HWND) -> windows::Win32::Foundation::RECT {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    // For the layout check: pretend the screen has this size.
+    if let Ok(size) = std::env::var("SCANMASTER_TEST_WORKAREA") {
+        if let Some((w, h)) = size.split_once('x') {
+            if let (Ok(w), Ok(h)) = (w.trim().parse(), h.trim().parse()) {
+                return RECT { left: 0, top: 0, right: w, bottom: h };
+            }
+        }
+    }
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if unsafe { GetMonitorInfoW(MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST), &mut mi) }.as_bool() {
+        mi.rcWork
+    } else {
+        RECT { left: 0, top: 0, right: 1024, bottom: 728 }
+    }
+}
+
+const FIT_TIMER: usize = 0x534D_4C59; // "SMLY"
+
+fn prop(hwnd: HWND, name: PCWSTR) -> isize {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetPropW(hwnd, name).0 as isize }
+}
+
+fn set_prop(hwnd: HWND, name: PCWSTR, value: isize) {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(hwnd, name, Some(windows::Win32::Foundation::HANDLE(value as *mut _)));
+    }
+}
+
+/// Moves and resizes the controls of a dialog laid out for another scaling (it was made on one
+/// monitor and is now on another, or the scaling was changed while ScanMaster ran).
+fn rescale(hwnd: HWND, from: i32, to: i32) {
+    use windows::Win32::Foundation::RECT;
+    let scale = |v: i32| ((v as i64 * to as i64 + from as i64 / 2) / from as i64) as i32;
+    for child in children(hwnd) {
+        let r = child_rect(hwnd, child);
+        let mut height = r.bottom - r.top;
+        if class_name(child) == "combobox" {
+            let mut dropped = RECT::default();
+            send(child, 0x152 /* CB_GETDROPPEDCONTROLRECT */, 0, &mut dropped as *mut _ as isize);
+            height = (dropped.bottom - dropped.top).max(height);
+        }
+        move_to(child, scale(r.left), scale(r.top), scale(r.right - r.left), scale(height));
+    }
+    scale_columns(hwnd, from, to);
+}
+
+/// List view column widths are written for 100% scaling, like the rest of a layout.
+fn scale_columns(hwnd: HWND, from: i32, to: i32) {
+    for child in children(hwnd) {
+        if class_name(child) != "syslistview32" {
+            continue;
+        }
+        for column in 0..32usize {
+            let width = send(child, 0x101D /* LVM_GETCOLUMNWIDTH */, column, 0);
+            if width <= 0 {
+                break;
+            }
+            send(child, 0x101E /* LVM_SETCOLUMNWIDTH */, column, (width as i64 * to as i64 / from as i64) as isize);
+        }
+    }
+}
+
+/// How far the contents of a scrolled dialog are moved.
+fn scroll_offset(hwnd: HWND) -> (i32, i32) {
+    (prop(hwnd, windows::core::w!("ScanMasterScrollX")) as i32, prop(hwnd, windows::core::w!("ScanMasterScrollY")) as i32)
+}
+
+/// Not zero while a dialog has scroll bars because it is bigger than the screen.
+fn scrolled_height(hwnd: HWND) -> i32 {
+    prop(hwnd, windows::core::w!("ScanMasterContentH")) as i32
+}
+
+fn client_of(hwnd: HWND) -> windows::Win32::Foundation::RECT {
+    let mut client = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
+    }
+    client
+}
+
+/// Scrolls a dialog that is bigger than the screen so that (`x`, `y`) of its contents is at the top left.
+fn scroll_to(hwnd: HWND, x: i32, y: i32) {
+    use windows::Win32::Graphics::Gdi::InvalidateRect;
+    use windows::Win32::UI::Controls::SetScrollInfo;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SB_HORZ, SB_VERT, SCROLLINFO, SIF_POS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
+    let client = client_of(hwnd);
+    let x = x.min(prop(hwnd, windows::core::w!("ScanMasterContentW")) as i32 - client.right).max(0);
+    let y = y.min(scrolled_height(hwnd) - client.bottom).max(0);
+    let (old_x, old_y) = scroll_offset(hwnd);
+    if (x, y) == (old_x, old_y) {
+        return;
+    }
+    for child in children(hwnd) {
+        let r = child_rect(hwnd, child);
+        unsafe {
+            let _ = SetWindowPos(child, None, r.left + old_x - x, r.top + old_y - y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    set_prop(hwnd, windows::core::w!("ScanMasterScrollX"), x as isize);
+    set_prop(hwnd, windows::core::w!("ScanMasterScrollY"), y as isize);
+    for (bar, pos) in [(SB_HORZ, x), (SB_VERT, y)] {
+        let info = SCROLLINFO { cbSize: std::mem::size_of::<SCROLLINFO>() as u32, fMask: SIF_POS, nPos: pos, ..Default::default() };
+        unsafe {
+            SetScrollInfo(hwnd, bar, &info, true);
+        }
+    }
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, true);
+    }
+}
+
+/// Brings the control with keyboard focus into view in a scrolled dialog, once each time focus moves.
+fn follow_focus(hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::IsChild;
+    if scrolled_height(hwnd) == 0 {
+        return;
+    }
+    let focus = unsafe { GetFocus() };
+    if focus.0.is_null() || focus.0 as isize == prop(hwnd, windows::core::w!("ScanMasterLastFocus")) || !unsafe { IsChild(hwnd, focus) }.as_bool() {
+        return;
+    }
+    set_prop(hwnd, windows::core::w!("ScanMasterLastFocus"), focus.0 as isize);
+    let r = child_rect(hwnd, focus);
+    let client = client_of(hwnd);
+    let (x, y) = scroll_offset(hwnd);
+    let margin = dpi_scale(hwnd, 24);
+    // How far to move so that the control is inside: none if it already is.
+    let step = |near: i32, far: i32, room: i32| {
+        if near < 0 {
+            near - margin
+        } else if far > room {
+            (far - room + margin).min(near)
+        } else {
+            0
+        }
+    };
+    scroll_to(hwnd, x + step(r.left, r.right, client.right), y + step(r.top, r.bottom, client.bottom));
+}
+
+/// A click on, or drag of, a scrolled dialog's own scroll bar.
+fn on_scroll(hwnd: HWND, vertical: bool, code: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetScrollInfo, SB_HORZ, SB_VERT, SCROLLINFO, SIF_TRACKPOS};
+    let client = client_of(hwnd);
+    let (x, y) = scroll_offset(hwnd);
+    let (at, page) = if vertical { (y, client.bottom) } else { (x, client.right) };
+    let line = dpi_scale(hwnd, 32);
+    let to = match code {
+        0 => at - line,
+        1 => at + line,
+        2 => at - page,
+        3 => at + page,
+        4 | 5 => {
+            let mut info = SCROLLINFO { cbSize: std::mem::size_of::<SCROLLINFO>() as u32, fMask: SIF_TRACKPOS, ..Default::default() };
+            let _ = unsafe { GetScrollInfo(hwnd, if vertical { SB_VERT } else { SB_HORZ }, &mut info) };
+            info.nTrackPos
+        }
+        6 => 0,
+        7 => i32::MAX / 2,
+        _ => return,
+    };
+    if vertical {
+        scroll_to(hwnd, x, to);
+    } else {
+        scroll_to(hwnd, to, y);
+    }
+}
+
+/// Gives a dialog scroll bars for contents of the size (`w`, `h`), or takes them away (`None`).
+fn set_scroll_bars(hwnd: HWND, content: Option<(i32, i32)>) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowLongW, SetWindowPos, GWL_STYLE, SB_HORZ, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER,
+    };
+    use windows::Win32::UI::Controls::SetScrollInfo;
+    const WS_VSCROLL: u32 = 0x0020_0000;
+    const WS_HSCROLL: u32 = 0x0010_0000;
+    let (w, h) = content.unwrap_or((0, 0));
+    set_prop(hwnd, windows::core::w!("ScanMasterContentW"), w as isize);
+    set_prop(hwnd, windows::core::w!("ScanMasterContentH"), h as isize);
+    set_prop(hwnd, windows::core::w!("ScanMasterLastFocus"), 0);
+    let reframe = |style: u32| unsafe {
+        SetWindowLongW(hwnd, GWL_STYLE, style as i32);
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    let style = style_of(hwnd);
+    let mut wanted = style & !(WS_VSCROLL | WS_HSCROLL);
+    if content.is_none() {
+        if wanted != style {
+            reframe(wanted);
+        }
+        return;
+    }
+    let client = client_of(hwnd);
+    if h > client.bottom {
+        wanted |= WS_VSCROLL;
+    }
+    if w > client.right {
+        wanted |= WS_HSCROLL;
+    }
+    reframe(wanted);
+    // One scroll bar takes room, which can leave the other side short as well.
+    let client = client_of(hwnd);
+    if h > client.bottom {
+        wanted |= WS_VSCROLL;
+    }
+    if w > client.right {
+        wanted |= WS_HSCROLL;
+    }
+    if wanted != style_of(hwnd) {
+        reframe(wanted);
+    }
+    let client = client_of(hwnd);
+    for (bar, total, page) in [(SB_HORZ, w, client.right), (SB_VERT, h, client.bottom)] {
+        let info = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+            nMin: 0,
+            nMax: (total - 1).max(0),
+            nPage: page.max(0) as u32,
+            ..Default::default()
+        };
+        unsafe {
+            SetScrollInfo(hwnd, bar, &info, true);
+        }
+    }
+}
+
+/// Makes a dialog fully visible when it's shown: lays it out for the screen's
+/// scaling and the user's text size, grows the window until its client area
+/// holds every control with a margin (the fixed sizes chosen in code left
+/// bottom rows clipped - e.g. Preferences' OK/Cancel - because the title bar
+/// and borders take different room on different systems), then centres it over
+/// its owner and keeps it inside the screen's work area. A dialog bigger than
+/// the screen gets scroll bars, which follow keyboard focus.
 /// Dialogs used to open at the screen's top-left corner (CW_USEDEFAULT means
 /// 0,0 for a popup window). Called by `focus_first_control`.
 pub(crate) fn place_dialog(hwnd: HWND) {
-    use windows::Win32::Foundation::{POINT, RECT};
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MapWindowPoints, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetClientRect, GetWindow, GetWindowRect, SetWindowPos, GW_CHILD, GW_HWNDNEXT, GW_OWNER, SWP_NOACTIVATE, SWP_NOZORDER,
-    };
-    let margin = dpi_scale(hwnd, 12);
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GetWindowRect, IsIconic, SetTimer, GW_OWNER};
     remember_focus(hwnd);
+    // Back to the unscrolled layout before anything is measured.
+    scroll_to(hwnd, 0, 0);
+    set_scroll_bars(hwnd, None);
+    let dpi = ui_dpi(hwnd);
+    let laid_out = prop(hwnd, windows::core::w!("ScanMasterLaidOutDpi")) as i32;
+    if laid_out == 0 {
+        if dpi != 96 {
+            scale_columns(hwnd, 96, dpi);
+        }
+    } else if laid_out != dpi {
+        rescale(hwnd, laid_out, dpi);
+    }
+    set_prop(hwnd, windows::core::w!("ScanMasterLaidOutDpi"), dpi as isize);
+    let margin = dpi_scale(hwnd, 12);
     apply_dialog_font(hwnd);
     fit_text_controls(hwnd);
+    fit_contents(hwnd);
     unsafe {
-        // Bottom-right of the furthest control, in client coordinates.
-        let (mut need_w, mut need_h) = (0, 0);
-        let mut child = GetWindow(hwnd, GW_CHILD).ok();
-        while let Some(c) = child {
-            let mut r = RECT::default();
-            if GetWindowRect(c, &mut r).is_ok() {
-                let mut pts = [POINT { x: r.left, y: r.top }, POINT { x: r.right, y: r.bottom }];
-                MapWindowPoints(None, Some(hwnd), &mut pts);
-                let mut class = [0u16; 32];
-                let n = GetClassNameW(c, &mut class);
-                // A combo box's height includes its closed drop-down list.
-                let bottom = if String::from_utf16_lossy(&class[..n.max(0) as usize]).eq_ignore_ascii_case("ComboBox") { pts[0].y + 24 } else { pts[1].y };
-                need_w = need_w.max(pts[1].x);
-                need_h = need_h.max(bottom);
-            }
-            child = GetWindow(c, GW_HWNDNEXT).ok();
-        }
-        let mut client = RECT::default();
-        let mut window = RECT::default();
-        if GetClientRect(hwnd, &mut client).is_err() || GetWindowRect(hwnd, &mut window).is_err() {
-            return;
-        }
-        let grow_w = (need_w + margin - client.right).max(0);
-        let grow_h = (need_h + margin - client.bottom).max(0);
-        let width = window.right - window.left + grow_w;
-        let height = window.bottom - window.top + grow_h;
+        let _ = SetTimer(Some(hwnd), FIT_TIMER, 300, None);
+    }
+    // Bottom-right of the furthest control, in client coordinates.
+    let (mut need_w, mut need_h) = (0, 0);
+    for c in children(hwnd) {
+        let r = child_rect(hwnd, c);
+        // A combo box's height includes its closed drop-down list.
+        let bottom = if class_name(c) == "combobox" { r.top + dpi_scale(hwnd, 24) } else { r.bottom };
+        need_w = need_w.max(r.right);
+        need_h = need_h.max(bottom);
+    }
+    let client = client_of(hwnd);
+    let mut window = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut window) }.is_err() {
+        return;
+    }
+    let mut width = window.right - window.left + (need_w + margin - client.right).max(0);
+    let mut height = window.bottom - window.top + (need_h + margin - client.bottom).max(0);
 
-        // Centre over the owner (or keep the current place), within the work area.
-        let owner = GetWindow(hwnd, GW_OWNER).ok();
-        let anchor = owner.unwrap_or(hwnd);
-        let mut orect = RECT::default();
-        let _ = GetWindowRect(anchor, &mut orect);
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let work = if GetMonitorInfoW(MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() { mi.rcWork } else { orect };
-        let mut x = if owner.is_some() { orect.left + (orect.right - orect.left - width) / 2 } else { window.left };
-        let mut y = if owner.is_some() { orect.top + (orect.bottom - orect.top - height) / 2 } else { window.top };
-        // Keep the title bar and the top-left on screen even if the dialog is bigger than the screen.
-        x = x.min(work.right - width).max(work.left);
-        y = y.min(work.bottom - height).max(work.top);
-        let _ = SetWindowPos(hwnd, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    // Centre over the owner (or keep the current place), within the work area.
+    let owner = unsafe { GetWindow(hwnd, GW_OWNER) }.ok();
+    let anchor = owner.unwrap_or(hwnd);
+    let mut orect = RECT::default();
+    let _ = unsafe { GetWindowRect(anchor, &mut orect) };
+    let work = work_area(anchor);
+    // A minimised owner is nowhere useful: centre on the screen instead.
+    if unsafe { IsIconic(anchor) }.as_bool() {
+        orect = work;
+    }
+    let (work_w, work_h) = (work.right - work.left, work.bottom - work.top);
+    if height > work_h {
+        width += unsafe { windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CXVSCROLL) };
+    }
+    let too_big = width > work_w || height > work_h;
+    width = width.min(work_w);
+    height = height.min(work_h);
+    let mut x = if owner.is_some() { orect.left + (orect.right - orect.left - width) / 2 } else { window.left };
+    let mut y = if owner.is_some() { orect.top + (orect.bottom - orect.top - height) / 2 } else { window.top };
+    x = x.min(work.right - width).max(work.left);
+    y = y.min(work.bottom - height).max(work.top);
+    move_to(hwnd, x, y, width, height);
+    if too_big {
+        set_scroll_bars(hwnd, Some((need_w + margin, need_h + margin)));
     }
 }
 
@@ -503,15 +1036,14 @@ impl LazyDialog {
     }
 }
 
-/// `value`, a size or position written for 100% scaling (96 DPI), at the scaling of the window `hwnd`
-/// (150% on a 144 DPI screen). Dialog layouts are written in 96 DPI pixels; their text is not, so on a
-/// scaled screen an unscaled layout cut the text off.
+/// `value`, a size or position written for 100% scaling (96 DPI), at the scaling and text size of the
+/// window `hwnd` (150% on a 144 DPI screen). Dialog layouts are written in 96 DPI pixels; their text is
+/// not, so on a scaled screen an unscaled layout cut the text off.
 pub(crate) fn dpi_scale(hwnd: HWND, value: i32) -> i32 {
-    use windows::Win32::UI::HiDpi::GetDpiForWindow;
     if value == i32::MIN {
         return value; // CW_USEDEFAULT
     }
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i64;
+    let dpi = ui_dpi(hwnd) as i64;
     ((value as i64 * dpi + if value >= 0 { 48 } else { -48 }) / 96) as i32
 }
 
@@ -799,6 +1331,7 @@ pub(crate) fn ok_cancel_buttons(
 mod dialog_font_tests {
     #[test]
     fn the_standard_dialog_font_is_created() {
-        assert!(!super::dialog_font().0.is_null(), "no dialog font");
+        assert!(!super::dialog_font(96).0.is_null(), "no dialog font");
+        assert_ne!(super::dialog_font(96).0, super::dialog_font(144).0, "scaled screens need a bigger font");
     }
 }

@@ -122,9 +122,9 @@ fn ensure_dialog() -> HWND {
     framework::control(hwnd, instance, &static_class, "", 0, 12, 12, 484, 62, ID_INFO);
     framework::control(hwnd, instance, &static_class, "&Name:", 0, 12, 86, 120, 18, ID_NAME_LABEL);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 140, 82, 356, 22, ID_NAME);
-    framework::control(hwnd, instance, &static_class, "&Address of the catalogue:", 0, 12, 118, 124, 32, ID_URL_LABEL);
+    framework::control(hwnd, instance, &static_class, "&Address of the catalogue:", 0, 12, 118, 124, 34, ID_URL_LABEL);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 140, 114, 356, 22, ID_URL);
-    framework::control(hwnd, instance, &static_class, "&User name (if needed):", 0, 12, 152, 124, 32, ID_USER_LABEL);
+    framework::control(hwnd, instance, &static_class, "&User name (if needed):", 0, 12, 152, 124, 34, ID_USER_LABEL);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 140, 148, 356, 22, ID_USER);
     framework::control(hwnd, instance, &static_class, "&Password:", 0, 12, 186, 124, 18, ID_PASS_LABEL);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE | 0x0020 /* ES_PASSWORD */, 140, 182, 356, 22, ID_PASS);

@@ -695,7 +695,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "&Provider:", 0, x, y+54, 60, 18, 4748);
     let ai_prov = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+52, 150, 200, PREF_ID_AI_PROVIDER);
     // Shown only while no provider has a key (the key itself is entered on the API Keys page).
-    framework::control(hwnd, instance, &static_class, "No AI provider has a key yet. Add one on the API Keys page.", 0, x+230, y+54, 300, 34, 4749);
+    framework::control(hwnd, instance, &static_class, "No AI provider has a key yet. Add one on the API Keys page.", 0, x+110, y+26, 400, 18, 4749);
     framework::control(hwnd, instance, &static_class, "&Model:", 0, x, y+82, 60, 18, 4750);
     framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+70, y+78, 200, 200, PREF_ID_AI_MODEL);
     framework::control(hwnd, instance, &button_class, "&Refresh models", framework::PUSHBUTTON_STYLE, x+280, y+78, 100, 22, PREF_ID_AI_REFRESH);

@@ -79,9 +79,9 @@ pub(crate) fn create(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE
     framework::control(
         hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */ | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
-        x, y + 144, 300, 250, ID_LIST,
+        x, y + 144, 370, 250, ID_LIST,
     );
-    let sx = x + 315;
+    let sx = x + 382;
     framework::control(hwnd, instance, &static_class, "&Sound:", 0, sx, y + 144, 150, 18, ID_SOUND_LABEL);
     framework::control(hwnd, instance, &combobox_class, "", combo_style, sx, y + 164, 170, 400, ID_SOUND);
     framework::control(hwnd, instance, &button_class, "P&lay", framework::PUSHBUTTON_STYLE, sx, y + 196, 80, 24, ID_PLAY);

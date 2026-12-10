@@ -13,8 +13,8 @@ use std::cell::{Cell, RefCell};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, DrawTextW, EndPaint, FillRect, GetSysColorBrush, InvalidateRect, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, COLOR_APPWORKSPACE, COLOR_BTNFACE, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HALFTONE, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, DrawTextW, EndPaint, FillRect, GetSysColor, GetSysColorBrush, InvalidateRect, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, COLOR_APPWORKSPACE, COLOR_BTNFACE, COLOR_WINDOW, COLOR_WINDOWTEXT, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_WORDBREAK, HALFTONE, PAINTSTRUCT, SRCCOPY,
     TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -25,8 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::dialogs::framework;
 
 const CLASS_NAME: &str = "ScanMasterPageViewerClass";
-/// Height of the navigation bar.
-const BAR_HEIGHT: i32 = 34;
+/// Height of one row of the navigation bar.
+const ROW_HEIGHT: i32 = 29;
 const ID_PAGE_LABEL: i32 = 1;
 
 /// The bar's buttons: (label, command sent to the main window, width).
@@ -72,6 +72,38 @@ thread_local! {
     static IDS: Cell<Option<Ids>> = const { Cell::new(None) };
     static SHOWING: RefCell<Showing> = RefCell::new(Showing::default());
     static PICTURES: RefCell<Vec<Picture>> = const { RefCell::new(Vec::new()) };
+    /// Height of the navigation bar, which takes more rows in a narrow pane.
+    static BAR: Cell<i32> = const { Cell::new(34) };
+}
+
+/// Lays the bar's controls out left to right, starting a new row when one no longer fits, so that none
+/// is cut off in a narrow pane. They keep their order, so Tab moves through them as before.
+fn layout(viewer: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    let Some(ids) = IDS.with(Cell::get) else { return };
+    let mut client = RECT::default();
+    unsafe {
+        let _ = GetClientRect(viewer, &mut client);
+    }
+    let s = |v: i32| framework::dpi_scale(viewer, v);
+    let mut items: Vec<(i32, i32, i32, i32)> = buttons(&ids).iter().map(|&(_, id, width)| (id as i32, width, 5, 24)).collect();
+    items.push((ids.two_pages as i32, 86, 7, 20));
+    items.push((ID_PAGE_LABEL, 130, 9, 18));
+    let (mut x, mut row) = (s(6), 0);
+    for (id, width, y, height) in items {
+        let w = s(width);
+        if x > s(6) && x + w > client.right - s(2) {
+            x = s(6);
+            row += 1;
+        }
+        if let Ok(control) = unsafe { GetDlgItem(Some(viewer), id) } {
+            unsafe {
+                let _ = SetWindowPos(control, None, x, row * s(ROW_HEIGHT) + s(y), w.min((client.right - x - s(2)).max(0)), s(height), SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+        x += w + s(6);
+    }
+    BAR.with(|c| c.set((row + 1) * s(ROW_HEIGHT) + s(5)));
 }
 
 pub(crate) fn create(parent: HWND, instance: windows::Win32::Foundation::HINSTANCE, ids: Ids) -> HWND {
@@ -113,6 +145,7 @@ pub(crate) fn create(parent: HWND, instance: windows::Win32::Foundation::HINSTAN
         framework::control(hwnd, instance, &button, "Two pages", WS_TABSTOP.0 | 0x0002 /* BS_CHECKBOX */, x + 6, 7, 86, 20, ids.two_pages as i32);
         framework::control(hwnd, instance, &static_class, "", 0, x + 98, 9, 160, 18, ID_PAGE_LABEL);
         framework::apply_dialog_font(hwnd);
+        layout(hwnd);
         hwnd
     }
 }
@@ -197,10 +230,13 @@ fn paint(hwnd: HWND) {
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
         // The bar's background, then the page area.
-        let bar = RECT { left: 0, top: 0, right: client.right, bottom: BAR_HEIGHT };
+        let bar_height = BAR.with(Cell::get);
+        let bar = RECT { left: 0, top: 0, right: client.right, bottom: bar_height };
         FillRect(dc, &bar, GetSysColorBrush(COLOR_BTNFACE));
-        let area = RECT { left: 0, top: BAR_HEIGHT, right: client.right, bottom: client.bottom };
-        FillRect(dc, &area, GetSysColorBrush(COLOR_APPWORKSPACE));
+        let area = RECT { left: 0, top: bar_height, right: client.right, bottom: client.bottom };
+        // In high contrast, the user's own text and background colours.
+        let contrast = framework::high_contrast();
+        FillRect(dc, &area, GetSysColorBrush(if contrast { COLOR_WINDOW } else { COLOR_APPWORKSPACE }));
         let showing = SHOWING.with(|s| s.borrow().clone());
         let n = showing.pages.len().max(1) as i32;
         let margin = 10;
@@ -244,8 +280,12 @@ fn paint(hwnd: HWND) {
                     let mut text = framework::to_wide("This page has no scanned image")[..].to_vec();
                     text.pop();
                     let mut r = slot;
-                    SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
-                    DrawTextW(dc, &mut text, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    SetTextColor(dc, windows::Win32::Foundation::COLORREF(if contrast { GetSysColor(COLOR_WINDOWTEXT) } else { 0x00FF_FFFF }));
+                    // Wrapped, and centred from top to bottom.
+                    let mut needed = slot;
+                    DrawTextW(dc, &mut text, &mut needed, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
+                    r.top += ((slot.bottom - slot.top) - (needed.bottom - needed.top)).max(0) / 2;
+                    DrawTextW(dc, &mut text, &mut r, DT_CENTER | DT_WORDBREAK);
                 }
             }
         }
@@ -260,6 +300,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_SIZE => {
+            layout(hwnd);
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, true);
             }

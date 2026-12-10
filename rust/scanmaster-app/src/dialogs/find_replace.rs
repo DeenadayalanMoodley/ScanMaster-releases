@@ -240,7 +240,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             26,
             FR_ID_REPLACE_ALL_BTN,
         );
-        let status = framework::control(hwnd, instance, &static_class, "", 0, 10, 162, 390, 20, 0);
+        let status = framework::control(hwnd, instance, &static_class, "", 0, 10, 162, 390, 34, 0);
         let close_btn = framework::control(
             hwnd,
             instance,
@@ -322,7 +322,7 @@ fn apply_mode(replace: bool) {
         place(replace_btn, 110, 158);
         place(replace_all, 210, 158);
         place(status, 10, 194);
-        place(close, 310, 224);
+        place(close, 310, 232);
     } else {
         place(match_case, 110, 42);
         place(whole_word, 250, 42);
@@ -337,7 +337,7 @@ fn apply_mode(replace: bool) {
         use windows::Win32::Foundation::RECT;
         let mut r = RECT::default();
         if GetWindowRect(dialog, &mut r).is_ok() {
-            let height = framework::dpi_scale(dialog, if replace { 322 } else { 225 });
+            let height = framework::dpi_scale(dialog, if replace { 330 } else { 225 });
             let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
                 dialog,
                 None,

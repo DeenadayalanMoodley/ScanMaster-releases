@@ -316,7 +316,7 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     // Tab strip
     let tab_ctrl = framework::control(hwnd, instance, &tab_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0,
-        12, 8, 668, 452, SS_ID_TAB_CTRL);
+        12, 8, 694, 452, SS_ID_TAB_CTRL);
     populate_tab_strip(tab_ctrl);
 
     let mut voice_group: Vec<HWND> = Vec::new();
