@@ -5,6 +5,20 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.74.0] - 2026-12-10
+
+### Fixed
+
+- **Text, web page and Markdown files that are not UTF-8 now open** (old code-page files, Notepad's "Unicode"). They used to be refused with "stream did not contain valid UTF-8".
+- **Old Word documents (.doc) open.** This never worked. ScanMaster now reads them itself: text, headings, lists, tables, bold, italic, underline, links, footnotes and page breaks.
+- A document with a part over the size limit now says it is too large, instead of that a part was not found.
+- Clips that cannot be saved to disk now say so.
+- Help covers opening CHM, DAISY, .doc and text encodings, and the LFM3 Audio voice.
+
+### Changed
+
+- **Pandoc is no longer included** (ScanMaster reads and writes everything it used it for), so the downloads are smaller.
+
 ## [2.73.0] - 2026-12-10
 
 ### Fixed: formatting is kept
