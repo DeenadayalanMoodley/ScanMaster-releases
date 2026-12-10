@@ -20,7 +20,7 @@
 //! A frame is `u8 tag, u32 length (little endian), payload`. The host is started on first use, stays
 //! running, and is killed with ScanMaster (job object).
 
-use crate::neural_voices::{connect, escape, kill_on_close_job, rate_percent, read_frame, JobGuard, CREATE_NO_WINDOW, TAG_AUDIO, TAG_DONE, TAG_ERROR, TAG_VOICE, TAG_WORDS};
+use crate::neural_voices::{connect, escape, expect_server, kill_on_close_job, new_pipe_name, rate_percent, read_frame, JobGuard, CREATE_NO_WINDOW, TAG_AUDIO, TAG_DONE, TAG_ERROR, TAG_VOICE, TAG_WORDS};
 use scanmaster_core::addon_models::AddonDescriptor;
 use scanmaster_core::engine_options::{EngineOption, OptionKind, NATIVE_PITCH};
 use scanmaster_core::addon_remote::{EngineHost, ENGINE_PROTOCOL};
@@ -247,7 +247,7 @@ fn with_host<T>(home_dir: &str, engine: &str, f: impl FnOnce(&Running) -> Result
     if dead {
         map.remove(engine);
         let spec = spec_for(home_dir, addon)?;
-        let pipe = format!("ScanMasterHost-{}-{}", std::process::id(), addon);
+        let pipe = new_pipe_name(&format!("ScanMasterHost-{addon}"));
         let child = Command::new(&spec.exe)
             .args(&spec.args)
             .arg("--pipe")
@@ -260,6 +260,7 @@ fn with_host<T>(home_dir: &str, engine: &str, f: impl FnOnce(&Running) -> Result
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", spec.exe.display()))?;
         let job = kill_on_close_job(&child);
+        expect_server(&pipe, &child, job.as_ref());
         let mut running = Running { child, pipe: pipe.clone(), voices: Vec::new(), options: Vec::new(), _job: job };
         running.voices = list(&pipe)?;
         running.options = ask_options(&pipe);

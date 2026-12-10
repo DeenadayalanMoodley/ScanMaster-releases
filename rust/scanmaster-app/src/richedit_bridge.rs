@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{BSTR, Interface};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
-use windows::Win32::System::LibraryLoader::LoadLibraryW;
+use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
@@ -273,7 +273,7 @@ impl RichEditBridge {
         // Load msftedit.dll (must be loaded before creating RICHEDIT50W
         // windows).
         let lib_name = to_wide("msftedit.dll");
-        let _lib = LoadLibraryW(PCWSTR(lib_name.as_ptr()))
+        let _lib = LoadLibraryExW(PCWSTR(lib_name.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
             .map_err(|e| {
                 eprintln!("[richedit] Failed to load msftedit.dll: {e:?}");
                 e

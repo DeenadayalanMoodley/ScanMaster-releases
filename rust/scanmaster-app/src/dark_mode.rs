@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateFontIndirectW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetWindowDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, DT_CENTER,
     DT_CALCRECT, DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, TRANSPARENT,
 };
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, NMTBCUSTOMDRAW};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DrawMenuBar, GetClientRect, GetMenuBarInfo, GetMenuStringW, GetWindowRect, HMENU, MENUBARINFO,
@@ -80,7 +80,7 @@ pub(crate) fn set_dark(main: HWND, dark: bool) {
         // 135 SetPreferredAppMode(ForceDark 2 / ForceLight 3),
         // 133 AllowDarkModeForWindow, 136 FlushMenuThemes.
         let name: Vec<u16> = "uxtheme.dll".encode_utf16().chain(std::iter::once(0)).collect();
-        if let Ok(ux) = LoadLibraryW(PCWSTR(name.as_ptr())) {
+        if let Ok(ux) = LoadLibraryExW(PCWSTR(name.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) {
             if let Some(f) = GetProcAddress(ux, PCSTR(135 as *const u8)) {
                 let set_mode: extern "system" fn(i32) -> i32 = std::mem::transmute(f);
                 set_mode(if dark { 2 } else { 3 });

@@ -345,40 +345,43 @@ fn cache_dir() -> std::path::PathBuf {
     #[cfg(test)]
     return std::env::temp_dir().join(format!("ScanMaster-cloud-tts-cache-test-{}", std::process::id()));
     #[cfg(not(test))]
-    std::env::temp_dir().join("ScanMaster-cloud-tts-cache")
+    crate::app_paths_for_dialogs()
+        .map(|p| p.cache_directory().join("cloud-speech"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("ScanMaster-cloud-speech"))
 }
 
-/// FNV-1a: a hash that stays the same between runs.
-fn fnv(parts: &[&str]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
+/// The name an answer is kept under: SHA-256 of everything that decides what it sounds like.
+fn cache_key(parts: &[&str]) -> String {
+    let mut all = Vec::new();
     for part in parts {
-        for b in part.bytes().chain(std::iter::once(0)) {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
+        all.extend_from_slice(part.as_bytes());
+        all.push(0);
     }
-    h
+    scanmaster_core::download_verify::sha256_hex_bytes(&all)
 }
 
 /// `synthesize`, keeping each answer on disk: asking again for the same words in the same voice
-/// (saving the audio again after a failure) costs nothing and is quick. Files older than a week
-/// are removed.
+/// (saving the audio again after a failure) costs nothing and is quick. The files hold the words
+/// as speech, so they are kept in ScanMaster's own folder and removed after two days.
 pub(crate) fn synthesize_cached(p: &CloudProvider, voice: &str, text: &str, rate: i32) -> Result<(Vec<f32>, u32), String> {
     static TIDIED: std::sync::Once = std::sync::Once::new();
     let dir = cache_dir();
     TIDIED.call_once(|| {
+        // Where earlier versions kept them.
+        #[cfg(not(test))]
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("ScanMaster-cloud-tts-cache"));
         if let Ok(entries) = std::fs::read_dir(&dir) {
-            let week = Duration::from_secs(7 * 24 * 3600);
+            let kept = Duration::from_secs(2 * 24 * 3600);
             for entry in entries.flatten() {
-                let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > week);
+                let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > kept);
                 if old {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
         }
     });
-    let key = fnv(&[&p.id, p.kind.label(), &p.model, &p.endpoint, voice, &rate.to_string(), text]);
-    let path = dir.join(format!("{key:016x}.wav"));
+    let key = cache_key(&[&p.id, p.kind.label(), &p.model, &p.endpoint, voice, &rate.to_string(), text]);
+    let path = dir.join(format!("{key}.wav"));
     if let Ok(bytes) = std::fs::read(&path) {
         if let Ok(audio) = scanmaster_core::audio_export::read_wav(&bytes) {
             if !audio.samples.is_empty() {

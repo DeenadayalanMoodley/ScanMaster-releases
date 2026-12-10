@@ -4138,7 +4138,7 @@ fn import_rtf_via_richedit(rtf_bytes: &[u8], title: &str) -> scanmaster_core::Do
 
     unsafe {
         let lib_name = to_wide("msftedit.dll");
-        if windows::Win32::System::LibraryLoader::LoadLibraryW(PCWSTR(lib_name.as_ptr())).is_err() {
+        if windows::Win32::System::LibraryLoader::LoadLibraryExW(PCWSTR(lib_name.as_ptr()), None, windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32).is_err() {
             println!("[scanmaster-app] RTF import: failed to load msftedit.dll");
             return empty_doc();
         }
@@ -4370,6 +4370,10 @@ fn open_document_at_path(hwnd: HWND, path: std::path::PathBuf) {
         println!("[scanmaster-app] File > Open ({}) - already open, switched to its tab", path.display());
         return;
     }
+    if let Err(message) = scanmaster_core::limits::check_document_size(&path) {
+        let _ = show_message_box(hwnd, &message, "Open File");
+        return;
+    }
     // PDF gets a real import dialog (text extraction vs. OCR, engine,
     // language, DPI) instead of blindly running plain text extraction -
     // see `dialogs::pdf_import`'s own doc comment for the bug this fixes
@@ -4484,7 +4488,7 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
 
     // A DAISY book in a ZIP (an ncc.html, or a package file with its DTBook).
     if !is_epub && !is_smdx && !is_web_page {
-        let has_book_entry = archive.file_names().any(|name| scanmaster_core::daisy::is_ncc(name) || scanmaster_core::daisy::is_package(name));
+        let has_book_entry = archive.file_names().filter_map(Result::ok).any(|name| scanmaster_core::daisy::is_ncc(&name) || scanmaster_core::daisy::is_package(&name));
         if has_book_entry {
             if let Ok(files) = scanmaster_core::daisy::ZipFiles::new(bytes.clone()) {
                 if let Some(entry) = scanmaster_core::daisy::find_entry(&files) {
@@ -4540,14 +4544,14 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
     // Not self-describing: list every entry whose extension this port can
     // actually import (mirrors C#'s `ZipImporter.SupportedExtensions`).
     const SUPPORTED_EXTS: &[&str] = &["smdx", "mobi", "azw3", "azw", "prc", "txt", "rtf", "html", "htm", "md", "markdown", "docx", "epub", "chm", "odt", "doc", "pdf", "pptx", "xlsx", "xls"];
-    let mut entries: Vec<String> = archive.file_names()
+    let mut entries: Vec<String> = archive.file_names().filter_map(Result::ok)
         .filter(|name| {
-            std::path::Path::new(name).extension()
+            std::path::Path::new(name.as_ref()).extension()
                 .and_then(|e| e.to_str())
                 .map(|e| SUPPORTED_EXTS.iter().any(|s| s.eq_ignore_ascii_case(e)))
                 .unwrap_or(false)
         })
-        .map(|s| s.to_string())
+        .map(|s| s.into_owned())
         .collect();
     entries.sort();
 
@@ -5610,6 +5614,7 @@ fn announce_text(bridge: &Arc<richedit_bridge::RichEditBridge>, text: String) {
 /// small files; see `open_document_at_path`'s prior version of this same
 /// comment for the real-app caveat.
 pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanmaster_core::Document, String> {
+    scanmaster_core::limits::check_document_size(path)?;
     let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
     match file_format_for(path) {
         FileFormat::PlainText => {
@@ -5710,7 +5715,7 @@ fn web_page_zip_document(
     let mut doc = scanmaster_core::html::import_html(&String::from_utf8_lossy(&html), title);
     // Read every non-HTML entry up front; the resolver's closure can't borrow
     // the archive mutably.
-    let names: Vec<String> = archive.file_names().filter(|n| !n.ends_with('/') && *n != "index.html").map(str::to_string).collect();
+    let names: Vec<String> = archive.file_names().filter_map(Result::ok).filter(|n| !n.ends_with('/') && n != "index.html").map(|n| n.into_owned()).collect();
     let files: std::collections::HashMap<String, Vec<u8>> =
         names.into_iter().filter_map(|n| read(archive, &n).map(|b| (n, b))).collect();
     scanmaster_core::html::resolve_html_images(&mut doc, &|src| {
@@ -11587,7 +11592,71 @@ fn forward_to_original_richedit_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+/// The main window's procedure. A bug that panics anywhere in a menu command or in handling a
+/// message used to end ScanMaster with every open document (a panic cannot pass through Windows);
+/// now that one action is stopped and the user is told.
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match catch_panic(|| main_window_message(hwnd, msg, wparam, lparam)) {
+        Ok(result) => result,
+        Err(detail) => {
+            report_stopped_action(hwnd, msg, &detail);
+            LRESULT(0)
+        }
+    }
+}
+
+/// `work`'s result, or what it said when it panicked.
+fn catch_panic<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|payload| {
+        payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown error".to_string())
+    })
+}
+
+/// Says that something went wrong: a message box (which a screen reader reads) after a command
+/// or the end of a task, a spoken announcement for anything else. Repeating messages (timers,
+/// painting) are reported at most once a minute.
+fn report_stopped_action(hwnd: HWND, msg: u32, detail: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BOX_OPEN: AtomicBool = AtomicBool::new(false);
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    scanmaster_core::logging::log_warn("Panic", &format!("message {msg:#x} was stopped: {detail}"));
+    if msg != WM_COMMAND {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    // Reporting must not bring the program down either.
+    let _ = catch_panic(|| {
+        if msg == WM_COMMAND || msg >= windows::Win32::UI::WindowsAndMessaging::WM_APP {
+            if BOX_OPEN.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let text = format!("ScanMaster hit an unexpected error and stopped that action. Your documents are still open: save your work, then restart ScanMaster.\n\n{detail}");
+            let _ = show_message_box(hwnd, &text, "ScanMaster");
+            BOX_OPEN.store(false, Ordering::SeqCst);
+        } else {
+            announce_for_screen_reader("ScanMaster hit an unexpected error. Save your work, then restart ScanMaster.".to_string());
+        }
+    });
+}
+
+#[cfg(test)]
+mod panic_net_tests {
+    #[test]
+    fn a_panic_is_caught_and_its_words_kept() {
+        assert_eq!(super::catch_panic(|| 7), Ok(7));
+        assert_eq!(super::catch_panic(|| -> i32 { panic!("page {} is missing", 3) }), Err("page 3 is missing".to_string()));
+        assert_eq!(super::catch_panic(|| -> i32 { panic!("plain") }), Err("plain".to_string()));
+    }
+}
+
+fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if let Some(result) = dark_mode::handle_frame_message(hwnd, msg, wparam, lparam) {
         return result;
     }
@@ -12277,6 +12346,11 @@ fn dpi_mode_override() -> Option<&'static str> {
 }
 
 fn main() -> windows::core::Result<()> {
+    // DLLs asked for by name are never looked for in whatever folder a document was opened from.
+    // (System DLLs are also loaded from System32 only, where each is loaded.)
+    unsafe {
+        let _ = windows::Win32::System::LibraryLoader::SetDllDirectoryW(windows::core::w!(""));
+    }
     // Files named on the command line (double-clicked in Explorer, or chosen from its ScanMaster
     // right-click menu) go to a ScanMaster that is already running, which opens them as tabs;
     // this one then ends before it starts anything. `--new-window` keeps them here.

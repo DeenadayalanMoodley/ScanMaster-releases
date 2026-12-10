@@ -49,20 +49,22 @@ impl LanguageToolServer {
     /// or it won't start within 40 seconds - direct port of
     /// `EnsureStartedAsync`, synchronous rather than `async`/`await`,
     /// matching this session's non-async `ureq`-based module convention.
-    pub fn ensure_started(&mut self, port: u16) -> bool {
+    ///
+    /// The port is one that is free at that moment, and an answer counts only when it comes from
+    /// the program started here: anything else on the port would be sent the document's text.
+    pub fn ensure_started(&mut self) -> bool {
         if !self.is_installed() {
             return false;
         }
 
-        if self.port == port {
-            if let Some(proc) = &mut self.proc {
-                if matches!(proc.try_wait(), Ok(None)) && is_ready(port) {
-                    return true;
-                }
+        if let Some(proc) = &mut self.proc {
+            if matches!(proc.try_wait(), Ok(None)) && is_ours(self.port, proc.id()) && is_ready(self.port) {
+                return true;
             }
         }
 
         self.shutdown();
+        let Some(port) = free_port() else { return false };
         self.port = port;
 
         let server_jar = self.server_jar();
@@ -88,7 +90,7 @@ impl LanguageToolServer {
                     return false; // process already exited
                 }
             }
-            if is_ready(port) {
+            if self.proc.as_ref().is_some_and(|p| is_ours(port, p.id())) && is_ready(port) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -122,6 +124,61 @@ fn server_arguments(server_jar: &Path, port: u16) -> Vec<std::ffi::OsString> {
         "--port".into(),
         port.to_string().into(),
     ]
+}
+
+/// A port on this computer that nothing is using.
+fn free_port() -> Option<u16> {
+    std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?.local_addr().ok().map(|a| a.port())
+}
+
+/// The processes listening on `port` (IPv4 and IPv6).
+fn listeners(port: u16) -> Vec<u32> {
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+    // The port is kept in network byte order in the low half.
+    let on_port = |raw: u32| u16::from_be(raw as u16) == port;
+    let table = |family: u32| -> Option<Vec<u32>> {
+        let mut size = 0u32;
+        unsafe { GetExtendedTcpTable(None, &mut size, false, family, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+        // u32s, for alignment; room to spare in case the table grows between the two calls.
+        let mut buffer = vec![0u32; size as usize / 4 + 1024];
+        size = (buffer.len() * 4) as u32;
+        (unsafe { GetExtendedTcpTable(Some(buffer.as_mut_ptr().cast()), &mut size, false, family, TCP_TABLE_OWNER_PID_LISTENER, 0) } == 0).then_some(buffer)
+    };
+    let mut found = Vec::new();
+    if let Some(buffer) = table(AF_INET.0 as u32) {
+        unsafe {
+            let all = buffer.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+            let rows = std::ptr::addr_of!((*all).table).cast::<MIB_TCPROW_OWNER_PID>();
+            for i in 0..(*all).dwNumEntries as usize {
+                let row = &*rows.add(i);
+                if on_port(row.dwLocalPort) {
+                    found.push(row.dwOwningPid);
+                }
+            }
+        }
+    }
+    if let Some(buffer) = table(AF_INET6.0 as u32) {
+        unsafe {
+            let all = buffer.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>();
+            let rows = std::ptr::addr_of!((*all).table).cast::<MIB_TCP6ROW_OWNER_PID>();
+            for i in 0..(*all).dwNumEntries as usize {
+                let row = &*rows.add(i);
+                if on_port(row.dwLocalPort) {
+                    found.push(row.dwOwningPid);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Whether `pid`, and nothing else, is listening on `port`.
+fn is_ours(port: u16, pid: u32) -> bool {
+    let found = listeners(port);
+    !found.is_empty() && found.iter().all(|p| *p == pid)
 }
 
 fn is_ready(port: u16) -> bool {
@@ -158,7 +215,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let mut server = LanguageToolServer::new(&dir);
-        assert!(!server.ensure_started(59123));
+        assert!(!server.ensure_started());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -168,6 +225,17 @@ mod tests {
         let server = LanguageToolServer::new(home);
         assert_eq!(server.java_exe(), home.join("tools").join("jre").join("bin").join("java.exe"));
         assert_eq!(server.server_jar(), home.join("tools").join("languagetool").join("languagetool-server.jar"));
+    }
+
+    #[test]
+    fn only_the_program_that_was_started_counts_as_the_server() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(is_ours(port, std::process::id()), "{:?}", listeners(port));
+        assert!(!is_ours(port, std::process::id().wrapping_add(4)));
+        drop(listener);
+        assert!(!is_ours(port, std::process::id()), "nothing listens any more");
+        assert!(free_port().is_some());
     }
 
     #[test]

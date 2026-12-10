@@ -162,7 +162,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>, DocxError> {
     let mut zip_buf = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut zip_buf);
-        let options: zip::write::FileOptions<'_, ()> =
+        let options: zip::write::SimpleFileOptions =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         zip.start_file("[Content_Types].xml", options)?;
@@ -1142,11 +1142,11 @@ fn write_block_runs<W: std::io::Write>(
                 _ => omml,
             };
             w.write_event(Event::Text(BytesText::from_escaped(omml)))?;
-        } else if let Some(url) = run.link.as_deref().filter(|u| !u.is_empty() && run.note_ref.is_none()) {
+        } else if let Some(url) = run.link.as_deref().filter(|_| run.note_ref.is_none()).and_then(crate::safe_markup::safe_href) {
             let rid = WRITE_LINKS.with(|l| {
                 let mut l = l.borrow_mut();
-                let i = l.iter().position(|u| u == url).unwrap_or_else(|| {
-                    l.push(url.to_string());
+                let i = l.iter().position(|u| *u == url).unwrap_or_else(|| {
+                    l.push(url.clone());
                     l.len() - 1
                 });
                 100 + i
@@ -2843,7 +2843,7 @@ mod tests {
         let mut buf = Cursor::new(Vec::new());
         {
             let mut zip = zip::ZipWriter::new(&mut buf);
-            let o: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let o: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
             zip.start_file("word/document.xml", o).unwrap();
             zip.write_all(xml.as_bytes()).unwrap();
             zip.finish().unwrap();
@@ -2968,6 +2968,26 @@ mod tests {
         assert_eq!(back.pages.len(), 2, "page break must start a new page");
         assert_eq!(page_text(&back.pages[0]), "First page");
         assert_eq!(page_text(&back.pages[1]), "Second page");
+    }
+
+    #[test]
+    fn dangerous_links_are_not_written_to_word_or_daisy() {
+        let bad = ["javascript:alert(1)", "file:///C:/Windows/System32/calc.exe", "ms-msdt:/id PCWDiagnostic", r"\\evil\share\a"];
+        let mut runs: Vec<Run> = bad.iter().map(|l| Run { text: "bad ".into(), link: Some(l.to_string()), ..Default::default() }).collect();
+        runs.push(Run { text: "good".into(), link: Some("https://example.com/".into()), ..Default::default() });
+        let doc = Document { pages: vec![Page { blocks: vec![Block { runs, ..Default::default() }], ..Default::default() }], ..Default::default() };
+
+        let back = read_docx(&write_docx(&doc).unwrap(), "t").unwrap();
+        let runs = &back.pages[0].blocks[0].runs;
+        assert_eq!(runs.iter().filter_map(|r| r.link.as_deref()).collect::<Vec<_>>(), ["https://example.com/"]);
+        assert_eq!(runs.iter().map(|r| r.text.as_str()).collect::<String>(), "bad bad bad bad good", "the words are all kept");
+
+        let files = crate::daisy::export_daisy3_fileset(&doc, "book", "id").unwrap();
+        let text = files.iter().map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned()).collect::<String>();
+        assert!(text.contains(r#"href="https://example.com/""#));
+        for word in ["javascript:", "calc.exe", "ms-msdt", "evil"] {
+            assert!(!text.contains(word), "{word}");
+        }
     }
 
     #[test]

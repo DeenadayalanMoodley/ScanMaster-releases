@@ -7,7 +7,6 @@
 // speech/scanning/OCR modules.
 #![allow(dead_code)]
 
-use std::io::Read;
 use std::time::Duration;
 
 /// Public mirror repo - the main source repo is private, and GitHub's API
@@ -25,11 +24,27 @@ use std::time::Duration;
 /// real against the live API, not a hypothetical.
 pub const RELEASES_API: &str = "https://api.github.com/repos/DeenadayalanMoodley/ScanMaster-releases/releases?per_page=30";
 
-/// The releases feed; `SCANMASTER_UPDATE_FEED` points it elsewhere (a
-/// local test server) so the whole update path can be tried without
-/// publishing a release.
+/// The test feed named by `SCANMASTER_UPDATE_FEED` (a local server, so the whole update path
+/// can be tried without publishing a release). Debug builds only: a released program ignores the
+/// variable, because a test feed has no signatures and anything able to set a variable could
+/// otherwise have ScanMaster install what it liked.
+pub(crate) fn test_feed() -> Option<String> {
+    test_feed_from(std::env::var("SCANMASTER_UPDATE_FEED").ok(), cfg!(debug_assertions))
+}
+
+fn test_feed_from(value: Option<String>, debug_build: bool) -> Option<String> {
+    value.filter(|u| debug_build && !u.trim().is_empty())
+}
+
 fn releases_url() -> String {
-    std::env::var("SCANMASTER_UPDATE_FEED").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| RELEASES_API.to_string())
+    test_feed().unwrap_or_else(|| RELEASES_API.to_string())
+}
+
+/// Whether a release tag is plain enough to be used: letters, digits, `.`, `-`, `+` and `_`
+/// only, and no `..`. The tag is text from the release page, and a tag such as
+/// `v9.0.0-a\..\..\x.1` used to pass as a newer version.
+pub(crate) fn is_safe_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() <= 64 && !tag.contains("..") && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,6 +78,9 @@ impl SimpleVersion {
     /// the installer's real Win32 file version, so `1.0.0-beta.10` here
     /// and the installer's on-disk file version both say `1.0.0.10`.
     pub fn parse(s: &str) -> Option<Self> {
+        if !is_safe_tag(s) {
+            return None;
+        }
         let (base, suffix_revision) = match s.split_once('-') {
             Some((base, suffix)) => (base, suffix.rsplit('.').next()?.parse::<i64>().ok()),
             None => (s, None),
@@ -198,10 +216,13 @@ pub fn check_result(current_version: &SimpleVersion, user_agent: &str, channel: 
         Err(e) => return CheckResult { status: CheckStatus::CheckFailed, info: None, error: Some(e.to_string()) },
     };
 
-    let mut body = String::new();
-    if let Err(e) = response.body_mut().as_reader().read_to_string(&mut body) {
-        return CheckResult { status: CheckStatus::CheckFailed, info: None, error: Some(e.to_string()) };
-    }
+    let read = scanmaster_core::limits::read_limited(response.body_mut().as_reader(), scanmaster_core::limits::MAX_HTTP_TEXT_BYTES)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "the answer is not text".to_string()));
+    let body = match read {
+        Ok(body) => body,
+        Err(e) => return CheckResult { status: CheckStatus::CheckFailed, info: None, error: Some(e) },
+    };
 
     parse_check_result(&body, current_version, channel)
 }
@@ -320,6 +341,24 @@ fn pick_release_record(releases_array: &[serde_json::Value], channel: Channel) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_released_program_ignores_the_test_feed_variable() {
+        let feed = Some("http://127.0.0.1:1/releases".to_string());
+        assert_eq!(test_feed_from(feed.clone(), false), None);
+        assert_eq!(test_feed_from(feed.clone(), true), feed);
+        assert_eq!(test_feed_from(Some("  ".to_string()), true), None);
+    }
+
+    #[test]
+    fn a_tag_with_anything_but_version_characters_is_not_a_version() {
+        for bad in [r"9.0.0-a\..\..\x.1", "9.0.0-a/b.1", "9.0.0-..1", "9.0.0 -beta.1", "9.0.0-c:.1", ""] {
+            assert_eq!(SimpleVersion::parse(bad), None, "{bad:?}");
+        }
+        for good in ["2.72.0", "2.22.0-beta.34", "2.23.0-rc.1"] {
+            assert!(SimpleVersion::parse(good).is_some(), "{good}");
+        }
+    }
 
     #[test]
     fn the_final_release_ranks_above_its_own_betas() {

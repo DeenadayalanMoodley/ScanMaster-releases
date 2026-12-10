@@ -164,6 +164,9 @@ by level. Markdown cannot say a list is lettered or in Roman numerals, so those 
 <h2 id="what-each-format-keeps">What each file format keeps</h2>
 <p>Scan Master document (.smdx), Word (.docx), HTML and EPUB keep headings, lists, bold, italic, underline, strikethrough, super and subscript, links, tables, pictures with their descriptions, footnotes, page breaks, named and character styles, alignment, indentation, spacing and equations. Word also keeps headers and footers; HTML and EPUB do not have page headers and footers, so they are left out.</p>
 <p>Markdown keeps the same, except that it has no place for comments, headers and footers, or the picture itself (the description and its position are kept, not the image file), and lettered or Roman-numeral lists come back as numbered lists. Plain text keeps the words, list markers and page breaks only.</p>
+<p>Of the links in a document, only web (http, https), email and telephone links, and links within the
+document, are written into exported files. A link that would run a program, or open a file on this computer
+or the network, is left out; its words stay.</p>
 <p>Fonts, sizes, colours, highlight, indentation and line spacing are not yet carried by the editor, so a document you open and save from the editor loses them even in formats that could hold them.</p>
 
 <h2 id="tables">Tables</h2>

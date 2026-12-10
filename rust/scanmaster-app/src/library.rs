@@ -400,6 +400,11 @@ pub(crate) fn download(url: &str, dest: &Path, cancel: &AtomicBool, auth: Option
         return Err(format!("The library answered HTTP {status} for the download."));
     }
     let total = response.body().content_length();
+    let max = scanmaster_core::limits::MAX_LIBRARY_DOWNLOAD_BYTES;
+    let too_large = || format!("The download was stopped: it is larger than {} GB, which is more than ScanMaster accepts from a library.", max / (1024 * 1024 * 1024));
+    if total.is_some_and(|t| t > max) {
+        return Err(too_large());
+    }
     let written = {
         let mut reader = response.body_mut().as_reader();
         let mut file = std::fs::File::create(&tmp).map_err(|e| format!("could not create {}: {e}", tmp.display()))?;
@@ -420,6 +425,11 @@ pub(crate) fn download(url: &str, dest: &Path, cancel: &AtomicBool, auth: Option
             }
             file.write_all(&buf[..n]).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
             written += n as u64;
+            if written > max {
+                drop(file);
+                let _ = std::fs::remove_file(&tmp);
+                return Err(too_large());
+            }
             if let Some(total) = total {
                 progress(written as f64 / total.max(1) as f64);
             }

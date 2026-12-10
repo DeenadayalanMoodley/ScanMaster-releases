@@ -325,9 +325,9 @@ const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 impl GeminiProvider {
     fn post(&self, json: String, cfg: &AiProviderConfig) -> Result<String, String> {
         let key = cfg.api_key.as_deref().unwrap_or("");
-        let url = format!("{GEMINI_BASE}/models/{}:generateContent?key={}", urlencode(&cfg.model), urlencode(key));
+        let url = format!("{GEMINI_BASE}/models/{}:generateContent", urlencode(&cfg.model));
         crate::ocr_cloud::pace(provider_keys::GEMINI, 1)?;
-        let mut response = agent().post(url).header("Content-Type", "application/json").header("User-Agent", USER_AGENT).send(json).map_err(|e| format!("Gemini chat request failed: {e}"))?;
+        let mut response = agent().post(url).header("x-goog-api-key", key).header("Content-Type", "application/json").header("User-Agent", USER_AGENT).send(json).map_err(|e| format!("Gemini chat request failed: {e}"))?;
         let status = response.status().as_u16();
         let body = read_body(&mut response);
         if !(200..300).contains(&status) {
@@ -356,8 +356,8 @@ impl AiProvider for GeminiProvider {
 
     fn list_models(&self, cfg: &AiProviderConfig) -> Result<Vec<String>, String> {
         let key = cfg.api_key.as_deref().unwrap_or("");
-        let url = format!("{GEMINI_BASE}/models?key={}", urlencode(key));
-        let mut response = agent().get(url).header("User-Agent", USER_AGENT).call().map_err(|e| format!("Gemini models request failed: {e}"))?;
+        let url = format!("{GEMINI_BASE}/models");
+        let mut response = agent().get(url).header("x-goog-api-key", key).header("User-Agent", USER_AGENT).call().map_err(|e| format!("Gemini models request failed: {e}"))?;
         let status = response.status().as_u16();
         let body = read_body(&mut response);
         if !(200..300).contains(&status) {

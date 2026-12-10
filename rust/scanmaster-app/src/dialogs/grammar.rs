@@ -291,9 +291,6 @@ fn do_check(hwnd: HWND) {
     let grammar_enabled = crate::preferences_db_for_dialogs()
         .map(|db| db.get_setting_bool("prefs.grammar_enabled", false))
         .unwrap_or(false);
-    let lt_port = crate::preferences_db_for_dialogs()
-        .map(|db| db.get_setting_int("prefs.lt_port", 8081))
-        .unwrap_or(8081) as u16;
     let home_dir = crate::app_paths_for_dialogs().ok().map(|p| p.home_directory);
     let language = languagetool_language(&crate::active_document_language().unwrap_or_default());
     let hwnd_raw = hwnd.0 as usize;
@@ -307,7 +304,7 @@ fn do_check(hwnd: HWND) {
             home_dir.as_ref().and_then(|home| {
                 let mut guard = LT_SERVER.lock().unwrap();
                 let server = guard.get_or_insert_with(|| LanguageToolServer::new(home));
-                server.ensure_started(lt_port).then(|| server.url())
+                server.ensure_started().then(|| server.url())
             })
         } else {
             None

@@ -59,7 +59,7 @@ impl ZipFiles {
     pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
         let archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).map_err(|e| format!("not a ZIP file: {e}"))?;
         crate::limits::check_entry_count(archive.len()).map_err(|e| e.to_string())?;
-        let names = archive.file_names().map(|n| (normalize(n).to_lowercase(), n.to_string())).collect();
+        let names = archive.file_names().filter_map(Result::ok).map(|n| (normalize(&n).to_lowercase(), n.into_owned())).collect();
         Ok(Self { bytes, names })
     }
 
@@ -1825,8 +1825,8 @@ impl<'a> DtbWriter<'a> {
             if let Some(lang) = r.lang.as_deref().filter(|l| !l.is_empty()) {
                 t = format!("<span xml:lang=\"{}\">{t}</span>", html::esc_attr(lang));
             }
-            if let Some(href) = r.link.as_deref().filter(|l| !l.is_empty()) {
-                t = format!("<a href=\"{}\">{t}</a>", html::esc_attr(href));
+            if let Some(href) = r.link.as_deref().and_then(crate::safe_markup::safe_href) {
+                t = format!("<a href=\"{}\">{t}</a>", html::esc_attr(&href));
             }
             out.push_str(&t);
         }

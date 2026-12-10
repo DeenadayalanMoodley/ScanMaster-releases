@@ -2362,7 +2362,7 @@ mod tests {
         let doc = doc_with_images();
         let bytes = export_html_zip(&doc).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        let mut names: Vec<String> = zip.file_names().map(str::to_string).collect();
+        let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
         names.sort();
         assert_eq!(names, vec!["images/image1.png", "images/image2.jpg", "index.html"]);
         let mut html = String::new();

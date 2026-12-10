@@ -110,16 +110,16 @@ pub fn preflight(zip_path: &Path, required: &[&str]) -> Result<Vec<(String, usiz
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|e| format!("the update is damaged: {e}"))?;
         let Some(enclosed) = entry.enclosed_name() else {
-            return Err(format!("the update holds an entry with an unsafe path ({})", entry.name()));
+            return Err(format!("the update holds an entry with an unsafe path ({})", entry.name().unwrap_or_default()));
         };
         if enclosed.components().any(|c| !matches!(c, Component::Normal(_))) {
-            return Err(format!("the update holds an entry with an unsafe path ({})", entry.name()));
+            return Err(format!("the update holds an entry with an unsafe path ({})", entry.name().unwrap_or_default()));
         }
         if entry.is_dir() {
             continue;
         }
         if entry.size() > MAX_UPDATE_ENTRY_BYTES {
-            return Err(format!("the update holds a file over the size limit ({})", entry.name()));
+            return Err(format!("the update holds a file over the size limit ({})", entry.name().unwrap_or_default()));
         }
         total += entry.size();
         if total > MAX_UPDATE_BYTES {

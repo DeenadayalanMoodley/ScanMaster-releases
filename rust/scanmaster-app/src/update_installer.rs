@@ -22,12 +22,15 @@
 #![allow(dead_code)]
 
 use scanmaster_core::update_swap::{self, Manifest};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 /// Direct port of `UpdateInstaller.RunAsync`'s install-mode dispatch.
 pub fn run(info: &UpdateInstallInfo, home_dir: &Path, is_portable: bool, user_agent: &str, progress: &mut impl FnMut(f64)) -> Result<bool, String> {
+    if !crate::update_checker::is_safe_tag(&info.version) {
+        return Err("The update was not downloaded: the release has a version number that cannot be used.".to_string());
+    }
     if is_portable {
         run_portable(info, home_dir, user_agent, progress)
     } else {
@@ -49,7 +52,11 @@ pub struct UpdateInstallInfo {
 
 fn run_installed(info: &UpdateInstallInfo, user_agent: &str, progress: &mut impl FnMut(f64)) -> Result<bool, String> {
     let Some(installer_url) = info.installer_url.as_deref() else { return Ok(false) };
-    let dest = std::env::temp_dir().join(format!("ScanMaster-Setup-{}.exe", info.version));
+    // A folder of its own that did not exist before, and a fixed name: nothing from the
+    // release page ends up in a path.
+    let temp = std::env::temp_dir();
+    let work = fresh_dir(&temp, "ScanMaster-update-")?;
+    let dest = work.join("ScanMaster-Setup.exe");
     download_with_progress(installer_url, &dest, user_agent, progress)?;
     let sha256 = verify_download(installer_url, &dest, &info.version, user_agent)?;
 
@@ -77,18 +84,33 @@ fn run_installed(info: &UpdateInstallInfo, user_agent: &str, progress: &mut impl
         installer_args: args,
         sha256,
     };
-    let manifest_path = std::env::temp_dir().join(format!("ScanMaster-update-{}.json", info.version));
+    let manifest_path = work.join("manifest.json");
     std::fs::write(&manifest_path, update_swap::manifest_to_json(&manifest)).map_err(|e| format!("failed to write update manifest: {e}"))?;
-    let temp_helper = std::env::temp_dir().join(format!("ScanMaster.UpdateHelper.{}.exe", info.version));
+    let temp_helper = work.join("ScanMaster.UpdateHelper.exe");
     std::fs::copy(&helper, &temp_helper).map_err(|e| format!("could not stage update helper: {e}"))?;
     detached(&mut Command::new(&temp_helper)).arg(&manifest_path).spawn().map_err(|e| format!("failed to launch update helper: {e}"))?;
     Ok(true)
 }
 
-/// Whether updates are being read from a test feed (`SCANMASTER_UPDATE_FEED`) rather
-/// than the real release page; such a feed has no signatures to check.
+/// Whether updates are being read from a test feed rather than the real release page; such a
+/// feed has no signatures to check. Never true in a released program (see `test_feed`).
 fn using_test_feed() -> bool {
-    std::env::var_os("SCANMASTER_UPDATE_FEED").is_some_and(|v| !v.is_empty())
+    crate::update_checker::test_feed().is_some()
+}
+
+/// Makes a new folder `<parent>/<prefix><random>` for one update's files, first clearing away
+/// those of earlier updates (one that is still in use stays).
+fn fresh_dir(parent: &Path, prefix: &str) -> Result<PathBuf, String> {
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(prefix) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let dir = parent.join(format!("{prefix}{:032x}", rand::random::<u128>()));
+    std::fs::create_dir(&dir).map_err(|e| format!("could not create the folder {}: {e}", dir.display()))?;
+    Ok(dir)
 }
 
 /// Refuses a download unless it was signed by the release key: fetches `<url>.sig`
@@ -162,13 +184,14 @@ fn run_portable(info: &UpdateInstallInfo, home_dir: &Path, user_agent: &str, pro
     let staging = home_dir.join("..").join("update-staging");
     std::fs::create_dir_all(&staging).map_err(|e| format!("failed to create staging dir {}: {e}", staging.display()))?;
     let staging = staging.canonicalize().unwrap_or(staging);
-    let zip_path = staging.join(format!("ScanMaster-portable-{}.zip", info.version));
+    let work = fresh_dir(&staging, "download-")?;
+    let zip_path = work.join("ScanMaster-portable.zip");
 
     download_with_progress(zip_url, &zip_path, user_agent, progress)?;
     let sha256 = verify_download(zip_url, &zip_path, &info.version, user_agent)?;
 
     let manifest = Manifest { source_zip: zip_path, target_root: home_dir.to_path_buf(), restart_exe: home_dir.join("ScanMaster.exe"), pid: std::process::id(), version: info.version.clone(), installer: None, installer_args: Vec::new(), sha256 };
-    let manifest_path = staging.join("manifest.json");
+    let manifest_path = work.join("manifest.json");
     std::fs::write(&manifest_path, update_swap::manifest_to_json(&manifest)).map_err(|e| format!("failed to write manifest: {e}"))?;
 
     let helper = home_dir.join("ScanMaster.UpdateHelper.exe");
@@ -191,7 +214,7 @@ fn run_portable(info: &UpdateInstallInfo, home_dir: &Path, user_agent: &str, pro
     // The helper comes from the NEW version where it can, so a fix to the
     // updater itself already applies to the update that delivers it (an
     // updater fault otherwise needed a manual update to get past).
-    let temp_helper = std::env::temp_dir().join(format!("ScanMaster.UpdateHelper.{}.exe", info.version));
+    let temp_helper = fresh_dir(&std::env::temp_dir(), "ScanMaster-helper-")?.join("ScanMaster.UpdateHelper.exe");
     if let Err(e) = extract_helper(&manifest.source_zip, &temp_helper) {
         scanmaster_core::logging::log_warn("Update", &format!("using this version's update helper: {e}"));
         std::fs::copy(&helper, &temp_helper).map_err(|e| format!("could not stage update helper to {}: {e}", temp_helper.display()))?;
@@ -211,6 +234,9 @@ fn extract_helper(zip_path: &Path, dest: &Path) -> Result<(), String> {
     std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// No update is anywhere near this big (the whole program unpacks to about 2 GB).
+const MAX_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Real streamed download with progress reporting - direct port of
 /// `UpdateInstaller.DownloadAsync`, synchronous rather than `async`/`await`
@@ -249,6 +275,9 @@ fn download_with_progress(url: &str, dest: &Path, user_agent: &str, progress: &m
             }
             std::io::Write::write_all(&mut out, &buffer[..n]).map_err(|e| format!("write failed: {e}"))?;
             received += n as u64;
+            if received > MAX_DOWNLOAD_BYTES {
+                return Err("the download is far larger than a ScanMaster update, so it was stopped".to_string());
+            }
             if let Some(total) = total {
                 if total > 0 {
                     progress(received as f64 / total as f64);
@@ -267,7 +296,6 @@ fn download_with_progress(url: &str, dest: &Path, user_agent: &str, progress: &m
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn a_signature_is_asked_for_again_when_the_server_is_busy_for_a_moment() {
@@ -337,6 +365,25 @@ mod tests {
         std::fs::write(&file, b"installer bytes, changed").unwrap();
         assert!(check_signed(&public, url, &file, "9.0.1", &|_| Ok(signature.clone())).is_err());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    /// A tag from the release page must never become part of a path.
+    #[test]
+    fn a_version_that_would_leave_the_folder_is_refused_before_anything_is_downloaded() {
+        let info = UpdateInstallInfo { installer_url: Some("https://example.invalid/x.exe".into()), zip_url: None, version: r"v9.0.0-a\..\..\x.1".to_string() };
+        let e = run(&info, &std::env::temp_dir(), false, "test", &mut |_| panic!("nothing to download")).unwrap_err();
+        assert!(e.contains("cannot be used"), "{e}");
+    }
+
+    #[test]
+    fn each_update_gets_a_new_folder_and_old_ones_are_cleared() {
+        let parent = unique_temp_dir("fresh");
+        let first = fresh_dir(&parent, "download-").unwrap();
+        std::fs::write(first.join("big.zip"), b"x").unwrap();
+        let second = fresh_dir(&parent, "download-").unwrap();
+        assert_ne!(first, second);
+        assert!(!first.exists() && second.is_dir());
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     #[test]

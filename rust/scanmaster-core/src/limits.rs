@@ -18,6 +18,29 @@ pub const MAX_XML_DEPTH: usize = 512;
 pub const MAX_HTTP_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 /// The largest picture (a scanned page) taken from a device or server.
 pub const MAX_HTTP_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+/// The largest plain text, HTML, Markdown or RTF file opened.
+pub const MAX_TEXT_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// The largest document of any other kind opened.
+pub const MAX_DOCUMENT_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// The largest book downloaded from a library (audio books are big).
+pub const MAX_LIBRARY_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// A message for the user when `path` is too large to open, judged by its kind.
+pub fn check_document_size(path: &std::path::Path) -> Result<(), String> {
+    let Ok(size) = std::fs::metadata(path).map(|m| m.len()) else { return Ok(()) };
+    let text = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["txt", "htm", "html", "xhtml", "md", "markdown", "rtf"].iter().any(|t| e.eq_ignore_ascii_case(t)));
+    let max = if text { MAX_TEXT_FILE_BYTES } else { MAX_DOCUMENT_FILE_BYTES };
+    check_size(size, max)
+}
+
+fn check_size(size: u64, max: u64) -> Result<(), String> {
+    if size <= max {
+        return Ok(());
+    }
+    const MB: u64 = 1024 * 1024;
+    Err(format!("This file is too large to open: it is {} MB, and ScanMaster opens files of this kind up to {} MB.", size.div_ceil(MB), max / MB))
+}
+
 /// The largest text a book may unpack to.
 pub const MAX_BOOK_TEXT_BYTES: usize = 512 * 1024 * 1024;
 
@@ -91,6 +114,13 @@ mod tests {
         assert_eq!(read_archive_entry(&b"1234"[..]).unwrap().len(), 4);
         begin_archive();
         assert_eq!(read_archive_entry(&b"x"[..]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_refused_with_both_sizes() {
+        assert!(check_size(5, 5).is_ok());
+        let message = check_size(3 * 1024 * 1024 + 1, 2 * 1024 * 1024).unwrap_err();
+        assert!(message.contains("4 MB") && message.contains("2 MB"), "{message}");
     }
 
     #[test]

@@ -405,12 +405,7 @@ fn which_on_path(name: &str) -> Option<PathBuf> {
 }
 
 fn random_hex() -> String {
-    use std::hash::{Hash, Hasher};
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().hash(&mut hasher);
-    std::process::id().hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    format!("{:032x}", rand::random::<u128>())
 }
 
 // ---------------------------------------------------------------------------

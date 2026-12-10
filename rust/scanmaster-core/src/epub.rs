@@ -42,6 +42,9 @@ use crate::html::{esc, esc_attr};
 use crate::xmltree::XmlNode;
 
 const MAX_BLOCKS_PER_PAGE: usize = 200;
+/// The most paragraphs, headings and so on taken from one book: far above any real book, and
+/// enough to stop a small crafted file from filling the memory.
+const MAX_BOOK_BLOCKS: usize = 500_000;
 
 #[derive(Debug)]
 pub enum EpubError {
@@ -134,9 +137,9 @@ fn write_epub_with(doc: &Document, images: &[(String, String, &'static str)]) ->
     let mut zip_buf = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut zip_buf);
-        let stored: zip::write::FileOptions<'_, ()> =
+        let stored: zip::write::SimpleFileOptions =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        let deflated: zip::write::FileOptions<'_, ()> =
+        let deflated: zip::write::SimpleFileOptions =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         // "mimetype" must be the first entry in the archive and stored
@@ -511,6 +514,10 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
     let mut spine_page_map: HashMap<String, i32> = HashMap::new();
     let mut comments = Vec::new();
     let mut notes = Vec::new();
+    // A chapter listed again is not read again: a few kilobytes could otherwise ask for
+    // thousands of copies of one chapter.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let (mut blocks_read, mut text_read) = (0usize, 0usize);
 
     for idref in &spine_itemrefs {
         let Some((href, _, _)) = id_to_item.get(idref.as_str()) else { continue };
@@ -520,7 +527,14 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
         }
 
         let resolved = resolve_relative(&opf_dir, href);
+        if !seen.insert(resolved.clone()) {
+            continue;
+        }
         let Some(xhtml_bytes) = read_zip_entry(&mut zip, &resolved) else { continue };
+        text_read += xhtml_bytes.len();
+        if text_read > crate::limits::MAX_BOOK_TEXT_BYTES {
+            return Err(EpubError::Invalid("the book's text is larger than the 512 MB limit"));
+        }
         let xhtml = String::from_utf8_lossy(&xhtml_bytes);
 
         let page_doc = crate::html::import_html(&xhtml, &title);
@@ -529,6 +543,10 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
         let mut page_blocks: Vec<Block> = page_doc.pages.into_iter().flat_map(|p| p.blocks).collect();
         if page_blocks.is_empty() {
             continue;
+        }
+        blocks_read += page_blocks.len();
+        if blocks_read > MAX_BOOK_BLOCKS {
+            return Err(EpubError::Invalid("the book holds more than 500,000 paragraphs, which is more than ScanMaster opens"));
         }
 
         for block in &mut page_blocks {
@@ -778,6 +796,40 @@ mod tests {
         doc.pages.iter().flat_map(|p| &p.blocks).filter(|b| !b.runs.is_empty()).map(|b| b.lang.clone()).collect()
     }
 
+    fn book_with_spine(chapter: &str, refs: usize) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let o = zip::write::SimpleFileOptions::default();
+            let mut put = |name: &str, text: &str| {
+                zip.start_file(name, o).unwrap();
+                zip.write_all(text.as_bytes()).unwrap();
+            };
+            put("META-INF/container.xml", r#"<container><rootfiles><rootfile full-path="b.opf"/></rootfiles></container>"#);
+            let spine = r#"<itemref idref="c"/>"#.repeat(refs);
+            put("b.opf", &format!(r#"<package><metadata><title>T</title></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine>{spine}</spine></package>"#));
+            put("c.xhtml", chapter);
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn a_chapter_listed_thousands_of_times_is_read_once() {
+        let chapter = format!("<html><body>{}</body></html>", "<p>words</p>".repeat(500));
+        let doc = read_epub(&book_with_spine(&chapter, 2000), "x").unwrap();
+        let blocks: usize = doc.pages.iter().map(|p| p.blocks.len()).sum();
+        assert_eq!(blocks, 500);
+    }
+
+    #[test]
+    fn a_book_with_too_many_paragraphs_is_refused_with_a_reason() {
+        let chapter = format!("<html><body>{}</body></html>", "<p>w</p>".repeat(MAX_BOOK_BLOCKS + 1));
+        let error = read_epub(&book_with_spine(&chapter, 1), "x").unwrap_err();
+        assert!(error.to_string().contains("500,000"), "{error}");
+    }
+
     #[test]
     fn paragraph_languages_round_trip_through_epub() {
         let bytes = write_epub(&bilingual_doc()).unwrap();
@@ -849,7 +901,7 @@ mod tests {
         let doc = sample_doc();
         let bytes = write_epub(&doc).expect("write_epub");
         let zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("valid zip");
-        assert_eq!(zip.name_for_index(0), Some("mimetype"));
+        assert_eq!(zip.name_for_index(0).and_then(Result::ok).as_deref(), Some("mimetype"));
     }
 
     #[test]

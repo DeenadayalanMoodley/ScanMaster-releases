@@ -26,7 +26,7 @@ impl KokoroVoicePack {
         let mut voices = HashMap::new();
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-            let name = entry.name().to_string();
+            let name = entry.name().map_err(|e| e.to_string())?.into_owned();
             if !name.to_lowercase().ends_with(".npy") {
                 continue;
             }

@@ -6,10 +6,13 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::PathBuf;
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::Storage::FileSystem::{FlushFileBuffers, PIPE_ACCESS_DUPLEX};
-use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows::Win32::Security::{GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER};
+use windows::Win32::Storage::FileSystem::{FlushFileBuffers, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 pub const TAG_VOICE: u8 = 1;
 pub const TAG_AUDIO: u8 = 2;
@@ -143,6 +146,48 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
+/// A security descriptor that lets only the user this program runs as open the pipe.
+struct OwnerOnly(PSECURITY_DESCRIPTOR);
+
+impl OwnerOnly {
+    fn new() -> Option<Self> {
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+            // u64s, so the TOKEN_USER at the start is aligned.
+            let mut buffer = [0u64; 64];
+            let mut used = 0u32;
+            let got = GetTokenInformation(token, TokenUser, Some(buffer.as_mut_ptr().cast()), std::mem::size_of_val(&buffer) as u32, &mut used);
+            let _ = CloseHandle(token);
+            got.ok()?;
+            let mut sid = PWSTR::null();
+            ConvertSidToStringSidW((*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut sid).ok()?;
+            let text = sid.to_string();
+            let _ = LocalFree(Some(HLOCAL(sid.0.cast())));
+            // Protected DACL with one entry: everything, for this user.
+            let sddl: Vec<u16> = format!("D:P(A;;GA;;;{})", text.ok()?).encode_utf16().chain(std::iter::once(0)).collect();
+            let mut descriptor = PSECURITY_DESCRIPTOR::default();
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut descriptor, None).ok()?;
+            Some(Self(descriptor))
+        }
+    }
+}
+
+impl Drop for OwnerOnly {
+    fn drop(&mut self) {
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0 .0))) };
+    }
+}
+
+/// One instance of the pipe: this user only, this computer only. The first instance also fails
+/// when the name already exists, so another program cannot have taken it beforehand.
+fn create_instance(path: &[u16], owner: &OwnerOnly, first: bool) -> Option<File> {
+    let attributes = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: owner.0 .0, bInheritHandle: false.into() };
+    let open = if first { PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_DUPLEX };
+    let handle = unsafe { CreateNamedPipeW(PCWSTR(path.as_ptr()), open, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 1 << 20, 1 << 20, 0, Some(&attributes)) };
+    (!handle.is_invalid()).then(|| unsafe { File::from_raw_handle(handle.0 as *mut _) })
+}
+
 /// Runs an engine program: creates the pipe at once (so ScanMaster's first connection waits instead of
 /// failing), loads the engine on the first request, and serves until it is killed.
 pub fn run(open: fn(&Args) -> Result<Box<dyn Engine>, String>) {
@@ -154,13 +199,16 @@ pub fn run(open: fn(&Args) -> Result<Box<dyn Engine>, String>) {
     let args = Args { pipe, models: PathBuf::from(arg(&argv, "--models").unwrap_or_else(|| ".".into())), espeak: arg(&argv, "--espeak").map(PathBuf::from) };
     let path: Vec<u16> = format!(r"\\.\pipe\{}", args.pipe).encode_utf16().chain(std::iter::once(0)).collect();
     let mut engine: Option<Result<Box<dyn Engine>, String>> = None;
-    loop {
-        let handle = unsafe { CreateNamedPipeW(PCWSTR(path.as_ptr()), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 1 << 20, 1 << 20, 0, None) };
-        if handle.is_invalid() {
-            return;
-        }
-        let _ = unsafe { ConnectNamedPipe(handle, None) };
-        let mut file = unsafe { File::from_raw_handle(handle.0 as *mut _) };
+    let Some(owner) = OwnerOnly::new() else {
+        eprintln!("cannot work out who may use the pipe");
+        std::process::exit(1);
+    };
+    let mut next = create_instance(&path, &owner, true);
+    while let Some(mut file) = next.take() {
+        let _ = unsafe { ConnectNamedPipe(HANDLE(file.as_raw_handle() as *mut _), None) };
+        // The next instance is made before this one is served, so the name is never free for
+        // another program to take.
+        next = create_instance(&path, &owner, false);
         match engine.get_or_insert_with(|| open(&args)) {
             Ok(engine) => serve(engine.as_mut(), &mut file),
             Err(e) => {
@@ -173,5 +221,22 @@ pub fn run(open: fn(&Args) -> Result<Box<dyn Engine>, String>) {
             let _ = FlushFileBuffers(h);
             let _ = DisconnectNamedPipe(h);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pipe_cannot_be_taken_over_and_this_user_can_open_it() {
+        let name = format!("ScanMasterPipeTest-{}", std::process::id());
+        let path: Vec<u16> = format!(r"\\.\pipe\{name}").encode_utf16().chain(std::iter::once(0)).collect();
+        let owner = OwnerOnly::new().expect("the user's SID");
+        let first = create_instance(&path, &owner, true).expect("the name is free");
+        assert!(create_instance(&path, &owner, true).is_none(), "a second 'first' instance is refused");
+        let client = std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\{name}"));
+        assert!(client.is_ok(), "{client:?}");
+        drop(first);
     }
 }

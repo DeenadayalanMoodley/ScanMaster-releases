@@ -16,8 +16,8 @@ pub fn sha256_hex_bytes(data: &[u8]) -> String {
 
 /// Lower-case hex SHA-256 of a file on disk.
 pub fn sha256_hex_file(path: &std::path::Path) -> Result<String, String> {
-    let data = std::fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    Ok(sha256_hex_bytes(&data))
+    // Read in pieces: voice models run to gigabytes.
+    crate::update_trust::sha256_of_file(path)
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

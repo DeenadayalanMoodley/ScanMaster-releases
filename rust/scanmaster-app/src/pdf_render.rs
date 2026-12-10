@@ -65,7 +65,7 @@ fn load_graphics_driver_first() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe {
         use windows::core::{s, w};
-        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
         type CreateDevice = unsafe extern "system" fn(
             adapter: *mut std::ffi::c_void,
             driver_type: i32,
@@ -78,7 +78,7 @@ fn load_graphics_driver_first() {
             level: *mut i32,
             context: *mut *mut std::ffi::c_void,
         ) -> i32;
-        let Ok(d3d11) = LoadLibraryW(w!("d3d11.dll")) else { return };
+        let Ok(d3d11) = LoadLibraryExW(w!("d3d11.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
         let Some(create) = GetProcAddress(d3d11, s!("D3D11CreateDevice")) else { return };
         let create: CreateDevice = std::mem::transmute(create);
         const HARDWARE: i32 = 1;

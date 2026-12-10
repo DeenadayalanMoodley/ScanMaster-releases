@@ -266,7 +266,7 @@ pub fn voices_request(p: &CloudProvider) -> Option<HttpRequest> {
         Kind::OpenAiCompatible => Some(HttpRequest::get(format!("{base}/audio/voices"), bearer(p))),
         Kind::ElevenLabs => Some(HttpRequest::get(format!("{base}/v1/voices"), vec![header("xi-api-key", p.api_key.trim())])),
         Kind::Azure => Some(HttpRequest::get(format!("{base}/cognitiveservices/voices/list"), vec![header("Ocp-Apim-Subscription-Key", p.api_key.trim())])),
-        Kind::Google => Some(HttpRequest::get(format!("{base}/v1/voices?key={}", percent_encode(p.api_key.trim())), Vec::new())),
+        Kind::Google => Some(HttpRequest::get(format!("{base}/v1/voices"), vec![header("x-goog-api-key", p.api_key.trim())])),
     }
 }
 
@@ -477,7 +477,7 @@ pub fn synth_request(p: &CloudProvider, voice: &str, text: &str, rate: i32) -> R
                 "voice": { "languageCode": language_of_voice_id(voice), "name": voice },
                 "audioConfig": { "audioEncoding": "LINEAR16", "sampleRateHertz": 24000, "speakingRate": speed_for(rate, 0.25, 4.0) },
             });
-            HttpRequest { method: "POST", url: format!("{base}/v1/text:synthesize?key={}", percent_encode(p.api_key.trim())), headers: json_headers(Vec::new()), body: to_body(body) }
+            HttpRequest { method: "POST", url: format!("{base}/v1/text:synthesize"), headers: json_headers(vec![header("x-goog-api-key", p.api_key.trim())]), body: to_body(body) }
         }
         Kind::Deepgram => {
             if voice.is_empty() {
@@ -743,10 +743,11 @@ mod tests {
     }
 
     #[test]
-    fn google_puts_the_key_in_the_address_and_decodes_the_wav() {
+    fn google_puts_the_key_in_a_header_and_decodes_the_wav() {
         let p = provider(Kind::Google);
         let r = synth_request(&p, "en-GB-Neural2-B", "Hi", 0).unwrap();
-        assert_eq!(r.url, "https://texttospeech.googleapis.com/v1/text:synthesize?key=KEY123");
+        assert_eq!(r.url, "https://texttospeech.googleapis.com/v1/text:synthesize");
+        assert!(r.headers.iter().any(|(n, v)| n == "x-goog-api-key" && v == "KEY123"), "{:?}", r.headers);
         let b = body_json(&r);
         assert_eq!((b["voice"]["languageCode"].as_str(), b["voice"]["name"].as_str()), (Some("en-GB"), Some("en-GB-Neural2-B")));
         assert_eq!(b["audioConfig"]["audioEncoding"], "LINEAR16");

@@ -140,12 +140,59 @@ fn pipe_path(name: &str) -> String {
     format!(r"\\.\pipe\{name}")
 }
 
+/// A pipe name nobody can guess: `<stem>-<our process>-<128 random bits>`.
+pub(crate) fn new_pipe_name(stem: &str) -> String {
+    format!("{stem}-{}-{:032x}", std::process::id(), rand::random::<u128>())
+}
+
+/// The host program started for each pipe: its process, and the job holding it and its workers.
+static PIPE_OWNERS: Mutex<Vec<(String, u32, isize)>> = Mutex::new(Vec::new());
+
+/// Remembers which program should be answering on `pipe`; `connect` then refuses any other.
+pub(crate) fn expect_server(pipe: &str, child: &Child, job: Option<&JobGuard>) {
+    PIPE_OWNERS.lock().unwrap_or_else(|e| e.into_inner()).push((pipe.to_string(), child.id(), job.map_or(0, |j| j.0)));
+}
+
+/// Whether the program at the other end of `f` is the one started for `pipe`. A pipe name
+/// nothing was registered for is not checked.
+fn served_by_our_host(pipe: &str, f: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::IsProcessInJob;
+    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let owner = PIPE_OWNERS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(p, _, _)| p == pipe).map(|(_, pid, job)| (*pid, *job));
+    let Some((pid, job)) = owner else { return true };
+    let mut server = 0u32;
+    if unsafe { GetNamedPipeServerProcessId(HANDLE(f.as_raw_handle()), &mut server) }.is_err() {
+        return false;
+    }
+    if server == pid {
+        return true;
+    }
+    // A worker of the host is in the host's job.
+    if job == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, server) else { return false };
+        let mut inside = windows::core::BOOL(0);
+        let asked = IsProcessInJob(process, Some(HANDLE(job as *mut _)), &mut inside).is_ok();
+        let _ = CloseHandle(process);
+        asked && inside.as_bool()
+    }
+}
+
 pub(crate) fn connect(pipe: &str, within: Duration) -> Result<File, String> {
     let path = pipe_path(pipe);
     let deadline = Instant::now() + within;
     loop {
         match OpenOptions::new().read(true).write(true).open(&path) {
-            Ok(f) => return Ok(f),
+            Ok(f) if served_by_our_host(pipe, &f) => return Ok(f),
+            Ok(_) => {
+                scanmaster_core::logging::log_warn("Speech", "another program answered on the speech engine's pipe; nothing was sent to it");
+                return Err("another program answered in place of the speech engine, so nothing was sent to it".to_string());
+            }
             Err(e) => {
                 // 2 = not created yet, 231 = all instances busy: both mean "try again shortly".
                 let code = e.raw_os_error();
@@ -216,7 +263,7 @@ fn with_host<T>(home_dir: &str, f: impl FnOnce(&mut Host) -> Result<T, String>) 
     if stale {
         *guard = None;
         let layout = locate(home_dir).ok_or("Neural Voices is not set up. Put nv-host.exe, the sdk folder and the voices folder in speech\\neuralvoices.")?;
-        let pipe = format!("ScanMasterNV-{}", std::process::id());
+        let pipe = new_pipe_name("ScanMasterNV");
         let log = engine_dir(home_dir).join("host.log");
         let mut cmd = Command::new(&layout.exe);
         cmd.arg("--sdk").arg(&layout.sdk).arg("--voices").arg(&layout.voices).arg("--pipe").arg(&pipe);
@@ -231,6 +278,7 @@ fn with_host<T>(home_dir: &str, f: impl FnOnce(&mut Host) -> Result<T, String>) 
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", layout.exe.display()))?;
         let job = kill_on_close_job(&child);
+        expect_server(&pipe, &child, job.as_ref());
         let mut host = Host { child, pipe: pipe.clone(), home_dir: home_dir.to_string(), voices: Vec::new(), _job: job };
         let mut p = connect(&pipe, Duration::from_secs(45))?;
         host.voices = list_over(&mut p)?;
@@ -372,6 +420,31 @@ pub fn short_name(id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pipe_answered_by_another_program_is_not_used() {
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
+        let name = super::new_pipe_name("ScanMasterSquatTest");
+        assert_ne!(name, super::new_pipe_name("ScanMasterSquatTest"));
+        let path: Vec<u16> = super::pipe_path(&name).encode_utf16().chain(std::iter::once(0)).collect();
+        // This test process plays the part of whoever holds the pipe.
+        let handle = unsafe { CreateNamedPipeW(PCWSTR(path.as_ptr()), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, None) };
+        assert!(!handle.is_invalid());
+        super::PIPE_OWNERS.lock().unwrap().push((name.clone(), std::process::id().wrapping_add(4), 0));
+        let refused = super::connect(&name, std::time::Duration::from_millis(200));
+        assert!(refused.is_err_and(|e| e.contains("another program")));
+        super::PIPE_OWNERS.lock().unwrap().retain(|(p, _, _)| p != &name);
+        super::PIPE_OWNERS.lock().unwrap().push((name.clone(), std::process::id(), 0));
+        let second = unsafe { CreateNamedPipeW(PCWSTR(path.as_ptr()), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, None) };
+        assert!(!second.is_invalid());
+        assert!(super::connect(&name, std::time::Duration::from_secs(2)).is_ok());
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+            let _ = windows::Win32::Foundation::CloseHandle(second);
+        }
+    }
+
     use super::*;
 
     #[test]

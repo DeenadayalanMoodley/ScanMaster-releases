@@ -308,7 +308,7 @@ fn unpack_into(zip_path: &Path, stage: &Path) -> Result<(), String> {
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let Some(enclosed) = entry.enclosed_name() else {
-            return Err(format!("the download holds an entry with an unsafe path ({})", entry.name()));
+            return Err(format!("the download holds an entry with an unsafe path ({})", entry.name().unwrap_or_default()));
         };
         let out_path = stage.join(enclosed);
         if entry.is_dir() {
@@ -316,7 +316,7 @@ fn unpack_into(zip_path: &Path, stage: &Path) -> Result<(), String> {
             continue;
         }
         if entry.size() > ADDON_MAX_ENTRY_BYTES {
-            return Err(format!("the download holds a file over the size limit ({})", entry.name()));
+            return Err(format!("the download holds a file over the size limit ({})", entry.name().unwrap_or_default()));
         }
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -426,7 +426,7 @@ mod tests {
         {
             let file = std::fs::File::create(&zip_path).unwrap();
             let mut writer = zip::ZipWriter::new(file);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
             writer.start_file("nested/hello.txt", options).unwrap();
             writer.write_all(b"hello from inside the zip").unwrap();
             writer.finish().unwrap();
@@ -480,7 +480,7 @@ mod tests {
         use std::io::Write as _;
         let file = std::fs::File::create(path).unwrap();
         let mut writer = zip::ZipWriter::new(file);
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         for (name, content) in entries {
             writer.start_file(*name, options).unwrap();
             writer.write_all(content).unwrap();

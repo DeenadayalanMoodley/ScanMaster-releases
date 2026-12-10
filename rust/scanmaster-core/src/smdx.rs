@@ -64,7 +64,7 @@ pub fn write_smdx(doc: &Document) -> Result<Vec<u8>, SmdxError> {
     let mut zip_buf = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut zip_buf);
-        let options: zip::write::FileOptions<'_, ()> =
+        let options: zip::write::SimpleFileOptions =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         zip.start_file("document.xml", options)?;
@@ -98,7 +98,7 @@ pub fn read_smdx(bytes: &[u8]) -> Result<Document, SmdxError> {
     let mut image_data = std::collections::HashMap::new();
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i)?;
-        let name = entry.name().to_string();
+        let name = entry.name()?.into_owned();
         if let Some(stripped) = name.strip_prefix("images/") {
             let _ = stripped; // key stays the full "images/..." path, matching C#'s entry.FullName
             let buf = crate::limits::read_archive_entry(&mut entry)?;

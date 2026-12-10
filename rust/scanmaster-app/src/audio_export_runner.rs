@@ -1007,7 +1007,7 @@ mod part_tests {
         assert_eq!(fresh_folder(book.clone()), base.join("Book (2)"));
         let zip_path = zip_folder(&book).unwrap();
         assert_eq!(zip_path, base.join("Book.zip"));
-        let names: Vec<String> = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap().file_names().map(String::from).collect();
+        let names: Vec<String> = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap().file_names().map(|n| n.unwrap().into_owned()).collect();
         assert_eq!(names.len(), 2);
         assert!(names.iter().all(|n| n.starts_with("Book/")), "{names:?}");
         let _ = std::fs::remove_dir_all(&base);
