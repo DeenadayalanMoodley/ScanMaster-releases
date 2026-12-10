@@ -83,7 +83,6 @@ mod language_packs;
 mod language_tool_server;
 mod camera_capture;
 mod page_guide;
-mod pandoc;
 mod pdf_render;
 // `pub(crate)` so the `dialogs` module can render/print via
 // `dialogs::print_preview`.
@@ -4013,9 +4012,7 @@ enum FileFormat {
     Epub,
     Chm,
     Odt,
-    /// Import-only, matching `ImportDispatcher.cs`'s own `".doc" =>
-    /// new PandocImporter("doc")` case - there is no `.doc` case in
-    /// `ExportDispatcher.cs` at all.
+    /// Old Word documents (`scanmaster_core::doc_read`). Import only.
     Doc,
     Pdf,
     /// PowerPoint/Excel (`.pptx`/`.xlsx`/`.xls`): import-only, converted by
@@ -5401,12 +5398,23 @@ fn announce_text(bridge: &Arc<richedit_bridge::RichEditBridge>, text: String) {
 /// per file). Blocking file I/O, deliberately - acceptable for a spike's
 /// small files; see `open_document_at_path`'s prior version of this same
 /// comment for the real-app caveat.
+/// The code page to assume for a text file that says nothing and is not UTF-8.
+fn system_code_page() -> u32 {
+    unsafe { windows::Win32::Globalization::GetACP() }
+}
+
 pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanmaster_core::Document, String> {
     scanmaster_core::limits::check_document_size(path)?;
+    scanmaster_core::limits::begin_archive();
+    import_by_format(path).map_err(|e| scanmaster_core::limits::refused().unwrap_or(e))
+}
+
+fn import_by_format(path: &std::path::Path) -> Result<scanmaster_core::Document, String> {
     let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
     match file_format_for(path) {
         FileFormat::PlainText => {
-            let text = std::fs::read_to_string(path).map_err(|e| format!("failed to read: {e}"))?;
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            let text = scanmaster_core::text_decode::decode_text(&bytes, system_code_page());
             Ok(scanmaster_core::text::import_text(&text, &title))
         }
         FileFormat::Rtf => {
@@ -5417,7 +5425,8 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
             Ok(scanmaster_core::rtf_read::import_rtf(&bytes, &title))
         }
         FileFormat::Html => {
-            let html = std::fs::read_to_string(path).map_err(|e| format!("failed to read: {e}"))?;
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            let html = scanmaster_core::text_decode::decode_html(&bytes, system_code_page());
             let mut doc = scanmaster_core::html::import_html(&html, &title);
             // Images referenced by relative path (e.g. an unzipped "web page
             // with images") or embedded as data: URIs.
@@ -5438,7 +5447,8 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
             Ok(doc)
         }
         FileFormat::Markdown => {
-            let md = std::fs::read_to_string(path).map_err(|e| format!("failed to read: {e}"))?;
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            let md = scanmaster_core::text_decode::decode_text(&bytes, system_code_page());
             Ok(scanmaster_core::markdown::import_markdown(&md, &title))
         }
         FileFormat::Docx => {
@@ -5469,7 +5479,10 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
             scanmaster_core::odt::read_odt(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
         }
-        FileFormat::Doc => pandoc::import_via_pandoc(path, &title).map_err(|e| format!("failed to parse: {e}")),
+        FileFormat::Doc => {
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            scanmaster_core::doc_read::read_doc_file(&bytes, &title, system_code_page())
+        }
         FileFormat::Pdf => {
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
             scanmaster_core::pdf::import_pdf(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
@@ -8398,7 +8411,6 @@ fn do_ocr_only(hwnd: HWND) {
 // ── File operations ──
 
 /// Batch document convert — opens multiple files and converts them.
-/// Uses pandoc for format conversion.
 /// Shared encode-by-format logic. Factored out so Batch Convert and Split
 /// and Convert (both below) can reuse the exact same format dispatch
 /// `save_document_to` uses for the live editor, without duplicating those

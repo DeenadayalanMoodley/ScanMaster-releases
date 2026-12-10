@@ -37,12 +37,14 @@ impl Default for Clip {
 pub struct ClipStore {
     clips: Vec<Clip>,
     file_path: PathBuf,
+    /// Why the last change could not be written to disk.
+    save_error: Option<String>,
 }
 
 impl ClipStore {
     pub fn new(data_dir: &Path) -> Self {
         let file_path = data_dir.join("clips.json");
-        let mut store = Self { clips: Vec::new(), file_path };
+        let mut store = Self { clips: Vec::new(), file_path, save_error: None };
         store.load();
         store
     }
@@ -111,15 +113,22 @@ impl ClipStore {
         }
     }
 
-    fn save(&self) {
-        let Some(dir) = self.file_path.parent() else { return };
-        if std::fs::create_dir_all(dir).is_err() {
-            return;
+    fn save(&mut self) {
+        self.save_error = self.write().err();
+    }
+
+    fn write(&self) -> Result<(), String> {
+        if let Some(dir) = self.file_path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let Ok(json) = serde_json::to_string_pretty(&self.clips) else { return };
-        if let Ok(encrypted) = encrypt(&json) {
-            let _ = crate::safe_write::write_atomically(&self.file_path, encrypted.as_bytes());
-        }
+        let json = serde_json::to_string_pretty(&self.clips).map_err(|e| e.to_string())?;
+        let encrypted = encrypt(&json)?;
+        crate::safe_write::write_atomically(&self.file_path, encrypted.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// Why the last change could not be saved, once.
+    pub fn take_save_error(&mut self) -> Option<String> {
+        self.save_error.take()
     }
 }
 

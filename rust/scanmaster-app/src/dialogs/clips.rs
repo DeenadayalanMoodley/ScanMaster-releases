@@ -179,6 +179,14 @@ fn refresh_list(hwnd: HWND) {
     }
 }
 
+/// Says so when a change could not be written to disk (it would be gone after a restart).
+fn report_save_error(hwnd: HWND) {
+    let error = STORE.with(|cell| cell.borrow_mut().as_mut().and_then(|s| s.take_save_error()));
+    if let Some(error) = error {
+        let _ = crate::show_message_box(hwnd, &format!("The clips could not be saved: {error}"), "Clips");
+    }
+}
+
 unsafe extern "system" fn clips_wndproc(
     hwnd: HWND, msg: u32,
     wparam: WPARAM,
@@ -207,6 +215,7 @@ unsafe extern "system" fn clips_wndproc(
                         }
                     });
                     refresh_list(hwnd);
+                    report_save_error(hwnd);
                 }
                 CL_ID_SAVE_BTN => {
                     let name = get_text(hwnd, CL_ID_NAME_BOX);
@@ -230,6 +239,7 @@ unsafe extern "system" fn clips_wndproc(
                             }
                         });
                         refresh_list(hwnd);
+                        report_save_error(hwnd);
                     }
                 }
                 CL_ID_DELETE_BTN => {
@@ -244,6 +254,7 @@ unsafe extern "system" fn clips_wndproc(
                         refresh_list(hwnd);
                         set_text(hwnd, CL_ID_NAME_BOX, "");
                         set_text(hwnd, CL_ID_CONTENT_BOX, "");
+                        report_save_error(hwnd);
                     }
                 }
                 CL_ID_INSERT_BTN => {

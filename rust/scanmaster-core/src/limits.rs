@@ -61,11 +61,19 @@ pub fn read_limited(reader: impl Read, max: u64) -> io::Result<Vec<u8>> {
 
 thread_local! {
     static ARCHIVE_LEFT: Cell<u64> = const { Cell::new(MAX_ARCHIVE_BYTES) };
+    static REFUSED: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// Why a part of the archive last begun on this thread was refused as too large, in words for
+/// the person: a reader that treats a refused part as missing would otherwise say "not found".
+pub fn refused() -> Option<String> {
+    REFUSED.with(Cell::get).map(|what| format!("This file is too large to open: {what}."))
 }
 
 /// Starts counting the bytes read from a new archive on this thread.
 pub fn begin_archive() {
     ARCHIVE_LEFT.with(|c| c.set(MAX_ARCHIVE_BYTES));
+    REFUSED.with(|r| r.set(None));
 }
 
 /// Fails if an archive holds too many entries.
@@ -81,8 +89,14 @@ pub fn check_entry_count(count: usize) -> io::Result<()> {
 pub fn read_archive_entry(reader: impl Read) -> io::Result<Vec<u8>> {
     let left = ARCHIVE_LEFT.with(Cell::get);
     let allowed = MAX_ENTRY_BYTES.min(left);
-    let bytes = read_limited(reader, allowed).map_err(|_| {
-        if left < MAX_ENTRY_BYTES { too_big("the archive", MAX_ARCHIVE_BYTES) } else { too_big("an entry of the archive", MAX_ENTRY_BYTES) }
+    let bytes = read_limited(reader, allowed).map_err(|e| {
+        // (A damaged entry is not a large one.)
+        if !e.to_string().contains("limit") {
+            return e;
+        }
+        let total = left < MAX_ENTRY_BYTES;
+        REFUSED.with(|r| r.set(Some(if total { "unpacked, it is larger than the 2048 MB limit" } else { "a part inside it is larger than the 256 MB limit" })));
+        if total { too_big("the archive", MAX_ARCHIVE_BYTES) } else { too_big("an entry of the archive", MAX_ENTRY_BYTES) }
     })?;
     ARCHIVE_LEFT.with(|c| c.set(left - bytes.len() as u64));
     Ok(bytes)
@@ -96,6 +110,17 @@ pub fn depth_error() -> quick_xml::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_that_is_too_large_is_said_to_be_too_large() {
+        begin_archive();
+        assert!(read_archive_entry(std::io::repeat(0).take(10)).is_ok());
+        assert_eq!(refused(), None);
+        assert!(read_archive_entry(std::io::repeat(0).take(MAX_ENTRY_BYTES + 1)).is_err());
+        assert!(refused().unwrap().contains("too large to open"));
+        begin_archive();
+        assert_eq!(refused(), None);
+    }
 
     #[test]
     fn read_limited_stops_at_the_limit() {

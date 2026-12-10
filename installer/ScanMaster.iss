@@ -251,9 +251,6 @@ Name: "tesseract\yid"; Description: "Yiddish (yid)"; Types: full
 ; -- ffmpeg for audio export ------------------------------------------------
 Name: "ffmpeg"; Description: "ffmpeg - audio export to MP3, M4A, M4B, FLAC, OGG (~195 MB)"; Types: full
 
-; -- Pandoc for DOC/ODT import ----------------------------------------------
-Name: "pandoc"; Description: "Pandoc - DOC and ODT document import"; Types: full standard
-
 ; -- Spell check dictionaries -----------------------------------------------
 Name: "dictionaries"; Description: "Spell Check Dictionaries (17 locales, ~37 MB)"; Types: full standard
 Name: "dictionaries\en"; Description: "English (AU, CA, GB, US)"; Types: full standard
@@ -571,9 +568,6 @@ Source: "{#DistDir}\tools\tesseract\tessdata\yor.traineddata"; DestDir: "{app}\t
 
 ; --- ffmpeg ---
 Source: "{#DistDir}\tools\ffmpeg\*"; DestDir: "{app}\tools\ffmpeg"; Components: ffmpeg; Flags: ignoreversion recursesubdirs createallsubdirs
-
-; --- Pandoc ---
-Source: "{#DistDir}\tools\pandoc.exe"; DestDir: "{app}\tools"; Components: pandoc; Flags: ignoreversion
 
 ; --- Spell check dictionaries ---
 Source: "{#DistDir}\tools\dictionaries\en-AU\*"; DestDir: "{app}\tools\dictionaries\en-AU"; Components: dictionaries\en; Flags: ignoreversion

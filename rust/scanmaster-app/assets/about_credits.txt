@@ -91,8 +91,6 @@ DOCUMENTS, AUDIO AND PUBLISHING
 
 FFmpeg - the FFmpeg developers; the Windows build included is made by the BtbN FFmpeg-Builds project. Used as a separate program for audio encoding and chapters. This build is licensed under the GNU General Public License version 3 or later (GPL-3.0+); it includes many codec libraries under their own licenses. Source code and licenses: https://ffmpeg.org and https://github.com/BtbN/FFmpeg-Builds (folder tools\ffmpeg).
 
-Pandoc - John MacFarlane and contributors. Used as a separate program to convert documents. GNU General Public License version 2 or later (GPL-2.0+). Source code: https://pandoc.org and https://github.com/jgm/pandoc (tools\pandoc.exe).
-
 EPUBCheck - the World Wide Web Consortium (W3C), the International Digital Publishing Forum (IDPF) and Adobe. BSD-3-Clause. Used to validate EPUB and talking books. https://github.com/w3c/epubcheck (folder tools\epubcheck, with its license and third-party licenses).
 
 The DAISY and EPUB standards - the DAISY Consortium and the W3C. ScanMaster writes talking books following these open standards.

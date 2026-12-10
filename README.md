@@ -82,8 +82,8 @@ Releases are signed so the in-app updater can verify them (`scripts\sign-release
 
 ### Tools directory
 
-Optional programs live in `tools/` next to the executable (not checked in): Tesseract and its language data, Pandoc
-(DOC and ODT import), ffmpeg (audio export), Hunspell dictionaries, WordNet, LanguageTool with a Java runtime
+Optional programs live in `tools/` next to the executable (not checked in): Tesseract and its language data,
+ffmpeg (audio export), Hunspell dictionaries, WordNet, LanguageTool with a Java runtime
 (offline grammar). `tools-src/fetch-tools.ps1` downloads the ones that can be fetched.
 
 ---

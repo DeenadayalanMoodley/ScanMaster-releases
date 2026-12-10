@@ -5,6 +5,7 @@
 pub mod builtin_styles;
 pub mod dom;
 pub mod document_splitter;
+pub mod doc_read;
 pub mod docling_json;
 pub mod docx;
 pub mod epub;
@@ -54,6 +55,7 @@ pub mod word_timing;
 pub mod voicecreator_frontend;
 pub mod rtf;
 pub mod rtf_read;
+pub mod text_decode;
 pub mod text_encoding;
 pub mod safe_markup;
 pub mod smdx;

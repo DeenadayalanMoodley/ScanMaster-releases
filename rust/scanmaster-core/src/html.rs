@@ -1784,8 +1784,10 @@ fn extract_blocks_by_regex(html: &str) -> Vec<Block> {
     // Six separate per-level patterns (no backreference needed since each
     // is hardcoded to its own level) produce the identical result.
     for level in 1..=6u8 {
-        let heading_re = Regex::new(&format!(r"(?is)<h{level}\b[^>]*>([\s\S]*?)</h{level}>")).expect("valid regex");
-        html = heading_re
+        static HEADINGS: std::sync::LazyLock<Vec<Regex>> = std::sync::LazyLock::new(|| {
+            (1..=6).map(|l| Regex::new(&format!(r"(?is)<h{l}\b[^>]*>([\s\S]*?)</h{l}>")).expect("valid regex")).collect()
+        });
+        html = HEADINGS[usize::from(level - 1)]
             .replace_all(&html, |caps: &Captures| {
                 let inner = any_tag_re.replace_all(&caps[1], "");
                 let decoded = decode_entities(&inner);
@@ -1916,10 +1918,14 @@ fn page_title(html: &str) -> Option<String> {
 /// The `content` of `<meta name="NAME" content="...">`.
 fn page_meta(html: &str, name: &str) -> Option<String> {
     static RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"(?is)<meta\s+[^>]*>"#).expect("valid regex"));
+    // `name="..."` and `content="..."`, compiled once.
+    static ATTRS: std::sync::LazyLock<[Regex; 2]> = std::sync::LazyLock::new(|| {
+        ["name", "content"].map(|n| Regex::new(&format!(r#"(?is)\b{n}\s*=\s*(?:"([^"]*)"|'([^']*)')"#)).expect("valid regex"))
+    });
     RE.find_iter(html).find_map(|m| {
         let tag = m.as_str();
         let attr = |n: &str| -> Option<String> {
-            let re = Regex::new(&format!(r#"(?is)\b{n}\s*=\s*(?:"([^"]*)"|'([^']*)')"#)).ok()?;
+            let re = &ATTRS[usize::from(n == "content")];
             re.captures(tag).map(|c| decode_entities(c.get(1).or(c.get(2)).map_or("", |m| m.as_str())))
         };
         (attr("name")?.eq_ignore_ascii_case(name)).then(|| attr("content")).flatten().map(|v| v.trim().to_string())

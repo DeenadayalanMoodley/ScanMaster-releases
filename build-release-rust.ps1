@@ -193,16 +193,7 @@ if ((Test-Path $ExistingCSharpTools) -and -not (Test-Path $ToolsDir)) {
     ) | Where-Object { Test-Path $_ }
 
     if ($ToolsRootCandidates.Count -gt 0) {
-        foreach ($root in $ToolsRootCandidates) {
-            $pandocFile = Join-Path $root 'pandoc.exe'
-            if (Test-Path $pandocFile) {
-                New-Item -ItemType Directory -Force $ToolsDir | Out-Null
-                Copy-Item $pandocFile (Join-Path $ToolsDir 'pandoc.exe') -Force
-                Write-Host "  Copied tools\pandoc.exe"
-                break
-            }
-        }
-        foreach ($sub in @("tesseract", "pandoc", "paddleocr", "ffmpeg",
+        foreach ($sub in @("tesseract", "paddleocr", "ffmpeg",
                            "dictionaries", "wordnet", "languagetool", "jre")) {
             $src = $null
             foreach ($root in $ToolsRootCandidates) {
