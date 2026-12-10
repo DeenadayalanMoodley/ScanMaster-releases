@@ -166,6 +166,7 @@ const ID_FILE_PRINT_PREVIEW: usize = 1018;
 const ID_FILE_PRINT: usize = 1019;
 const ID_FILE_UPLOAD_AI: usize = 1021;
 const ID_FILE_PROPERTIES: usize = 1022;
+const ID_FILE_NIMAS_DETAILS: usize = 1030;
 const ID_FILE_LIBRARY_BROWSE: usize = 1023;
 const ID_FILE_LIBRARY_OPEN_FOLDER: usize = 1024;
 const ID_FILE_LIBRARY_CHOOSE_FOLDER: usize = 1025;
@@ -2251,6 +2252,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(file_menu, ID_FILE_SPLIT_CONVERT, "Sp&lit and Convert");
         append_str(file_menu, ID_FILE_UPLOAD_AI, "Upload &to AI…");
         append_str(file_menu, ID_FILE_PROPERTIES, "Document Propert&ies…");
+        append_str(file_menu, ID_FILE_NIMAS_DETAILS, "NIMAS Book Detai&ls…");
         append_sep(file_menu);
         append_str(file_menu, ID_FILE_PAGE_SETUP, "Page Set&up");
         append_str(file_menu, ID_FILE_PRINT_PREVIEW, "Print Pre&view");
@@ -2653,6 +2655,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("file.library_browse", ID_FILE_LIBRARY_BROWSE), ("file.library_open_folder", ID_FILE_LIBRARY_OPEN_FOLDER),
     ("file.library_choose_folder", ID_FILE_LIBRARY_CHOOSE_FOLDER),
     ("file.batch_document_convert", ID_FILE_BATCH_CONVERT), ("file.upload_to_ai", ID_FILE_UPLOAD_AI), ("file.properties", ID_FILE_PROPERTIES),
+    ("file.nimas_details", ID_FILE_NIMAS_DETAILS),
     ("file.split_and_convert", ID_FILE_SPLIT_CONVERT),
 
     ("edit.undo", ID_EDIT_UNDO), ("edit.redo", ID_EDIT_REDO), ("edit.cut", ID_EDIT_CUT),
@@ -3487,6 +3490,7 @@ fn run_app(
                 || dialogs::scanner_diagnostics::route_scanner_diagnostics_is_dialog_message(&msg)
                 || dialogs::ai_upload::route_ai_upload_is_dialog_message(&msg)
                 || dialogs::document_properties::route_document_properties_is_dialog_message(&msg)
+                || dialogs::nimas_details::route_nimas_details_is_dialog_message(&msg)
                 || dialogs::describe_all_images::route_describe_all_images_is_dialog_message(&msg)
                 || dialogs::detect_language::route_detect_language_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
@@ -5859,6 +5863,10 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
         if !accessibility_gate(hwnd, &doc, target, "save it") {
             return;
         }
+    }
+
+    if format == FileFormat::Daisy && !daisy_navigation && !nimas_gate(hwnd, &doc) {
+        return;
     }
 
     // Real freeze fixed here (see `WM_APP_SAVE_DONE`'s own doc comment for
@@ -8581,6 +8589,7 @@ fn save_daisy_book(doc: &scanmaster_core::Document, opf_path: &std::path::Path, 
         scanmaster_core::daisy::export_fileset(doc, base, &identifier)?
     };
     let mut total = 0;
+    let submission = (!navigation).then(|| files.clone());
     // The package last: a save that fails part-way leaves the old package pointing at files that still exist.
     let (packages, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|(name, _)| name.ends_with(".opf"));
     for (name, bytes) in others.into_iter().chain(packages) {
@@ -8594,7 +8603,56 @@ fn save_daisy_book(doc: &scanmaster_core::Document, opf_path: &std::path::Path, 
         safe_write::write_atomically(&target, &bytes)?;
         total += bytes.len();
     }
+    if let Some(files) = submission {
+        save_nimas_zip(doc, dir, &files)?;
+    }
     Ok(total)
+}
+
+/// A NIMAS book that lacks what the NIMAC asks for: says exactly what, and offers the details window. `true`
+/// to go on saving.
+fn nimas_gate(hwnd: HWND, doc: &scanmaster_core::Document) -> bool {
+    let missing = scanmaster_core::nimas::missing(doc);
+    if missing.is_empty() {
+        return true;
+    }
+    let text = format!(
+        "This NIMAS book is not ready for the NIMAC. Still missing:\n{}\n\nYes: fill these in now (NIMAS Book Details), then save again\nNo: save the book files anyway, without the zip for submission\nCancel: do not save",
+        missing.join("\n")
+    );
+    let answer = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_YESNOCANCEL};
+        MessageBoxW(Some(hwnd), PCWSTR(to_wide(&text).as_ptr()), PCWSTR(to_wide("NIMAS Book").as_ptr()), MB_YESNOCANCEL | MB_ICONWARNING)
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{IDNO, IDYES};
+    if answer == IDYES {
+        dialogs::nimas_details::show_nimas_details_dialog(hwnd);
+    }
+    answer == IDNO
+}
+
+/// Writes the zip a complete NIMAS book is submitted as, beside it, and says so the first time.
+fn save_nimas_zip(doc: &scanmaster_core::Document, dir: &std::path::Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+    use scanmaster_core::nimas;
+    let Some(name) = nimas::identifier(doc).filter(|_| nimas::missing(doc).is_empty()).map(|id| format!("{id}.zip")) else { return Ok(()) };
+    let target = dir.join(&name);
+    let first = !target.exists();
+    safe_write::write_atomically(&target, &nimas::zip(files)?)?;
+    if first {
+        let mut notice = format!("The NIMAS book was saved. The file to send to the NIMAC is {name}, beside it.");
+        if !doc.comments.is_empty() || !doc.header_footer.header.is_empty() || !doc.header_footer.footer.is_empty() {
+            notice.push_str("\n\nComments, headers and footers are not part of a NIMAS book: keep a ScanMaster (.smdx) copy too.");
+        }
+        let warnings = nimas::warnings(doc);
+        if !warnings.is_empty() {
+            notice.push_str(&format!("\n\nCheck before sending:\n{}", warnings.iter().take(8).cloned().collect::<Vec<_>>().join("\n")));
+            if warnings.len() > 8 {
+                notice.push_str(&format!("\nand {} more (see File > NIMAS Book Details, Check).", warnings.len() - 8));
+            }
+        }
+        *ENCODE_NOTICE.lock().unwrap() = Some(notice);
+    }
+    Ok(())
 }
 
 /// Saves a DAISY 2.02 text book: `ncc.html` (the file chosen), `content.html` and `images/` in its folder. A
@@ -9899,6 +9957,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         }
         ID_FILE_UPLOAD_AI => dialogs::ai_upload::show_ai_upload_dialog(hwnd),
         ID_FILE_PROPERTIES => dialogs::document_properties::show_document_properties_dialog(hwnd),
+        ID_FILE_NIMAS_DETAILS => dialogs::nimas_details::show_nimas_details_dialog(hwnd),
         ID_FILE_BATCH_CONVERT => {
             do_batch_convert(hwnd);
         }
@@ -11486,6 +11545,28 @@ fn report_stopped_action(hwnd: HWND, msg: u32, detail: &str) {
             announce_for_screen_reader("ScanMaster hit an unexpected error. Save your work, then restart ScanMaster.".to_string());
         }
     });
+}
+
+#[cfg(test)]
+mod command_id_tests {
+    /// Two commands with one number: choosing either runs only the first (NIMAS details opened Library).
+    #[test]
+    fn no_two_commands_share_a_number() {
+        let source = String::from_utf8_lossy(include_bytes!("main.rs"));
+        let mut seen = std::collections::HashMap::new();
+        for line in source.lines().filter(|l| l.starts_with("const ID_")) {
+            let Some((name, rest)) = line[6..].split_once(": usize = ") else { continue };
+            let Some(number) = rest.split(';').next().and_then(|n| n.trim().parse::<usize>().ok()) else { continue };
+            // Sizes of ranges, not commands.
+            if number < 1000 || name.ends_with("_MAX") {
+                continue;
+            }
+            if let Some(other) = seen.insert(number, name.to_string()) {
+                panic!("{name} and {other} are both {number}");
+            }
+        }
+        assert!(seen.len() > 100);
+    }
 }
 
 #[cfg(test)]

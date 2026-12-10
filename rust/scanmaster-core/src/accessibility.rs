@@ -60,10 +60,12 @@ pub enum Target {
     Daisy,
     Web,
     Audio,
+    /// A NIMAS book: the DAISY rules and what the NIMAC asks for.
+    Nimas,
 }
 
 impl Target {
-    pub const ALL: [Target; 6] = [Target::Word, Target::Pdf, Target::Epub, Target::Daisy, Target::Web, Target::Audio];
+    pub const ALL: [Target; 7] = [Target::Word, Target::Pdf, Target::Epub, Target::Daisy, Target::Web, Target::Audio, Target::Nimas];
 
     /// The name shown in the list of targets.
     pub fn label(self) -> &'static str {
@@ -71,7 +73,8 @@ impl Target {
             Target::Word => "Word document (Word Accessibility Checker, WCAG)",
             Target::Pdf => "PDF (PDF/UA)",
             Target::Epub => "EPUB (EPUB Accessibility 1.1, Ace)",
-            Target::Daisy => "DAISY and NIMAS books (Z39.86)",
+            Target::Daisy => "DAISY books (Z39.86)",
+            Target::Nimas => "NIMAS book for the NIMAC",
             Target::Web => "Web page (WCAG 2.2)",
             Target::Audio => "Audio and talking books",
         }
@@ -116,12 +119,14 @@ pub struct Rule {
 
 impl Rule {
     pub fn severity_for(&self, target: Target) -> Severity {
+        // A NIMAS book is a DAISY one for the rules they share.
+        let target = if target == Target::Nimas { Target::Daisy } else { target };
         self.overrides.iter().find(|(t, _)| *t == target).map(|(_, s)| *s).unwrap_or(self.severity)
     }
 }
 
 use Severity::{Error, Tip, Warning};
-use Target::{Audio, Daisy, Epub, Pdf, Web, Word};
+use Target::{Audio, Daisy, Epub, Nimas, Pdf, Web, Word};
 
 const EVERY: &[Target] = &[Word, Pdf, Epub, Daisy, Web, Audio];
 const VISUAL: &[Target] = &[Word, Pdf, Epub, Daisy, Web];
@@ -225,9 +230,11 @@ pub static RULES: &[Rule] = &[
         standards: "WCAG 1.4.1 and 1.3.3 (advisory)", fix: "Use bold or italic for emphasis; underlined text looks like a link." },
     Rule { id: "unresolved-comments", title: "The document has unresolved comments", severity: Tip, overrides: &[], targets: &[Word, Epub, Web],
         standards: "Word Document Inspector", fix: "Resolve or delete the comments (Review > Manage Comments) before sharing the document." },
-    Rule { id: "equation-image", title: "Equations have no image alternative", severity: Tip, overrides: &[], targets: &[Daisy],
-        standards: "NIMAS 1.1 (MathML with altimg)",
-        fix: "ScanMaster writes equations as MathML, which a screen reader can read. Strict NIMAS validation also asks for a picture of each one, which ScanMaster does not add." },
+    Rule { id: "nimas-missing", title: "NIMAS details are missing", severity: Error, overrides: &[], targets: &[Nimas],
+        standards: "NIMAS 1.1 and the NIMAC Metadata Guidelines", fix: "Fill them in under File > NIMAS Book Details." },
+    Rule { id: "nimas-picture", title: "A picture or equation may not meet NIMAS", severity: Warning, overrides: &[], targets: &[Nimas],
+        standards: "NIMAS 1.1 (pictures at 300 dpi with alternative text; MathML with a picture of each equation)",
+        fix: "Replace the picture with a sharper scan, or describe it, before you send the book." },
 ];
 
 /// Where in the document a problem is, so the editor can go there.
@@ -255,7 +262,7 @@ pub struct Issue {
 
 /// Looks at `doc` with the rules of `target`.
 pub fn check(doc: &Document, target: Target) -> Vec<Issue> {
-    let mut c = Checker { doc, target, issues: Vec::new(), seen: HashMap::new(), images: 0, tables: 0, justified: Vec::new(), underlined: Vec::new(), equations: Vec::new() };
+    let mut c = Checker { doc, target, issues: Vec::new(), seen: HashMap::new(), images: 0, tables: 0, justified: Vec::new(), underlined: Vec::new(), };
     c.run();
     let mut issues = c.issues;
     // At most 25 of each rule: a scan with a hundred undescribed pictures is
@@ -319,7 +326,6 @@ struct Checker<'a> {
     tables: usize,
     justified: Vec<Locate>,
     underlined: Vec<Locate>,
-    equations: Vec<Locate>,
 }
 
 fn rule(id: &str) -> &'static Rule {
@@ -357,7 +363,8 @@ fn quoted(text: &str) -> String {
 
 impl Checker<'_> {
     fn applies(&self, id: &str) -> bool {
-        rule(id).targets.contains(&self.target)
+        let targets = rule(id).targets;
+        targets.contains(&self.target) || (self.target == Nimas && targets.contains(&Daisy))
     }
 
     fn add(&mut self, id: &str, message: String, locate: Locate) {
@@ -483,9 +490,13 @@ impl Checker<'_> {
             let n = self.underlined.len();
             self.add("underline-text", format!("Text that is not a link is underlined in {n} place{}.", if n == 1 { "" } else { "s" }), first);
         }
-        if let Some(first) = self.equations.first().cloned() {
-            let n = self.equations.len();
-            self.add("equation-image", format!("The document has {n} equation{}, written as MathML without a picture.", if n == 1 { "" } else { "s" }), first);
+        if self.target == Nimas {
+            for what in crate::nimas::missing(self.doc) {
+                self.add("nimas-missing", format!("Missing: {what}"), Locate::Document);
+            }
+            for what in crate::nimas::warnings(self.doc) {
+                self.add("nimas-picture", what, Locate::Document);
+            }
         }
         self.notes();
         let open = doc.comments.iter().filter(|c| !c.resolved).count();
@@ -563,7 +574,6 @@ impl Checker<'_> {
         let mut small = false;
         let mut contrast_msg: Option<String> = None;
         let mut underlined = false;
-        let mut equation = false;
         let mut i = 0;
         while i < b.runs.len() {
             let r = &b.runs[i];
@@ -594,7 +604,6 @@ impl Checker<'_> {
                     }
                 }
             }
-            equation |= r.math.is_some();
             i += 1;
         }
         if small {
@@ -605,9 +614,6 @@ impl Checker<'_> {
         }
         if underlined {
             self.underlined.push(locate.clone());
-        }
-        if equation {
-            self.equations.push(locate.clone());
         }
     }
 
@@ -842,7 +848,7 @@ mod tests {
     fn a_clean_document_has_no_problems() {
         let d = doc_of(vec![heading(1, "Chapter"), para("Some text."), image(Some("A dog on a beach")), heading(2, "Part")]);
         for t in Target::ALL {
-            assert!(ids(&d, t).is_empty(), "{t:?}: {:?}", ids(&d, t));
+            assert!(ids(&d, t).iter().all(|id| id.starts_with("nimas-")), "{t:?}: {:?}", ids(&d, t));
         }
     }
 
@@ -1039,11 +1045,10 @@ mod tests {
     }
 
     #[test]
-    fn equations_are_a_daisy_tip_only() {
-        let mut p = para("x");
-        p.runs.push(Run { text: "a=b".into(), math: Some("<math/>".into()), ..Default::default() });
-        let d = doc_of(vec![p]);
-        assert!(ids(&d, Target::Daisy).contains(&"equation-image"));
-        assert!(!ids(&d, Target::Epub).contains(&"equation-image"));
+    fn nimas_rules_say_what_is_missing_only_for_a_nimas_book() {
+        let d = doc_of(vec![para("x")]);
+        assert!(ids(&d, Target::Nimas).contains(&"nimas-missing"));
+        assert!(!ids(&d, Target::Daisy).contains(&"nimas-missing"));
     }
+
 }

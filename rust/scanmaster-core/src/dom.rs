@@ -660,6 +660,43 @@ pub struct DocumentMetadata {
     pub isbn: String,
     /// As written (e.g. "15/03/2021"); not parsed.
     pub publication_date: String,
+    /// What a NIMAS book needs besides the above (File > NIMAS Book Details).
+    pub nimas: NimasDetails,
+}
+
+/// The details of a NIMAS file set that only the person making it knows. Lists are written in one string,
+/// separated by semicolons.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NimasDetails {
+    pub editors: String,
+    pub illustrators: String,
+    pub other_isbns: String,
+    pub subjects: String,
+    pub publication_year: String,
+    pub copyright_year: String,
+    /// "2nd ed.", or empty when the book states no numbered edition.
+    pub edition: String,
+    pub grades: String,
+    /// "National" (or empty), or the postal code of a state.
+    pub state_edition: String,
+    pub content_type: String,
+    /// Only the pages handed to students.
+    pub incomplete: bool,
+    pub publisher_note: String,
+    pub series: String,
+    /// The printed book's pagination, such as "xvi, 1024 p.".
+    pub pagination: String,
+    /// Added after NIMAC's required rights statement.
+    pub rights_supplement: String,
+    /// The document pages holding the title, ISBN and copyright, such as "1-2".
+    pub title_pages: String,
+    /// How many pages at the start are front matter (numbered i, ii, ...).
+    pub front_pages: u32,
+    /// The document page the back matter starts on (0: none).
+    pub back_matter_page: u32,
+    /// The number printed on the first page after the front matter (0: 1).
+    pub first_page_number: u32,
 }
 
 impl Default for DocumentMetadata {
@@ -676,6 +713,7 @@ impl Default for DocumentMetadata {
             publisher: String::new(),
             isbn: String::new(),
             publication_date: String::new(),
+            nimas: NimasDetails::default(),
         }
     }
 }

@@ -38,6 +38,7 @@
 <li><a href="#open-create-and-switch-documents">Open, create, and switch documents</a></li>
 <li><a href="#open-files-from-explorer-or-the-command-line">Open files from Explorer or the command line</a></li>
 <li><a href="#daisy-niso-z39-86-and-nimas-books">DAISY, NISO Z39.86 and NIMAS books</a></li>
+<li><a href="#make-a-nimas-book-for-the-nimac">Make a NIMAS book for the NIMAC</a></li>
 <li><a href="#print-a-document">Print a document</a></li>
 <li><a href="#get-help-any-time">Get help any time</a></li>
 <li><a href="#report-a-bug-or-suggest-a-feature">Report a bug or suggest a feature</a></li>
@@ -201,9 +202,8 @@ DAISY 2.02, DAISY 3 or EPUB 3 there.</p>
   <li><strong>DAISY 3 Book, text with pictures (NISO Z39.86)</strong> (<kbd>.opf</kbd>): the package (<code>name.opf</code>), the
       DTBook content (<code>name.xml</code>), a navigation file (<code>name.ncx</code>) listing the headings, and the pictures
       (an <code>images</code> folder), with a style sheet (<code>name.css</code>), in the folder of the file you chose.</li>
-  <li><strong>NIMAS Book, text with pictures</strong> (<kbd>.opf</kbd>): the same without the navigation file, plus a PDF of the
-      first page (<code>name_title_page.pdf</code>), which NIMAS asks for as the title page. Make sure the first page of your
-      document is the one with the title, ISBN and copyright.</li>
+  <li><strong>NIMAS Book, text with pictures</strong> (<kbd>.opf</kbd>): a NIMAS 1.1 file set for the NIMAC, with the zip to send.
+      See <a href="#make-a-nimas-book-for-the-nimac">Make a NIMAS book for the NIMAC</a> below.</li>
   <li><strong>DAISY 2.02 Book, text with pictures</strong> (<kbd>ncc.html</kbd>): the navigation control file (<code>ncc.html</code>),
       the text (<code>content.html</code>), its style sheet (<code>daisy-book.css</code>), a SMIL file for each part from one
       heading to the next, and the pictures. Unless the name you type is <kbd>ncc</kbd>, the book is made in a new folder with that name.</li>
@@ -212,16 +212,42 @@ DAISY 2.02, DAISY 3 or EPUB 3 there.</p>
 DAISY 2.02 book that has audio is refused, because the audio would no longer match the text: use Save As to save its text as
 another book. Underline, strike-through, colours, fonts, alignment, spacing, styles, comments, headers and footers are
 kept in the book and come back when Scan Master opens it; a DAISY player reads the book as it would without them. (The
-column widths, borders and shading of a table are not kept in a DAISY 3 or NIMAS book.) Each equation is saved with its text
-description; the fallback picture of an equation that NIMAS also asks for is not made.</p>
+column widths, borders and shading of a table are not kept in a DAISY 3 or NIMAS book. A NIMAS book does not keep comments,
+headers, footers or the definitions of styles.) Each equation is saved with its text description.</p>
 <p><strong>Style sheets.</strong> The fonts, colours, alignment and styles are written as a style sheet, so a program that
 shows the book on screen shows them too. Nothing in a style sheet is spoken.</p>
-<p><strong>NIMAS for publishing.</strong> A book meant for the NIMAC needs details Scan Master does not ask for or make: the
-printed book's edition and rights statement, the identifier written as the ISBN followed by <code>NIMAS</code>, pictures
-scanned at 300 dots per inch, and a picture of each equation. Add or check these before sending one.</p>
 <p><strong>Page numbers.</strong> A document of more than one page is saved with a page number at the start of each page,
 which a DAISY player announces and can go to. A book that already has printed page numbers of its own (one you opened from
 DAISY, say) is not given more.</p>
+
+<h2 id="make-a-nimas-book-for-the-nimac">Make a NIMAS book for the NIMAC</h2>
+<ol>
+  <li>Make each page of the document one page of the printed book, in order, with a page break between pages. The page
+      numbers in the book come from this.</li>
+  <li>Choose <strong>File &rsaquo; NIMAS Book Details</strong> and fill it in. Title, authors, publisher, ISBN and language are
+      filled in from Document Properties where you have given them. Publisher, a 13-digit ISBN, a subject, the publication
+      year, a grade level and a content type are required. Nothing is made up for you: type what the printed book says.
+      <ul>
+        <li><strong>Title and copyright pages</strong>: the pages of your document with the title, ISBN and copyright, such as
+            1-2. They become the title page PDF.</li>
+        <li><strong>Front matter pages</strong>: how many pages come before page 1. They are numbered i, ii, iii.</li>
+        <li><strong>First page number after</strong>: the number printed on the first page after the front matter.</li>
+        <li><strong>Back matter starts on page</strong>: the page of your document where the glossary, index and the like begin.
+            Leave it empty if there is none.</li>
+      </ul></li>
+  <li>Choose <strong>Check what is missing</strong> to hear what is left, then OK. Save the document as a Scan Master
+      (<kbd>.smdx</kbd>) file too: it keeps these details and your comments.</li>
+  <li>Choose <strong>File &rsaquo; Save As</strong> and pick <strong>NIMAS Book, text with pictures</strong>.</li>
+</ol>
+<p>If something required is missing, Scan Master lists it and offers to open the details; you can also save the book files
+without the zip. When nothing is missing, the file to send is beside the book, named with the ISBN, such as
+<kbd>9783161484100NIMAS.zip</kbd>. It holds the DTBook text, the package file with the NIMAC's required rights statement, the
+title page PDF, the pictures (named by page) and a picture of each equation. The pictures of equations are drawn with the
+Cambria Math font that comes with Windows.</p>
+<p><strong>Before you send it:</strong> scan pictures at 300 dots per inch (Scan Master says which are lower; it does not
+enlarge them), give each picture alternative text, and run the <a href="comments_and_review.html">accessibility check</a> with
+<strong>NIMAS book for the NIMAC</strong> chosen. Scan Master cannot run the NIMAC's Validation Wizard, which you get from the
+NIMAC when you register: run your zip through it before submitting.</p>
 
 <h2 id="print-a-document">Print a document</h2>
 <ul>

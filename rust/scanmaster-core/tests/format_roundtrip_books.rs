@@ -166,18 +166,101 @@ fn books_and_pages_carry_a_real_style_sheet() {
     assert!(rules.iter().all(|r| css.contains(r)) && !css.contains("direction:"), "{css}");
 }
 
-/// What NIMAS 1.1 asks of the files: the format named, the source, and a PDF of the title page.
-#[test]
-fn a_nimas_book_has_its_package_entries_and_title_page() {
+/// A book with everything the NIMAC asks to be told.
+fn nimas_book() -> Document {
     let mut doc = formatted();
-    doc.metadata.isbn = "9780000000002".into();
+    doc.metadata.author = "Michael Rudolph; Ann Lee".into();
+    doc.metadata.publisher = "Achieve Publishing".into();
+    doc.metadata.isbn = "978-3-16-148410-0".into();
+    doc.metadata.nimas = NimasDetails {
+        editors: "Elaine Meyers".into(),
+        subjects: "Mathematics; Algebra".into(),
+        publication_year: "2016".into(),
+        edition: "2nd ed.".into(),
+        grades: "Grade 7; Grade 8".into(),
+        content_type: "Textbook".into(),
+        series: "Career Ready Series".into(),
+        pagination: "ii, 2 p.".into(),
+        title_pages: "1-2".into(),
+        front_pages: 2,
+        back_matter_page: 4,
+        first_page_number: 1,
+        ..Default::default()
+    };
+    doc.comments.push(DocComment { id: "c1".into(), author: "Ann".into(), text: "private".into(), ..Default::default() });
+    doc.header_footer.header = vec![para("Running head")];
+    doc.pages[1].blocks.push(Block {
+        runs: vec![Run { text: "x squared".into(), math: Some("<math><msup><mi>x</mi><mn>2</mn></msup></math>".into()), comment_id: Some("c1".into()), ..Default::default() }],
+        ..Default::default()
+    });
+    doc
+}
+
+/// What NIMAS 1.1 and the NIMAC ask of the files.
+#[test]
+fn a_nimas_book_has_what_the_nimac_asks_for() {
+    let doc = nimas_book();
+    assert_eq!(nimas::missing(&doc), Vec::<String>::new());
+    assert_eq!(nimas::identifier(&doc).as_deref(), Some("9783161484100NIMAS"));
     let files = daisy::export_fileset(&doc, "book", "id1").unwrap();
     let opf = text_of(&files, "book.opf");
-    assert!(opf.contains("<dc:Format>NIMAS 1.1</dc:Format>") && opf.contains("<dc:Source>9780000000002</dc:Source>"), "{opf}");
-    assert!(opf.contains("href=\"book_title_page.pdf\" media-type=\"application/pdf\""), "{opf}");
-    assert!(files.iter().any(|f| f.0 == "book_title_page.pdf" && f.1.starts_with(b"%PDF")));
+    for wanted in [
+        "unique-identifier=\"NIMAS9783161484100\"",
+        "<dc:Identifier id=\"NIMAS9783161484100\" scheme=\"NIMAS\">9783161484100NIMAS</dc:Identifier>",
+        "<dc:Format>NIMAS 1.1</dc:Format>",
+        "<dc:Creator role=\"author\">Ann Lee</dc:Creator>",
+        "<dc:Creator role=\"editor\">Elaine Meyers</dc:Creator>",
+        "<dc:Date event=\"DCTERMS.created\">",
+        "<dc:Source>9783161484100</dc:Source>",
+        "<dc:Subject>Algebra</dc:Subject>",
+        "<meta name=\"nimas-SourceDate\" content=\"2016\" />",
+        "<meta name=\"DCTERMS.date.issued\" content=\"2016\" />",
+        "<meta name=\"DCTERMS.date.dateCopyrighted\" content=\"2016\" />",
+        "<meta name=\"nimas-SourceEdition\" content=\"2nd ed.\" />",
+        "<meta name=\"DCTERMS.audience.educationLevel\" content=\"Grade 8\" />",
+        "<meta name=\"DCTERMS.description.version\" content=\"National ed.\" />",
+        "<meta name=\"DCTERMS.description.note\" content=\"Textbook\" />",
+        "<meta name=\"DCTERMS.relation.isPartOf\" content=\"Career Ready Series\" />",
+        "href=\"book_title_page.pdf\" media-type=\"application/pdf\"",
+        "href=\"images/eq-001.svg\" media-type=\"image/svg+xml\"",
+    ] {
+        assert!(opf.contains(wanted), "{wanted}\n{opf}");
+    }
+    assert!(opf.contains(nimas::RIGHTS) && !opf.contains("book.opf") && !opf.contains("dtb:") && !opf.contains(".css"), "{opf}");
+    // The manifest lists every file but the package itself.
+    for (name, _) in files.iter().filter(|f| f.0 != "book.opf") {
+        assert!(opf.contains(&format!("href=\"{name}\"")), "{name}\n{opf}");
+    }
+    let xml = text_of(&files, "book.xml");
+    assert!(xml.contains("<head>\n</head>"), "the head is empty\n{xml}");
+    assert!(xml.contains("<!ENTITY % mathML3") && xml.contains("altimg=\"images/eq-001.svg\"") && xml.contains("alttext=\"x squared\""), "{xml}");
+    assert!(!xml.contains("private") && !xml.contains("sm-cm-") && !xml.contains("xml-stylesheet"), "{xml}");
+    let at = |wanted: &str| xml.find(wanted).unwrap_or_else(|| panic!("no {wanted}\n{xml}"));
+    assert!(at("page=\"front\" class=\"sm-break\">ii<") < at("</frontmatter>"));
+    assert!(at("<bodymatter>") < at("page=\"normal\" class=\"sm-break\">1<"));
+    assert!(at("<rearmatter>") < at("class=\"sm-break\">2<"));
+    assert!(text_of(&files, "images/eq-001.svg").contains("<path"));
+
+    let zipped = nimas::zip(&files).unwrap();
+    assert_eq!(zip::ZipArchive::new(std::io::Cursor::new(zipped)).unwrap().len(), files.len());
+
     let back = daisy::import_package(&Files(files), "book.opf", "T").unwrap();
-    assert!(!back.pages.is_empty());
+    let mut expected = doc.metadata.nimas.clone();
+    expected.state_edition = "National".into();
+    expected.copyright_year = "2016".into();
+    assert_eq!(back.metadata.nimas, expected);
+    assert_eq!((back.metadata.isbn.as_str(), back.metadata.publisher.as_str(), back.metadata.author.as_str()), ("9783161484100", "Achieve Publishing", "Michael Rudolph; Ann Lee"));
+    assert_eq!(back.pages.len(), doc.pages.len());
+    assert!(back.pages.iter().flat_map(|p| &p.blocks).flat_map(|b| &b.runs).any(|r| r.math.as_deref().is_some_and(|m| !m.contains("altimg"))));
+    assert!(back.pages.iter().flat_map(|p| &p.blocks).any(|b| b.alignment == "center" && b.style == "Caption"), "looks are kept");
+}
+
+#[test]
+fn what_is_missing_is_said() {
+    let list = nimas::missing(&pages()).join(" ");
+    for wanted in ["Publisher", "ISBN", "Subject", "Publication year", "Grade level", "Content type"] {
+        assert!(list.contains(wanted), "{wanted}: {list}");
+    }
 }
 
 /// Books written before the class names were readable still open with their looks.
@@ -224,7 +307,14 @@ fn write_book_samples() {
     doc.pages[3].blocks.push(Block { block_kind: BlockType::Code, runs: vec![run("let x;")], ..Default::default() });
     std::fs::write(dir.join("sample.epub"), epub::write_epub(&doc).unwrap()).unwrap();
     std::fs::write(dir.join("sample.html"), html::export_html(&doc)).unwrap();
-    for (sub, files) in [("nimas", daisy::export_fileset(&doc, "book", "id1").unwrap()), ("daisy3", daisy::export_daisy3_fileset(&doc, "book", "id1").unwrap()), ("daisy202", daisy::export_daisy202_text(&doc, "id1"))] {
+    for (sub, files) in [("nimas", daisy::export_fileset(&{
+        let mut n = nimas_book();
+        n.image_data = doc.image_data.clone();
+        n.notes = doc.notes.clone();
+        n.pages[2].blocks.extend(doc.pages[2].blocks.iter().skip(1).cloned());
+        n.pages[3].blocks = doc.pages[3].blocks.clone();
+        n
+    }, "book", "id1").unwrap()), ("daisy3", daisy::export_daisy3_fileset(&doc, "book", "id1").unwrap()), ("daisy202", daisy::export_daisy202_text(&doc, "id1"))] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
         for (name, bytes) in files {
             let target = dir.join(sub).join(name);

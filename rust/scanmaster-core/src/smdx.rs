@@ -224,6 +224,9 @@ fn write_metadata<W: std::io::Write>(
             write_text_el(w, "publisher", &m.publisher)?;
             write_text_el(w, "isbn", &m.isbn)?;
             write_text_el(w, "publication-date", &m.publication_date)?;
+            if m.nimas != Default::default() {
+                write_text_el(w, "nimas", &serde_json::to_string(&m.nimas).unwrap_or_default())?;
+            }
             Ok(())
         })?;
     Ok(())
@@ -677,6 +680,7 @@ fn parse_metadata(e: &XmlNode) -> DocumentMetadata {
         publisher: e.child("publisher").map(|c| c.text.clone()).unwrap_or_default(),
         isbn: e.child("isbn").map(|c| c.text.clone()).unwrap_or_default(),
         publication_date: e.child("publication-date").map(|c| c.text.clone()).unwrap_or_default(),
+        nimas: e.child("nimas").and_then(|c| serde_json::from_str(&c.text).ok()).unwrap_or_default(),
     }
 }
 

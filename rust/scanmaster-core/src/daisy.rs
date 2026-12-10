@@ -381,6 +381,18 @@ pub fn import_package(files: &dyn BookFiles, opf_path: &str, fallback_title: &st
         doc.metadata.title = fallback_title.to_string();
     }
     add_styles(&mut doc);
+    // A NIMAS book keeps its details in the package, and its page numbering in the content.
+    if let Some(opf) = files.read(opf_path) {
+        let opf = String::from_utf8_lossy(&opf);
+        crate::nimas::read_package(&opf, &mut doc);
+        if opf.contains("<dc:Format>NIMAS") {
+            for path in &info.content {
+                if let Some(content) = files.read(path) {
+                    crate::nimas::read_pages(&String::from_utf8_lossy(&content), &mut doc.metadata.nimas);
+                }
+            }
+        }
+    }
     Ok(doc)
 }
 
@@ -454,13 +466,14 @@ impl<'a> Converter<'a> {
         let text = strip_doctype(&text);
         let root = html::parse_ordered(text.as_bytes()).map_err(|e| format!("{path} is not valid XML: {e}"))?;
         self.base = dir_of(path);
-        let own = self.own || {
+        let own = self.own || text.contains(NIMAS_MARK.trim_end()) || {
             let mut metas = Vec::new();
             if let Some(head) = find(&root, "head") {
                 find_all(head, "meta", &mut metas);
             }
             metas.iter().any(|m| attr(m, "name") == Some(OWN_BOOK))
         };
+        self.own |= text.contains(NIMAS_MARK.trim_end());
         let root = rewrite(&root, own);
         // Notes the text refers to move out of the text.
         let mut refs: Vec<&HtmlNode> = Vec::new();
@@ -950,6 +963,11 @@ fn rewrite(n: &HtmlNode, own: bool) -> HtmlNode {
         HtmlNode::Text(t) => HtmlNode::Text(t.clone()),
         HtmlNode::Element { name, attrs, children } => {
             let children: Vec<HtmlNode> = children.iter().map(|c| rewrite(c, own)).collect();
+            // An equation's fallback picture is made again when the book is saved.
+            if name.rsplit(':').next() == Some("math") {
+                let attrs: Vec<(String, String)> = attrs.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("altimg")).cloned().collect();
+                return marked(name, &attrs, children, own);
+            }
             if name.eq_ignore_ascii_case("noteref") {
                 let id = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("idref")).map(|(_, v)| v.trim_start_matches('#').to_string()).unwrap_or_default();
                 return element("span", vec![("data-noteref".to_string(), id)], children);
@@ -962,7 +980,12 @@ fn rewrite(n: &HtmlNode, own: bool) -> HtmlNode {
 fn strip_doctype(text: &str) -> String {
     match (text.find("<!DOCTYPE"), text.find("<!doctype")) {
         (Some(i), _) | (None, Some(i)) => {
-            let end = text[i..].find('>').map_or(i, |e| i + e + 1);
+            // An internal subset ("[ ... ]") has '>' of its own.
+            let rest = &text[i..];
+            let end = match (rest.find('['), rest.find('>')) {
+                (Some(open), Some(first)) if open < first => rest.find("]>").map_or(i, |e| i + e + 2),
+                (_, first) => first.map_or(i, |e| i + e + 1),
+            };
             format!("{}{}", &text[..i], &text[end..])
         }
         _ => text.to_string(),
@@ -1157,13 +1180,31 @@ fn fileset(doc: &Document, base: &str, identifier: &str, with_navigation: bool) 
     let base = base.trim().trim_matches('.').to_string();
     let base = if base.is_empty() { "book".to_string() } else { base };
     let mut writer = DtbWriter::new(doc);
+    // Without navigation the book is a NIMAS file set, which has rules of its own (see `nimas`).
+    writer.nimas = !with_navigation;
     let dtbook = writer.write(identifier);
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut images: Vec<(String, String)> = Vec::new(); // (path in the fileset, media type)
     for (name, bytes) in &writer.images_out {
-        let (_, mime) = html::image_ext_mime(bytes, name);
+        let mime = if name.ends_with(".svg") { "image/svg+xml" } else { html::image_ext_mime(bytes, name).1 };
         images.push((format!("images/{name}"), mime.to_string()));
         files.push((format!("images/{name}"), bytes.clone()));
+    }
+    if !with_navigation {
+        // A NIMAS file set holds the content, the package, a PDF of the title pages and the pictures:
+        // no style sheet.
+        let mut listed: Vec<(String, String)> = vec![(format!("{base}.xml"), "application/x-dtbook+xml".to_string())];
+        files.push((format!("{base}.xml"), dtbook.into_bytes()));
+        let pages = crate::nimas::page_selection(&doc.metadata.nimas.title_pages, doc.pages.len()).unwrap_or_else(|| vec![1]);
+        let mut title_pages = doc.clone();
+        title_pages.pages = pages.iter().filter_map(|n| doc.pages.get(n - 1).cloned()).collect();
+        let (pdf, _) = crate::tagged_pdf::export_tagged_pdf(&title_pages).map_err(|e| format!("the PDF of the title page could not be made: {e}"))?;
+        listed.push((format!("{base}_title_page.pdf"), "application/pdf".to_string()));
+        files.push((format!("{base}_title_page.pdf"), pdf));
+        listed.extend(images);
+        let package = crate::nimas::package(doc, &listed, identifier, &today());
+        files.push((format!("{base}.opf"), package.into_bytes()));
+        return Ok(files);
     }
     // The style sheet, linked as Z39.86-2005 section 12.2 asks (an XML-Style instruction with `media`).
     // A player that shows no text, or ignores style sheets, reads the book the same.
@@ -1175,17 +1216,7 @@ fn fileset(doc: &Document, base: &str, identifier: &str, with_navigation: bool) 
     if with_navigation {
         files.push((format!("{base}.ncx"), ncx_xml(doc, &base, identifier, &writer.headings, &writer.page_numbers).into_bytes()));
     }
-    // NIMAS 1.1 also asks for a PDF of the title page (or the page with the ISBN and copyright): the first.
-    let mut title_page = false;
-    if !with_navigation {
-        let mut first = doc.clone();
-        first.pages.truncate(1);
-        if let Ok((pdf, _)) = crate::tagged_pdf::export_tagged_pdf(&first) {
-            files.push((format!("{base}_title_page.pdf"), pdf));
-            title_page = true;
-        }
-    }
-    files.push((format!("{base}.opf"), package_xml(doc, &base, identifier, &images, with_navigation, title_page).into_bytes()));
+    files.push((format!("{base}.opf"), package_xml(doc, &base, identifier, &images).into_bytes()));
     Ok(files)
 }
 
@@ -1217,8 +1248,8 @@ fn href(name: &str) -> String {
     html::esc_attr(&name.replace('%', "%25").replace(' ', "%20"))
 }
 
-/// The package file. Without navigation the book is a NIMAS one, which names itself and its source.
-fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, String)], with_navigation: bool, title_page: bool) -> String {
+/// The package file of a DAISY 3 book.
+fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, String)]) -> String {
     let m = &doc.metadata;
     let esc = html::esc;
     let mut opf = String::new();
@@ -1232,13 +1263,7 @@ fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, 
     if !m.publisher.trim().is_empty() {
         opf.push_str(&format!("<dc:Publisher>{}</dc:Publisher>\n", esc(&m.publisher)));
     }
-    if !with_navigation {
-        // NIMAS: the date is the day the file was made, and the source the printed book.
-        opf.push_str(&format!("<dc:Date>{}</dc:Date>\n", today()));
-        if !m.isbn.trim().is_empty() {
-            opf.push_str(&format!("<dc:Source>{}</dc:Source>\n", esc(m.isbn.trim())));
-        }
-    } else if !m.publication_date.trim().is_empty() {
+    if !m.publication_date.trim().is_empty() {
         opf.push_str(&format!("<dc:Date>{}</dc:Date>\n", esc(&m.publication_date)));
     }
     for subject in m.subject.split(';').map(str::trim).filter(|c| !c.is_empty()) {
@@ -1247,21 +1272,15 @@ fn package_xml(doc: &Document, base: &str, identifier: &str, images: &[(String, 
     if !m.description.trim().is_empty() {
         opf.push_str(&format!("<dc:Description>{}</dc:Description>\n", esc(&m.description)));
     }
-    opf.push_str(if with_navigation { "<dc:Format>ANSI/NISO Z39.86-2005</dc:Format>\n" } else { "<dc:Format>NIMAS 1.1</dc:Format>\n" });
+    opf.push_str("<dc:Format>ANSI/NISO Z39.86-2005</dc:Format>\n");
     opf.push_str(&format!("<dc:Identifier id=\"uid\">{}</dc:Identifier>\n<dc:Language>{}</dc:Language>\n</dc-metadata>\n", esc(identifier), esc(&m.lang)));
     opf.push_str("<x-metadata>\n<meta name=\"dtb:multimediaType\" content=\"textNCX\" />\n<meta name=\"dtb:multimediaContent\" content=\"text\" />\n");
-    if !with_navigation && !m.publication_date.trim().is_empty() {
-        opf.push_str(&format!("<meta name=\"nimas-SourceDate\" content=\"{}\" />\n", html::esc_attr(m.publication_date.trim())));
-    }
     opf.push_str("</x-metadata>\n</metadata>\n<manifest>\n");
     opf.push_str(&format!("<item id=\"opf\" href=\"{}.opf\" media-type=\"text/xml\" />\n", html::esc_attr(base)));
     opf.push_str(&format!("<item id=\"dtbook\" href=\"{}.xml\" media-type=\"application/x-dtbook+xml\" />\n", html::esc_attr(base)));
     opf.push_str(&format!("<item id=\"css\" href=\"{}.css\" media-type=\"text/css\" />\n", html::esc_attr(base)));
-    if with_navigation {
+    {
         opf.push_str(&format!("<item id=\"ncx\" href=\"{}.ncx\" media-type=\"application/x-dtbncx+xml\" />\n", html::esc_attr(base)));
-    }
-    if title_page {
-        opf.push_str(&format!("<item id=\"titlepage\" href=\"{}_title_page.pdf\" media-type=\"application/pdf\" />\n", html::esc_attr(base)));
     }
     for (i, (path, mime)) in images.iter().enumerate() {
         opf.push_str(&format!("<item id=\"img{}\" href=\"{}\" media-type=\"{mime}\" />\n", i + 1, html::esc_attr(path)));
@@ -1586,6 +1605,9 @@ struct DtbWriter<'a> {
     /// Picture key -> the file name it is written under.
     image_names: HashMap<String, String>,
     images_out: Vec<(String, Vec<u8>)>,
+    /// Writing a NIMAS file set; `equations` counts its equation pictures.
+    nimas: bool,
+    equations: u32,
     next_id: usize,
     /// Ids of the notes the text refers to.
     noted: HashSet<String>,
@@ -1612,6 +1634,8 @@ impl<'a> DtbWriter<'a> {
             out: String::new(),
             image_names: HashMap::new(),
             images_out: Vec::new(),
+            nimas: false,
+            equations: 0,
             next_id: 0,
             noted: HashSet::new(),
             headings: Vec::new(),
@@ -1644,7 +1668,8 @@ impl<'a> DtbWriter<'a> {
         // How many blocks come before each page: where its number is marked.
         let mut page_starts: Vec<usize> = Vec::new();
         let mut count = 0;
-        if doc.pages.len() > 1 {
+        // NIMAS numbers every page, the only one of a one-page book too.
+        if doc.pages.len() > 1 || self.nimas {
             for p in &doc.pages {
                 page_starts.push(count);
                 count += p.blocks.len();
@@ -1678,12 +1703,28 @@ impl<'a> DtbWriter<'a> {
 
         let lang = if m.lang.trim().is_empty() { "en" } else { m.lang.as_str() };
         let mut s = String::new();
-        s.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE dtbook PUBLIC \"-//NISO//DTD dtbook 2005-3//EN\" \"http://www.daisy.org/z3986/2005/dtbook-2005-3.dtd\">\n");
+        s.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE dtbook PUBLIC \"-//NISO//DTD dtbook 2005-3//EN\" \"http://www.daisy.org/z3986/2005/dtbook-2005-3.dtd\"");
+        // NIMAC's "MathML: Preparing NIMAS File Sets": the declaration for MathML 3.0.
+        if self.nimas && has_math(doc) {
+            s.push_str(MATHML_SUBSET);
+        }
+        s.push_str(">\n");
+        let lang = if self.nimas { lang.split([';', ',']).next().unwrap_or(lang).trim() } else { lang };
+        if self.nimas {
+            // Says the classes are ScanMaster's own: a NIMAS <head> stays empty.
+            s.push_str(NIMAS_MARK);
+            // Which pages made the title page PDF, so a reopened book makes the same one.
+            let pages = &doc.metadata.nimas.title_pages;
+            if crate::nimas::page_selection(pages, doc.pages.len()).is_some() && !pages.trim().is_empty() {
+                s.push_str(&format!("<?scanmaster title-pages {}?>\n", pages.trim()));
+            }
+        }
         s.push_str(&format!(
             "<dtbook xmlns=\"http://www.daisy.org/z3986/2005/dtbook/\"{} version=\"2005-3\" xml:lang=\"{}\">\n<head>\n",
             if has_math(doc) { " xmlns:m=\"http://www.w3.org/1998/Math/MathML\"" } else { "" },
             esc_a(lang)
         ));
+        let head_at = s.len();
         s.push_str(&format!("<meta name=\"dtb:uid\" content=\"{}\" />\n<meta name=\"dc:Title\" content=\"{}\" />\n", esc_a(identifier), esc_a(&m.title)));
         if !m.author.trim().is_empty() {
             s.push_str(&format!("<meta name=\"dc:Creator\" content=\"{}\" />\n", esc_a(&m.author)));
@@ -1705,6 +1746,10 @@ impl<'a> DtbWriter<'a> {
         if let Some(json) = crate::extras::header_footer_json(doc) {
             s.push_str(&meta(crate::extras::HEADER_FOOTER, &json));
         }
+        // NIMAS: metadata is only in the package (NIMAC Metadata Guidelines, introduction).
+        if self.nimas {
+            s.truncate(head_at);
+        }
         s.push_str("</head>\n<book>\n");
 
         // Front matter: the title (required), cover title, authors.
@@ -1722,27 +1767,57 @@ impl<'a> DtbWriter<'a> {
             s.push_str(&format!("<covertitle{}>{t}</covertitle>\n", block_class(b, &[COVER_TITLE])));
         }
         if authors.is_empty() && !m.author.trim().is_empty() {
-            s.push_str(&format!("<docauthor class=\"sm-auto\">{}</docauthor>\n", esc(&m.author)));
+            // NIMAS: one for each author.
+            let names = if self.nimas { crate::nimas::list(&m.author) } else { vec![m.author.clone()] };
+            for name in names {
+                s.push_str(&format!("<docauthor class=\"sm-auto\">{}</docauthor>\n", esc(&name)));
+            }
         }
         for b in authors {
             let t = runs_xml(self, b);
             s.push_str(&format!("<docauthor{}>{t}</docauthor>\n", block_class(b, &[AUTHOR])));
         }
-        s.push_str("</frontmatter>\n<bodymatter>\n");
-        self.out.clear();
-        self.body(&rest);
-        s.push_str(&std::mem::take(&mut self.out));
-        s.push_str("</bodymatter>\n");
+        // A NIMAS book says which pages are front and back matter; anything else is all body.
+        let details = &doc.metadata.nimas;
+        let (front, back) = if self.nimas { (details.front_pages as usize, details.back_matter_page as usize) } else { (0, 0) };
+        let back = if back > front && back <= doc.pages.len() { back } else { usize::MAX };
+        let breaks = std::mem::take(&mut self.breaks);
+        let start_of = |page: usize| breaks.iter().find(|(_, p)| *p >= page).map_or(rest.len(), |(at, _)| *at);
+        let front_end = if front == 0 { 0 } else { start_of(front + 1) };
+        let back_start = if back == usize::MAX { rest.len() } else { start_of(back) }.max(front_end);
+        let mut part = |w: &mut Self, from: usize, to: usize, pages: std::ops::Range<usize>| -> String {
+            w.breaks = breaks.iter().filter(|(_, p)| pages.contains(p)).map(|(at, p)| (at - from, *p)).collect();
+            if from == to && w.breaks.is_empty() {
+                return String::new();
+            }
+            w.out.clear();
+            w.body(&rest[from..to].to_vec());
+            std::mem::take(&mut w.out)
+        };
+        let front_xml = part(self, 0, front_end, 1..front + 1);
+        let body_xml = part(self, front_end, back_start, front + 1..back);
+        let back_xml = if back == usize::MAX { String::new() } else { part(self, back_start, rest.len(), back..usize::MAX) };
+        s.push_str(&front_xml);
+        s.push_str("</frontmatter>\n");
+        if !body_xml.is_empty() {
+            s.push_str(&format!("<bodymatter>\n{body_xml}</bodymatter>\n"));
+        }
 
-        // Notes the text refers to go in the rear matter.
+        // The back matter, and the notes the text refers to.
+        if !back_xml.is_empty() || !doc.notes.is_empty() {
+            s.push_str(&format!("<rearmatter>\n{back_xml}"));
+        }
         if !doc.notes.is_empty() {
-            s.push_str("<rearmatter>\n<level1 class=\"notes\">\n");
+            s.push_str("<level1 class=\"notes\">\n");
             for n in &doc.notes {
                 let id = esc_a(&n.id);
                 let body = self.inline(&n.runs);
                 s.push_str(&format!("<note id=\"{id}\"><p>{body}</p></note>\n"));
             }
-            s.push_str("</level1>\n</rearmatter>\n");
+            s.push_str("</level1>\n");
+        }
+        if !back_xml.is_empty() || !doc.notes.is_empty() {
+            s.push_str("</rearmatter>\n");
         }
         s.push_str("</book>\n</dtbook>\n");
         s
@@ -1825,13 +1900,15 @@ impl<'a> DtbWriter<'a> {
             }
             // Numbers of ScanMaster's own would clash with the printed ones a book already has.
             if self.silent_breaks {
-                self.out.push_str("<div class=\"sm-newpage\"></div>\n");
+                self.out.push_str("<div class=\"sm-newpage\"><p></p></div>\n");
                 continue;
             }
             let id = self.id("pg");
             self.places += 1;
-            self.page_numbers.push((number.to_string(), id.clone(), self.places));
-            self.out.push_str(&format!("<pagenum id=\"{id}\" page=\"normal\" class=\"sm-break\">{number}</pagenum>\n"));
+            let label = if self.nimas { crate::nimas::page_label(&self.doc.metadata.nimas, number) } else { number.to_string() };
+            let kind = crate::nimas::page_kind(&label);
+            self.page_numbers.push((label.clone(), id.clone(), self.places));
+            self.out.push_str(&format!("<pagenum id=\"{id}\" page=\"{kind}\" class=\"sm-break\">{label}</pagenum>\n"));
         }
     }
 
@@ -1944,7 +2021,8 @@ impl<'a> DtbWriter<'a> {
                 self.places += 1;
                 self.page_numbers.push((b.runs.iter().map(|r| r.text.as_str()).collect::<String>().trim().to_string(), id.clone(), self.places));
                 let marks = if std::mem::take(&mut self.break_here) { " class=\"sm-break sm-keep\"" } else { "" };
-                self.out.push_str(&format!("<pagenum id=\"{id}\" page=\"normal\"{marks}>{t}</pagenum>\n"));
+                let kind = crate::nimas::page_kind(&b.runs.iter().map(|r| r.text.as_str()).collect::<String>());
+                self.out.push_str(&format!("<pagenum id=\"{id}\" page=\"{kind}\"{marks}>{t}</pagenum>\n"));
                 1
             }
             BRIDGEHEAD => {
@@ -1991,9 +2069,27 @@ impl<'a> DtbWriter<'a> {
         if let Some(n) = self.image_names.get(key) {
             return Some(n.clone());
         }
-        let bytes = self.doc.image_data.get(key)?;
-        let (ext, _) = html::image_ext_mime(bytes, key);
-        let stem: String = {
+        let mut bytes = self.doc.image_data.get(key)?.clone();
+        let (mut ext, mime) = html::image_ext_mime(&bytes, key);
+        if self.nimas {
+            // NIMAS pictures are SVG, PNG or JPEG.
+            if crate::nimas::is_svg(&bytes) {
+                ext = "svg";
+            } else if !matches!(mime, "image/png" | "image/jpeg") {
+                let mut png = std::io::Cursor::new(Vec::new());
+                if image::load_from_memory(&bytes).and_then(|i| i.write_to(&mut png, image::ImageFormat::Png)).is_ok() {
+                    bytes = png.into_inner();
+                    ext = "png";
+                }
+            }
+        }
+        let stem: String = if self.nimas {
+            // Named by page and place on it, as "Creating NIMAS Files" recommends (p004-002).
+            let uses = |b: &Block| b.image_path.as_deref() == Some(key) || b.table_rows.iter().flatten().flatten().flatten().any(|c| c.image_path.as_deref() == Some(key));
+            let page = self.doc.pages.iter().position(|p| p.blocks.iter().any(uses)).map_or(0, |i| i + 1);
+            let prefix = format!("p{page:03}-");
+            format!("{prefix}{:03}", self.images_out.iter().filter(|(n, _)| n.starts_with(&prefix)).count() + 1)
+        } else {
             let raw = key.rsplit('/').next().unwrap_or(key);
             let raw = raw.rsplit_once('.').map_or(raw, |(s, _)| s);
             let s: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
@@ -2005,7 +2101,7 @@ impl<'a> DtbWriter<'a> {
             n += 1;
             name = format!("{stem}_{n}.{ext}");
         }
-        self.images_out.push((name.clone(), bytes.clone()));
+        self.images_out.push((name.clone(), bytes));
         self.image_names.insert(key.to_string(), name.clone());
         Some(name)
     }
@@ -2175,7 +2271,8 @@ impl<'a> DtbWriter<'a> {
         if let Some(name) = r.char_style.as_deref().filter(|v| !v.is_empty()) {
             classes.push(format!("char-{}", stylesheet::encode(name)));
         }
-        for (prefix, value) in [("sm-bm-", &r.bookmark), ("sm-cm-", &r.comment_id)] {
+        let comment = if self.nimas { &None } else { &r.comment_id };
+        for (prefix, value) in [("sm-bm-", &r.bookmark), ("sm-cm-", comment)] {
             if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
                 classes.push(format!("{prefix}{}", class_value(v)));
             }
@@ -2198,6 +2295,17 @@ impl<'a> DtbWriter<'a> {
                 let mut m = prefix_mathml(mathml);
                 if !m.contains("alttext=") && !r.text.trim().is_empty() {
                     m = m.replacen("<m:math", &format!("<m:math alttext=\"{}\"", html::esc_attr(r.text.trim())), 1);
+                }
+                if self.nimas {
+                    if !m.contains("alttext=") {
+                        m = m.replacen("<m:math", "<m:math alttext=\"\"", 1);
+                    }
+                    if let Ok(picture) = crate::math_svg::svg(mathml) {
+                        self.equations += 1;
+                        let name = format!("eq-{:03}.svg", self.equations);
+                        m = m.replacen("<m:math", &format!("<m:math altimg=\"images/{name}\""), 1);
+                        self.images_out.push((name, picture.into_bytes()));
+                    }
                 }
                 let m = self.mark(r, m);
                 out.push_str(&m);
@@ -2251,6 +2359,17 @@ impl<'a> DtbWriter<'a> {
         html::esc(&runs.iter().map(|r| r.text.as_str()).collect::<String>())
     }
 }
+
+/// The internal subset a NIMAS DTBook with equations declares (NIMAC, MathML 3.0).
+const MATHML_SUBSET: &str = " [\n\
+<!ENTITY % MATHML.prefixed \"INCLUDE\" >\n\
+<!ENTITY % MATHML.prefix \"m\">\n\
+<!ENTITY % mathML3 PUBLIC \"-//W3C//DTD MathML 3.0//EN\" \"http://www.w3.org/Math/DTD/mathml3/mathml3.dtd\">\n\
+%mathML3;\n\
+<!ENTITY % externalFlow \"| m:math\">\n\
+<!ENTITY % externalNamespaces \"xmlns:m CDATA #FIXED 'http://www.w3.org/1998/Math/MathML'\">\n]";
+
+const NIMAS_MARK: &str = "<?scanmaster book?>\n";
 
 /// Whether any text, note, header or footer holds an equation.
 fn has_math(doc: &Document) -> bool {

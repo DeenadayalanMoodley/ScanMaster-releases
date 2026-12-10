@@ -343,6 +343,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("file.split_and_convert", "", "Split and convert", "File"),
     ("file.upload_to_ai", "", "Upload to AI", "File"),
     ("file.properties", "", "Document properties", "File"),
+    ("file.nimas_details", "", "NIMAS book details", "File"),
     ("help.quick_start", "", "Quick start guide", "Help"),
     ("help.report_bug", "", "Report a bug or suggest a feature", "Help"),
     ("speech.next_page", "", "Read next page (speech)", "Speech"),

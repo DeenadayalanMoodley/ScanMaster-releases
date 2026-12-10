@@ -23,6 +23,8 @@ lopdf = "0.42.0"
 # private); image converts pictures krilla can't embed (BMP, TIFF) to PNG.
 krilla = "0.8.2"
 rustybuzz = "0.20.1"
+# Glyph outlines for the pictures of equations in a NIMAS book (math_svg).
+ttf-parser = "0.25.1"
 image = "0.25.6"
 encoding_rs = "0.8.35"
 sha2 = "0.10.9"

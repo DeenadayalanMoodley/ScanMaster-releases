@@ -43,6 +43,8 @@ thread_local! {
 /// Shows the checker for `doc`, first with the rules of `target`.
 pub(crate) fn show_accessibility_dialog(hwnd_owner: HWND, doc: scanmaster_core::Document, target: Target) {
     OWNER_HWND.with(|c| *c.borrow_mut() = Some(hwnd_owner));
+    // A DAISY book with NIMAS details is a NIMAS book.
+    let target = if target == Target::Daisy && doc.metadata.nimas != Default::default() { Target::Nimas } else { target };
     DOCUMENT.with(|c| *c.borrow_mut() = Some(doc));
     let hwnd = ensure_dialog();
     unsafe {
