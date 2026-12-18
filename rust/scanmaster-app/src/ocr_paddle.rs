@@ -35,9 +35,9 @@
 //! detection step is script-agnostic, only recognition is per-language).
 //!
 //! **Chinese, Japanese, Kannada (added 2.78.0)**: Simplified Chinese, Traditional Chinese and
-//! Japanese all use the one official PP-OCRv5 mobile recognition model
-//! (`pp-ocrv5_mobile_rec.onnx`) with its own `ppocrv5_dict.txt` (18,383 characters; the model
-//! is documented upstream as covering Simplified/Traditional Chinese, Japanese and English).
+//! Japanese all use one model that reads all three plus English: PP-OCRv5 mobile
+//! (`pp-ocrv5_mobile_rec.onnx`, `ppocrv5_dict.txt`) until 2.79.0, PP-OCRv6 small
+//! (`pp-ocrv6_small_*`, see `V6_DET_FILE`) since 2.80.0, with the v5 files kept as an offline fallback.
 //! Kannada has only a PP-OCRv3 model upstream (`ka_pp-ocrv3_mobile_rec.onnx`), paired with
 //! PaddleOCR's `ka_dict.txt` from a fixed commit. Measured on rendered test pages, PaddleOCR
 //! beats Tesseract for Traditional Chinese and Japanese on scan-like images, ties on Simplified,
@@ -52,6 +52,8 @@ use oar_ocr::oarocr::OAROCRBuilder;
 use scanmaster_core::ocr::{OcrResult, OcrWord};
 
 const RELEASE_BASE: &str = "https://github.com/GreatV/oar-ocr/releases/download/v0.3.0";
+/// PP-OCRv6 (PaddleOCR 3.7.0, June 2026) ONNX files, mirrored by the same project's release v0.7.0.
+const RELEASE_BASE_V6: &str = "https://github.com/GreatV/oar-ocr/releases/download/v0.7.0";
 
 struct ModelSet {
     det_file: &'static str,
@@ -63,6 +65,27 @@ const DET_FILE: &str = "pp-ocrv5_mobile_det.onnx";
 const CJK_REC_FILE: &str = "pp-ocrv5_mobile_rec.onnx";
 const CJK_DICT_FILE: &str = "ppocrv5_dict.txt";
 
+/// PP-OCRv6 "small" tier: one detector and one recogniser for Chinese (both scripts), Japanese
+/// and English. Measured on the same test pages as the PP-OCRv5 models it replaces for these
+/// languages: equal or lower error on every page, and no slower (see the 2.80.0 notes).
+/// NOT used elsewhere: v6 does not cover Greek, Cyrillic, Korean, Arabic, the Indic scripts or
+/// Thai (measured 20-100% errors there), and for English and Latin it only tied (one character
+/// worse on one hard page), so those keep their PP-OCRv5 models. The "tiny" tier was rejected
+/// (Japanese 42-53% errors) and "medium" is 3-4 times slower for no measured gain.
+const V6_DET_FILE: &str = "pp-ocrv6_small_det.onnx";
+const V6_REC_FILE: &str = "pp-ocrv6_small_rec.onnx";
+const V6_DICT_FILE: &str = "ppocrv6_dict.txt";
+
+/// The PP-OCRv5 set that Chinese and Japanese used before 2.80.0. Still pinned and still read: it is
+/// the fallback when the v6 files cannot be downloaded and the v5 ones are already on disk.
+fn legacy_cjk_set() -> ModelSet {
+    ModelSet { det_file: DET_FILE, rec_file: CJK_REC_FILE, dict_file: CJK_DICT_FILE }
+}
+
+fn is_cjk_language(language: &str) -> bool {
+    matches!(language, "chinese" | "zh" | "zh-cn" | "ch" | "chinese_cht" | "zh-tw" | "zh-hant" | "japanese" | "ja" | "japan")
+}
+
 /// The Kannada character list is not in the oar-ocr release; it is PaddleOCR's own file, taken from
 /// a fixed commit of the official repository (Apache-2.0) and checked against the pinned hash.
 const PADDLE_REPO_RAW: &str = "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/8cce9b6fd7ccb50226d0c38f94054d81c29b8184/ppocr/utils/dict";
@@ -70,6 +93,7 @@ const PADDLE_REPO_RAW: &str = "https://raw.githubusercontent.com/PaddlePaddle/Pa
 fn download_url(filename: &str) -> String {
     match filename {
         "ka_dict.txt" => format!("{PADDLE_REPO_RAW}/ka_dict.txt"),
+        f if f.starts_with("pp-ocrv6_") || f.starts_with("ppocrv6_") => format!("{RELEASE_BASE_V6}/{f}"),
         _ => format!("{RELEASE_BASE}/{filename}"),
     }
 }
@@ -88,10 +112,11 @@ fn model_set_for(language: &str) -> Result<ModelSet, String> {
         "tamil" => ("ta_pp-ocrv5_mobile_rec.onnx", "ppocrv5_ta_dict.txt"),
         "telugu" => ("te_pp-ocrv5_mobile_rec.onnx", "ppocrv5_te_dict.txt"),
         "thai" => ("th_pp-ocrv5_mobile_rec.onnx", "ppocrv5_th_dict.txt"),
-        // One PP-OCRv5 model reads Simplified and Traditional Chinese, Japanese and English together.
-        "chinese" | "zh" | "zh-cn" | "ch" => (CJK_REC_FILE, CJK_DICT_FILE),
-        "chinese_cht" | "zh-tw" | "zh-hant" => (CJK_REC_FILE, CJK_DICT_FILE),
-        "japanese" | "ja" | "japan" => (CJK_REC_FILE, CJK_DICT_FILE),
+        // One PP-OCRv6 model reads Simplified and Traditional Chinese, Japanese and English together
+        // (it needs its own, matching detector as well).
+        l if is_cjk_language(l) => {
+            return Ok(ModelSet { det_file: V6_DET_FILE, rec_file: V6_REC_FILE, dict_file: V6_DICT_FILE });
+        }
         // PP-OCRv3 is the newest Kannada model that exists; Tesseract reads Kannada far better (see the help).
         "kannada" | "kn" | "ka" => ("ka_pp-ocrv3_mobile_rec.onnx", "ka_dict.txt"),
         other => {
@@ -130,6 +155,10 @@ const PINNED_FILES: &[(&str, &str, u64)] = &[
     // Chinese (Simplified and Traditional), Japanese, English: PP-OCRv5 mobile recognition + its 18,383-character list.
     ("pp-ocrv5_mobile_rec.onnx", "243a0f06d826761323e9045e9b113ab2c191c3aa50565585e628300b8eda0224", 16562373),
     ("ppocrv5_dict.txt", "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b", 74012),
+    // Chinese, Japanese (2.80.0): PP-OCRv6 small, from oar-ocr release v0.7.0 (PaddleOCR, Apache-2.0).
+    ("pp-ocrv6_small_det.onnx", "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e", 9880512),
+    ("pp-ocrv6_small_rec.onnx", "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634", 21159378),
+    ("ppocrv6_dict.txt", "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d", 74947),
     // Kannada: PP-OCRv3 (no newer one exists) + PaddleOCR's ka_dict.txt.
     ("ka_pp-ocrv3_mobile_rec.onnx", "e9592deee670c7ae3b21a7f6ad5d73f080628a30d8f00d26c668cfa3b493de04", 8993741),
     ("ka_dict.txt", "fad3f765943275eec2134a6fbc9b52785426641104d4e7db3a159dc73f341dde", 452),
@@ -239,10 +268,24 @@ pub(crate) fn model_is_cached(filename: &str) -> bool {
 fn ensure_models(language: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let set = model_set_for(language)?;
     let dir = cache_dir();
-    let det = ensure_cached(&dir, set.det_file)?;
-    let rec = ensure_cached(&dir, set.rec_file)?;
-    let dict = ensure_cached(&dir, set.dict_file)?;
-    Ok((det, rec, dict))
+    let fetch = |set: &ModelSet| -> Result<(PathBuf, PathBuf, PathBuf), String> {
+        Ok((ensure_cached(&dir, set.det_file)?, ensure_cached(&dir, set.rec_file)?, ensure_cached(&dir, set.dict_file)?))
+    };
+    match fetch(&set) {
+        Ok(paths) => Ok(paths),
+        // Chinese and Japanese worked with the PP-OCRv5 files before 2.80.0: if the new ones cannot be
+        // fetched (offline) but the old ones are there, keep reading rather than fail.
+        Err(e) if is_cjk_language(language) => {
+            let old = legacy_cjk_set();
+            if [old.det_file, old.rec_file, old.dict_file].iter().all(|f| is_intact(&dir.join(f), f, true)) {
+                scanmaster_core::logging::log_warn("Paddle", &format!("PP-OCRv6 files unavailable ({e}); using the PP-OCRv5 files already on disk"));
+                fetch(&old)
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Every language this port's PaddleOCR engine can actually recognize
@@ -398,7 +441,7 @@ mod tests {
     fn chinese_japanese_and_kannada_are_wired_with_a_paired_model_and_list() {
         for code in ["chinese", "chinese_cht", "japanese", "zh", "zh-TW", "ja", "japan"] {
             let set = model_set_for(&code.to_ascii_lowercase()).unwrap_or_else(|e| panic!("{code}: {e}"));
-            assert_eq!((set.rec_file, set.dict_file), ("pp-ocrv5_mobile_rec.onnx", "ppocrv5_dict.txt"), "{code}");
+            assert_eq!((set.det_file, set.rec_file, set.dict_file), ("pp-ocrv6_small_det.onnx", "pp-ocrv6_small_rec.onnx", "ppocrv6_dict.txt"), "{code}");
         }
         for code in ["kannada", "kn", "ka"] {
             let set = model_set_for(code).unwrap();
@@ -410,6 +453,71 @@ mod tests {
         }
         assert!(download_url("ka_dict.txt").contains("raw.githubusercontent.com/PaddlePaddle/PaddleOCR/8cce9b6f"));
         assert!(download_url("pp-ocrv5_mobile_rec.onnx").starts_with(RELEASE_BASE));
+        assert!(download_url("pp-ocrv6_small_rec.onnx").ends_with("/v0.7.0/pp-ocrv6_small_rec.onnx"));
+        assert!(download_url("ppocrv6_dict.txt").ends_with("/v0.7.0/ppocrv6_dict.txt"));
+    }
+
+    /// Every language except Chinese and Japanese must keep exactly the PP-OCRv5 (or v3 Kannada) files it
+    /// had before the 2.80.0 move to PP-OCRv6: v6 measured worse or no better there.
+    #[test]
+    fn only_chinese_and_japanese_moved_to_v6() {
+        for (code, _) in known_languages() {
+            let set = model_set_for(code).unwrap();
+            let v6 = set.rec_file.contains("ocrv6");
+            let cjk = matches!(*code, "chinese" | "chinese_cht" | "japanese");
+            assert_eq!(v6, cjk, "{code}");
+            assert_eq!(set.det_file.contains("ocrv6"), cjk, "{code} detector matches its recogniser");
+        }
+        let old = legacy_cjk_set();
+        assert_eq!((old.rec_file, old.dict_file), ("pp-ocrv5_mobile_rec.onnx", "ppocrv5_dict.txt"));
+        assert!(pinned(old.rec_file).is_some(), "the fallback files stay pinned");
+    }
+
+    /// The pinned v6 hashes are those of the files that were benchmarked.
+    #[test]
+    fn v6_files_are_pinned_to_the_benchmarked_hashes() {
+        assert_eq!(pinned("pp-ocrv6_small_det.onnx"), Some(("d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e", 9880512)));
+        assert_eq!(pinned("pp-ocrv6_small_rec.onnx"), Some(("5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634", 21159378)));
+        assert_eq!(pinned("ppocrv6_dict.txt"), Some(("b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d", 74947)));
+    }
+
+    fn cer(reference: &str, hypothesis: &str) -> f64 {
+        let strip = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<Vec<_>>();
+        let (a, b) = (strip(reference), strip(hypothesis));
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.iter().enumerate() {
+            let mut cur = vec![i + 1];
+            for (j, cb) in b.iter().enumerate() {
+                cur.push((prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + usize::from(ca != cb)));
+            }
+            prev = cur;
+        }
+        100.0 * prev[b.len()] as f64 / a.len().max(1) as f64
+    }
+
+    /// Real engine over the benchmark pages (folder in `SCANMASTER_OCR_BENCH_PAGES`, with `truth.json`):
+    /// Chinese and Japanese must read each page no worse than the PP-OCRv5 baseline measured before the
+    /// change (character error rate in %, with a little slack for rounding). Needs the network once.
+    #[test]
+    #[ignore]
+    fn cjk_accuracy_is_not_below_the_pp_ocrv5_baseline() {
+        let dir = std::path::PathBuf::from(std::env::var("SCANMASTER_OCR_BENCH_PAGES").expect("set SCANMASTER_OCR_BENCH_PAGES"));
+        let truth: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("truth.json")).unwrap()).unwrap();
+        // (language, page, PP-OCRv5 error % measured before the change)
+        let baseline = [
+            ("chinese", "chinese__clean.png", 0.0), ("chinese", "chinese__scan.png", 5.1), ("chinese", "chinese__hard.png", 2.5),
+            ("chinese_cht", "chinese_cht__clean.png", 0.0), ("chinese_cht", "chinese_cht__scan.png", 6.8), ("chinese_cht", "chinese_cht__hard.png", 16.0),
+            ("japanese", "japanese__clean.png", 0.0), ("japanese", "japanese__scan.png", 2.5), ("japanese", "japanese__hard.png", 5.1),
+        ];
+        for (language, page, v5_error) in baseline {
+            let reference: String = truth[page].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
+            let result = recognize(&std::fs::read(dir.join(page)).unwrap(), language).unwrap();
+            let hypothesis: String = result.words.iter().map(|w| w.text.as_str()).collect();
+            let error = cer(&reference, &hypothesis);
+            println!("[bench] {page}: {error:.1}% (v5 baseline {v5_error}%)");
+            assert!(error <= v5_error + 0.5, "{page}: {error:.1}% is worse than the v5 baseline {v5_error}%");
+            assert!(!result.words.is_empty() && result.words.iter().all(|w| w.bounds.2 > 0.0 && w.bounds.3 > 0.0));
+        }
     }
 
     /// Downloads the real models (hash-checked) and reads the rendered pages in the folder named by
