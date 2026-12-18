@@ -114,10 +114,12 @@ fn create_tabs_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     set_checked(hwnd, TAB_ID_ALIGN_LEFT, true);
 
     // Current tab stops
-    framework::control(hwnd, instance, &button_class, "Current tab stops", framework::GROUPBOX_STYLE, 12, 120, 374, 200, 0);
+    // The group box has no name a screen reader can give the list (it is named by the label just before it).
+    framework::control(hwnd, instance, &button_class, "", framework::GROUPBOX_STYLE, 12, 120, 374, 200, 0);
+    framework::control(hwnd, instance, &framework::to_wide("STATIC"), "Current tab stops:", 0, 20, 136, 358, 16, 0);
     framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
-        20, 140, 358, 170, TAB_ID_STOP_LIST);
+        20, 154, 358, 156, TAB_ID_STOP_LIST);
 
     // Clear All
     framework::control(hwnd, instance, &button_class, "Clear &All", framework::PUSHBUTTON_STYLE, 12, 330, 80, 24, TAB_ID_CLEAR_ALL_BTN);

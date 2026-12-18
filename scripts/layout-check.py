@@ -282,6 +282,41 @@ def inside(inner, outer, slack=0):
     return inner[0] >= outer[0] - slack and inner[1] >= outer[1] - slack and inner[2] <= outer[2] + slack and inner[3] <= outer[3] + slack
 
 
+def check_names(hwnd):
+    """What a screen reader needs from a classic dialog: each input control is named by the text of the
+    visible static label just before it in tab order, and Tab visits the controls in reading order."""
+    problems = []
+    inputs = {"edit", "combobox", "listbox", "syslistview32", "systreeview32", "msctls_trackbar32", "sysdatetimepick32", "comboboxex32"}
+    skip = {"msctls_updown32", "msctls_statusbar32", "tooltips_class32"}
+    previous = None  # the last visible sibling in tab order
+    last_tab = None
+    for child in children(hwnd):
+        style = GetWindowLongW(child, GWL_STYLE) & 0xFFFFFFFF
+        if not style & WS_VISIBLE:
+            continue
+        cls = class_of(child)
+        low = cls.lower()
+        if low in skip or low.startswith("richedit"):
+            if low.startswith("richedit"):
+                pass
+            else:
+                continue
+        rect = window_rect(child)
+        if rect[2] - rect[0] <= 0 or rect[3] - rect[1] <= 0:
+            continue
+        if low in inputs or low.startswith("richedit"):
+            labelled = previous is not None and class_of(previous).lower() == "static" and text_of(previous).strip() != "" and (GetWindowLongW(previous, GWL_STYLE) & 0x1F) not in (3, 14)
+            if not labelled:
+                what = text_of(previous)[:30] if previous is not None else None
+                problems.append(f"a11y: {cls} at {rect[:2]} has no label before it (before it: {class_of(previous) if previous is not None else 'nothing'} {what!r})")
+        if style & 0x10000 and low != "static":  # WS_TABSTOP
+            if last_tab is not None and rect[1] < last_tab[1] - 20 and rect[0] < last_tab[0] + 5:
+                problems.append(f"a11y: Tab goes up from {class_of(last_tab_h)} {text_of(last_tab_h)[:25]!r} to {cls} {text_of(child)[:25]!r}")
+            last_tab, last_tab_h = rect, child
+        previous = child
+    return problems
+
+
 def check_window(measure, hwnd, work, dpi, skip_classes=()):
     problems = []
     style = GetWindowLongW(hwnd, GWL_STYLE) & 0xFFFFFFFF
@@ -576,7 +611,7 @@ class Report:
         self.entries = []
 
     def add(self, hwnd, name):
-        problems = check_window(self.measure, hwnd, self.args.work, self.args.dpi_value)
+        problems = check_window(self.measure, hwnd, self.args.work, self.args.dpi_value) + check_names(hwnd)
         shot = f"{safe_name(name)}.png"
         snapshot(hwnd, os.path.join(self.args.out, shot))
         entry = {"name": name, "title": text_of(hwnd), "size": window_rect(hwnd), "problems": problems, "shot": shot}

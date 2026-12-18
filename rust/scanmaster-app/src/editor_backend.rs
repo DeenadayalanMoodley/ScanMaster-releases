@@ -785,6 +785,12 @@ impl TableCommand {
         }
     }
 
+    /// Whether the editor's answer means the command was carried out. Turning the header row off answers -6,
+    /// which used to be taken for a refusal and said "Not in a table".
+    pub(crate) fn succeeded(self, result: i32) -> bool {
+        result > 0 || (self == TableCommand::HeaderRow && result == -6)
+    }
+
     fn is_cell_delete(self) -> bool {
         matches!(self, TableCommand::DeleteCellsLeft | TableCommand::DeleteCellsUp)
     }
@@ -3006,6 +3012,9 @@ mod table_command_tests {
         assert_eq!(said(TableCommand::AlignBottomRight, 4, cell(1, 0, 1, "")), "4 cells aligned bottom right.");
         assert_eq!(said(TableCommand::HeaderRow, 1, cell(1, 0, 1, "")), "Header row on: the first 1 row is the column headers.");
         assert_eq!(said(TableCommand::HeaderRow, -6, cell(1, 0, 0, "")), "Header row off.");
+        // Off is answered with -6: that is a success, not a refusal to say "Not in a table" about.
+        assert!(TableCommand::HeaderRow.succeeded(-6) && TableCommand::HeaderRow.succeeded(1));
+        assert!(!TableCommand::HeaderRow.succeeded(0) && !TableCommand::Sort.succeeded(-6));
     }
 
     #[test]

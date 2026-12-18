@@ -42,6 +42,9 @@ const SPEED_LABEL: i32 = 9;
 const SPEED: i32 = 10;
 const SPEED_VALUE: i32 = 11;
 const TEST: i32 = 12;
+/// The label of the account details box (IDs outside the sections' ranges, listed with each page in preferences.rs).
+pub(crate) const INFO_LABEL_CLOUD: i32 = 5110;
+pub(crate) const INFO_LABEL_AI: i32 = 5111;
 /// Number of IDs a section uses.
 pub(crate) const ID_COUNT: i32 = 13;
 
@@ -126,7 +129,9 @@ pub(crate) fn create(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE
     framework::control(hwnd, instance, &button_class, "Price l&ist…", framework::PUSHBUTTON_STYLE, x + 222, y, 90, 24, b + PRICES);
     framework::control(hwnd, instance, &button_class, "Test co&nnection", framework::PUSHBUTTON_STYLE, x + 318, y, 130, 24, b + TEST);
     let y = y + 30;
-    framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_READONLY_STYLE, x, y, 470, 92, b + INFO);
+    // The label is what a screen reader names the box by; it comes just before it.
+    framework::control(hwnd, instance, &static_class, "Account &details:", 0, x, y, 470, 16, if section == Section::Ai { INFO_LABEL_AI } else { INFO_LABEL_CLOUD });
+    framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_READONLY_STYLE, x, y + 16, 470, 76, b + INFO);
     let y = y + 100;
     framework::control(hwnd, instance, &static_class, "Limi&t per minute:", 0, x, y + 3, 100, 18, b + LIMIT_LABEL);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE | 0x2000 /* ES_NUMBER */, x + 105, y, 60, 22, b + LIMIT);

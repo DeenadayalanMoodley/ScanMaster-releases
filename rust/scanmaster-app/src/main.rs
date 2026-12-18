@@ -3901,6 +3901,10 @@ const FILE_TYPES: &[(&str, &[&str])] = &[
     (DAISY202_TYPE, &["ncc.html"]),
 ];
 
+/// Types that can be opened but not written. The Save As list leaves them out: offering them only led to
+/// "export is not supported" after the name was typed.
+const IMPORT_ONLY_LABELS: &[&str] = &["Kindle Books", "CHM Help Files", "Legacy Word Documents", "PowerPoint Presentations", "Excel Workbooks"];
+
 thread_local! {
     /// The file type picked in the last Save As dialog (its list entry's label), taken by the save that follows.
     static SAVE_FILE_TYPE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
@@ -3916,7 +3920,7 @@ fn file_dialog_filter(save: bool) -> String {
         let all: Vec<&str> = FILE_TYPES.iter().chain(OPEN_ONLY_TYPES).flat_map(|(_, exts)| exts.iter().copied()).collect();
         filter.push_str(&format!("All Supported Files {} ", patterns(&all)));
     }
-    for (label, exts) in FILE_TYPES {
+    for (label, exts) in FILE_TYPES.iter().filter(|(label, _)| !save || !IMPORT_ONLY_LABELS.contains(label)) {
         // Saving to .zip writes a web page with its images, so say so there.
         let label = if save && *label == "ZIP Archives" { "Web Page with Images" } else { label };
         filter.push_str(&format!("{label} ({}) {} ", patterns(exts).replace(';', "; "), patterns(exts)));
@@ -4008,7 +4012,10 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     }
     let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
     if save {
-        let picked = (ofn.nFilterIndex as usize).checked_sub(1).and_then(|i| FILE_TYPES.get(i)).map(|(label, _)| *label);
+        let picked = (ofn.nFilterIndex as usize)
+            .checked_sub(1)
+            .and_then(|i| FILE_TYPES.iter().filter(|(label, _)| !IMPORT_ONLY_LABELS.contains(label)).nth(i))
+            .map(|(label, _)| *label);
         SAVE_FILE_TYPE.with(|c| c.set(picked));
     }
     Some(std::path::PathBuf::from(String::from_utf16_lossy(&file_buf[..len])))
@@ -6067,6 +6074,14 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
     // and write on a background thread, same delayed/indeterminate progress
     // dialog `open_document_at_path` already uses, so nothing about saving
     // a large document can block the UI thread the way it used to.
+    // A document opened from a file is titled with that file's name unless the file said otherwise; a
+    // Markdown copy under another name must not turn that into a title in front matter.
+    if format == FileFormat::Markdown && doc.metadata.author.trim().is_empty() {
+        let opened = with_active_tab(|t| t.file_path.clone()).flatten();
+        if opened.as_deref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()) == Some(doc.metadata.title.as_str()) {
+            doc.metadata.title.clear();
+        }
+    }
     let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
     let cancel_flag = dialogs::pdf_progress::show_pdf_progress_dialog_delayed(hwnd, "Saving File", &label, "Saving", 400);
     let _ = cancel_flag; // no chunked checkpoint to cancel mid-encode; Cancel is disabled in indeterminate mode.
@@ -6374,7 +6389,7 @@ fn do_table_command(command: editor_backend::TableCommand) {
         let before = editor.table_cell_at(editor.selection().start);
         let result = editor.table_command(command);
         // -5: the whole table was deleted.
-        let Some(before) = before.filter(|_| result > 0 || result == -5) else {
+        let Some(before) = before.filter(|_| command.succeeded(result) || result == -5) else {
             return command.refusal(result).to_string();
         };
         if command.changes_the_table() {
@@ -6475,7 +6490,7 @@ fn do_table_with_choices(hwnd: HWND, command: editor_backend::TableCommand) {
     let said = with_active_editor(|editor| {
         let before = editor.table_cell_at(editor.selection().start);
         let result = editor.table_action(command, a, b);
-        if result <= 0 {
+        if !command.succeeded(result) {
             return command.refusal(result).to_string();
         }
         if command.changes_the_table() {
@@ -8747,6 +8762,16 @@ fn save_markdown(doc: &scanmaster_core::Document, path: &std::path::Path, backup
             // Something is there; what cannot be read is left alone too.
             _ => Some(std::fs::read(&file).unwrap_or_default()),
         }
+    };
+    // A Markdown file has a title in front matter only when its author wrote one: the name of the file
+    // is what a document without a title is given, and writing that back would add lines nobody typed.
+    let mut untitled;
+    let doc = if doc.metadata.author.trim().is_empty() && path.file_stem().and_then(|s| s.to_str()) == Some(doc.metadata.title.as_str()) {
+        untitled = doc.clone();
+        untitled.metadata.title.clear();
+        &untitled
+    } else {
+        doc
     };
     let (text, pictures) = scanmaster_core::markdown::export_markdown_with_pictures(doc, &folder, &existing);
     let mut total = text.len();
@@ -12878,6 +12903,37 @@ mod file_dialog_filter_tests {
         assert!(all.split(';').any(|p| p == "*.smdx"));
         assert!(entries.contains(&"All Files (*.*)"));
         assert!(open.ends_with("\0\0"));
+    }
+
+    #[test]
+    fn markdown_saved_without_a_title_of_the_authors_own_gets_no_front_matter() {
+        let dir = std::env::temp_dir().join(format!("sm-md-front-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doc = scanmaster_core::Document::default();
+        doc.metadata.title = "README".to_string(); // what opening README.md gives it
+        let para = scanmaster_core::Block { block_kind: scanmaster_core::BlockType::Paragraph, runs: vec![scanmaster_core::Run { text: "Hello".into(), ..Default::default() }], ..Default::default() };
+        doc.pages.push(scanmaster_core::Page { number: 1, blocks: vec![para], ..Default::default() });
+        let plain = dir.join("README.md");
+        save_markdown(&doc, &plain, false).unwrap();
+        assert!(!std::fs::read_to_string(&plain).unwrap().starts_with("---"), "front matter was added");
+        // A title that is not the file's name is the author's: kept.
+        let other = dir.join("notes.md");
+        save_markdown(&doc, &other, false).unwrap();
+        assert!(std::fs::read_to_string(&other).unwrap().starts_with("---\ntitle: \"README\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_as_offers_only_formats_that_can_be_written() {
+        let save = file_dialog_filter(true);
+        for label in IMPORT_ONLY_LABELS {
+            assert!(!save.contains(label), "{label} can only be opened, but Save As offers it");
+        }
+        for label in ["Word Documents", "EPUB Files", "OpenDocument Text", "PDF Files", DAISY3_TYPE, NIMAS_TYPE, DAISY202_TYPE] {
+            assert!(save.contains(label), "{label} is missing from Save As");
+        }
+        // The Open dialog still lists them.
+        assert!(file_dialog_filter(false).contains("Legacy Word Documents"));
     }
 
     #[test]

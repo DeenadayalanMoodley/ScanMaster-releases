@@ -168,10 +168,11 @@ fn create_about_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINST
         let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), None);
     }
 
+    framework::control(hwnd, instance, &static_class, "Te&xt of the section:", 0, 12, 66, 590, 18, 0);
     framework::control(
         hwnd, instance, &edit_class, &about_text(),
         framework::MULTILINE_READONLY_STYLE | windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0,
-        12, 72, 590, 400, ABOUT_ID_TEXT,
+        12, 86, 590, 388, ABOUT_ID_TEXT,
     );
     let _ = unsafe { GetDlgItem(Some(hwnd), ABOUT_ID_TEXT) };
 

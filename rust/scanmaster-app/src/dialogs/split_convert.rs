@@ -238,7 +238,8 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
 
     // Preview button + list
     framework::control(hwnd, instance, &button_class, "&Preview", framework::PUSHBUTTON_STYLE, 12, 130, 100, 24, ID_PREVIEW_BTN);
-    let list = create_list(hwnd, instance, 12, 162, 602, 220, ID_PREVIEW_LIST);
+    framework::control(hwnd, instance, &static_class, "Files that will be made (press Preview):", 0, 12, 160, 602, 18, 0);
+    let list = create_list(hwnd, instance, 12, 180, 602, 202, ID_PREVIEW_LIST);
     lv_add_column(list, 0, "#", 40);
     lv_add_column(list, 1, "Title", 340);
     lv_add_column(list, 2, "Blocks", 90);

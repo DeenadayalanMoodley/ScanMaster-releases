@@ -41,6 +41,8 @@ thread_local! {
     /// Which fields are text, and what OK read from each (numbers and lists as text too).
     static TEXT_FIELDS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
     static TEXT_RESULT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The label of each field, for saying which number was not accepted.
+    static LABELS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Like `show_form`, for a form with text fields: every field's answer as text
@@ -67,6 +69,14 @@ pub(crate) fn show_form(owner: HWND, title: &str, fields: &[FormField]) -> Optio
             .collect()
     });
     TEXT_FIELDS.with(|c| *c.borrow_mut() = fields.iter().map(|f| matches!(f, FormField::Text { .. })).collect());
+    LABELS.with(|c| {
+        *c.borrow_mut() = fields
+            .iter()
+            .map(|f| match f {
+                FormField::Number { label, .. } | FormField::Choice { label, .. } | FormField::Text { label, .. } => *label,
+            })
+            .collect()
+    });
     let instance = framework::module_handle();
     register_class(instance);
     let class_w = framework::to_wide(WINDOW_CLASS_NAME);
@@ -177,7 +187,46 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE, 
     framework::control(hwnd, instance, &button_class, "&Cancel", framework::PUSHBUTTON_STYLE, 296, y + 8, 80, 24, CANCEL_ID);
 }
 
+/// The label as it reads in a sentence: no accelerator mark, no colon.
+fn plain_label(label: &str) -> String {
+    label.replace('&', "").trim_end_matches(':').to_string()
+}
+
+/// Says what is wrong with a number box (not a number, or outside its range) and puts the focus there;
+/// the form stays open. Before this, a wrong number was quietly replaced by the box's old value.
+fn refuse_bad_number(hwnd: HWND) -> bool {
+    let is_text = TEXT_FIELDS.with(|c| c.borrow().clone());
+    let bad = FIELDS.with(|c| {
+        c.borrow().iter().enumerate().find_map(|(i, &(_, min, max, list))| {
+            if list || is_text.get(i).copied().unwrap_or(false) {
+                return None;
+            }
+            let child = unsafe { GetDlgItem(Some(hwnd), FIRST_FIELD_ID + i as i32) }.ok()?;
+            let ok = framework::get_control_text(child).trim().parse::<i32>().is_ok_and(|v| v >= min && v <= max);
+            (!ok).then_some((i, min, max))
+        })
+    });
+    let Some((i, min, max)) = bad else { return false };
+    let label = LABELS.with(|c| c.borrow().get(i).map(|l| plain_label(l)).unwrap_or_default());
+    let text = framework::to_wide(&format!("{label} must be a whole number from {min} to {max}."));
+    let title = framework::to_wide("Check the number");
+    framework::focus_control(hwnd, FIRST_FIELD_ID + i as i32);
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            Some(hwnd),
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+        );
+    }
+    framework::focus_control(hwnd, FIRST_FIELD_ID + i as i32);
+    true
+}
+
 fn do_ok(hwnd: HWND) {
+    if refuse_bad_number(hwnd) {
+        return;
+    }
     let is_text = TEXT_FIELDS.with(|c| c.borrow().clone());
     let mut texts: Vec<String> = Vec::new();
     let answers = FIELDS.with(|c| {

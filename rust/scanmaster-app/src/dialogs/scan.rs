@@ -235,12 +235,6 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     populate_combo(mode_combo, &["Single Page", "ADF (Multi-page)", "Manual", "Timed"]);
     set_combo_sel(hwnd, SCAN_ID_MODE_COMBO, 0); // Single
 
-    // Timed seconds
-    framework::control(hwnd, instance, &static_class, "&Countdown (s):", 0, 330, 132, 100, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "5",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0,
-        434, 130, 40, 20, SCAN_ID_TIMED_SECONDS_EDIT);
-
     // OCR engine
     // Real layout bug fixed: both OCR labels were too narrow for their own
     // text ("OCR &engine:"/"OCR &language:" both clipped to just "OCR"),
@@ -260,6 +254,13 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002 /* CBS_DROPDOWN */,
         340, 98, 80, 200, SCAN_ID_OCR_LANG_COMBO);
     repopulate_lang_combo(hwnd, "Windows OCR");
+
+    // Created after the OCR boxes above it: Tab follows the order of creation, and this one sits lower on the page.
+    // Timed seconds
+    framework::control(hwnd, instance, &static_class, "&Countdown (s):", 0, 330, 132, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "5",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0,
+        434, 130, 40, 20, SCAN_ID_TIMED_SECONDS_EDIT);
 
     // Insert position
     framework::control(hwnd, instance, &static_class, "&Insert:", 0, 12, 130, 50, 18, 0);

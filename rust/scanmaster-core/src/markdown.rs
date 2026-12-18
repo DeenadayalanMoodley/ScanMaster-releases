@@ -527,7 +527,7 @@ fn append_table(out: &mut String, b: &Block) {
     };
     let cols = rows[0].len();
 
-    append_table_row(out, &rows[0]);
+    append_table_row(out, &rows[0], true);
     out.push('|');
     for _ in 0..cols {
         out.push_str(" --- |");
@@ -535,17 +535,24 @@ fn append_table(out: &mut String, b: &Block) {
     out.push('\n');
 
     for row in &rows[1..] {
-        append_table_row(out, row);
+        append_table_row(out, row, false);
     }
     out.push('\n');
 }
 
-fn append_table_row(out: &mut String, cells: &[Vec<Block>]) {
+/// `header`: the editor shows header cells in bold, so their runs are bold; Markdown headers are bold already,
+/// and the stars would be read out ("star star Name star star") and come back as bold text.
+fn append_table_row(out: &mut String, cells: &[Vec<Block>], header: bool) {
     out.push('|');
     for cell in cells {
         let mut cell_text = String::new();
         for cb in cell {
-            append_inline(&mut cell_text, &cb.runs);
+            if header && cb.runs.iter().any(|r| r.bold) {
+                let plain: Vec<Run> = cb.runs.iter().map(|r| Run { bold: false, ..r.clone() }).collect();
+                append_inline(&mut cell_text, &plain);
+            } else {
+                append_inline(&mut cell_text, &cb.runs);
+            }
         }
         out.push(' ');
         out.push_str(&cell_text.replace('|', "\\|").replace('\n', " "));
@@ -850,6 +857,24 @@ mod tests {
         };
         let md = export_markdown(&doc);
         assert_eq!(md, "| H1 | H2 |\n| --- | --- |\n| R1C1 | R1C2 |\n\n");
+    }
+
+    #[test]
+    fn header_cells_are_not_wrapped_in_bold_stars() {
+        let cell = |text: &str, bold: bool| vec![Block { runs: vec![Run { text: text.to_string(), bold, ..Default::default() }], ..Default::default() }];
+        let doc = Document {
+            pages: vec![Page {
+                blocks: vec![Block {
+                    block_kind: BlockType::Table,
+                    table_rows: Some(vec![vec![cell("Name", true), cell("Age", true)], vec![cell("Ann", false), cell("31", true)]]),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Only the header row loses its bold; a bold word in the body is the author's.
+        assert_eq!(export_markdown(&doc), "| Name | Age |\n| --- | --- |\n| Ann | **31** |\n\n");
     }
 
     #[test]
