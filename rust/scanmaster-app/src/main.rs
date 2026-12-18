@@ -242,6 +242,12 @@ const ID_VIEW_TEMPLATE_DEFAULT: usize = 1215;
 const ID_VIEW_TEMPLATE_LOW_VISION: usize = 1216;
 const ID_VIEW_TEMPLATE_DYSLEXIA: usize = 1217;
 const ID_VIEW_TWO_PAGES: usize = 1225;
+// The page picture's own zoom (View > Picture ...) and its divider.
+const ID_VIEW_PICTURE_FIT_PAGE: usize = 1226;
+const ID_VIEW_PICTURE_FIT_WIDTH: usize = 1227;
+const ID_VIEW_PICTURE_ZOOM_IN: usize = 1228;
+const ID_VIEW_PICTURE_ZOOM_OUT: usize = 1229;
+const ID_VIEW_PICTURE_SPLIT: usize = 1230;
 const ID_VIEW_TEMPLATE_HIGH_CONTRAST: usize = 1218;
 const ID_VIEW_TEMPLATE_SCREEN_READER: usize = 1219;
 const ID_VIEW_NEXT_DOCUMENT: usize = 1220;
@@ -623,6 +629,13 @@ thread_local! {
     /// editor column) - this matches that shape, not a lesser subset of it.
     static PAGE_IMAGE_PANEL: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static PAGE_VIEW_MODE: std::cell::Cell<PageViewMode> = const { std::cell::Cell::new(PageViewMode::TextOnly) };
+    /// The page viewer's share of the width beside the text in Both view (percent), set by its divider.
+    static PAGE_VIEWER_PCT: std::cell::Cell<i32> = const { std::cell::Cell::new(page_viewer::DEFAULT_WIDTH_PCT) };
+    /// The user chose a view (View > Text Only, Image Only or Both, or the viewer's Hide picture button):
+    /// from then on the viewer no longer shows or hides itself when a document with scanned pages is shown.
+    static PAGE_VIEW_CHOSEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The viewer was shown by the program (a scanned document), not chosen.
+    static PAGE_VIEW_AUTO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// View > Two Pages Side by Side: the page viewer shows the current
     /// page and the next one.
     static TWO_PAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1859,6 +1872,12 @@ fn create_page_image_panel(hwnd_parent: HWND, instance: windows::Win32::Foundati
             last: ID_PAGES_LAST,
             go_to: ID_EDIT_GOTO_PAGE,
             two_pages: ID_VIEW_TWO_PAGES,
+            fit_page: ID_VIEW_PICTURE_FIT_PAGE,
+            fit_width: ID_VIEW_PICTURE_FIT_WIDTH,
+            zoom_in: ID_VIEW_PICTURE_ZOOM_IN,
+            zoom_out: ID_VIEW_PICTURE_ZOOM_OUT,
+            hide: ID_VIEW_TEXT_ONLY,
+            split_changed: ID_VIEW_PICTURE_SPLIT,
         },
     )
 }
@@ -1929,7 +1948,7 @@ fn page_image_panel_width(available: i32) -> i32 {
     match PAGE_VIEW_MODE.with(std::cell::Cell::get) {
         PageViewMode::TextOnly => 0,
         PageViewMode::ImageOnly => available.max(0),
-        PageViewMode::Both => (available * 2 / 5).max(PAGE_IMAGE_PANEL_WIDTH.min(available / 2)).min(available.max(0)),
+        PageViewMode::Both => page_viewer::width_for(available, PAGE_VIEWER_PCT.with(std::cell::Cell::get)).max(PAGE_IMAGE_PANEL_WIDTH.min(available / 2)).min(available.max(0)),
     }
 }
 
@@ -2337,6 +2356,10 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(view_menu, ID_VIEW_IMAGE_ONLY, "&Image Only");
         append_str(view_menu, ID_VIEW_BOTH, "Bot&h");
         append_str(view_menu, ID_VIEW_TWO_PAGES, "T&wo Pages Side by Side");
+        append_str(view_menu, ID_VIEW_PICTURE_FIT_PAGE, "Picture: Fit &Page");
+        append_str(view_menu, ID_VIEW_PICTURE_FIT_WIDTH, "Picture: Fit Wi&dth");
+        append_str(view_menu, ID_VIEW_PICTURE_ZOOM_IN, "Picture: Zoom I&n");
+        append_str(view_menu, ID_VIEW_PICTURE_ZOOM_OUT, "Picture: Zoom Ou&t");
         // Real gap fixed (user-reported): these three were plain
         // MF_CHECKED checkmarks - functionally mutually-exclusive
         // already (only one ever got MF_CHECKED, in `set_page_view_mode`),
@@ -2709,6 +2732,8 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("view.status_bar", ID_VIEW_STATUS_BAR), ("view.sidebar", ID_VIEW_PAGE_SIDEBAR),
     ("view.continuous", ID_VIEW_CONTINUOUS), ("view.text_only", ID_VIEW_TEXT_ONLY),
     ("view.image_only", ID_VIEW_IMAGE_ONLY), ("view.both", ID_VIEW_BOTH), ("view.two_pages", ID_VIEW_TWO_PAGES),
+    ("view.picture_fit_page", ID_VIEW_PICTURE_FIT_PAGE), ("view.picture_fit_width", ID_VIEW_PICTURE_FIT_WIDTH),
+    ("view.picture_zoom_in", ID_VIEW_PICTURE_ZOOM_IN), ("view.picture_zoom_out", ID_VIEW_PICTURE_ZOOM_OUT),
     ("view.navigation", ID_VIEW_NAVIGATION),
     ("view.template.default", ID_VIEW_TEMPLATE_DEFAULT),
     ("view.template.low_vision", ID_VIEW_TEMPLATE_LOW_VISION),
@@ -10124,9 +10149,14 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             // Already in continuous mode — no-op (the editor is always continuous)
             println!("[scanmaster-app] View > Continuous: already in continuous mode");
         }
-        ID_VIEW_TEXT_ONLY => set_page_view_mode(hwnd, PageViewMode::TextOnly),
-        ID_VIEW_IMAGE_ONLY => set_page_view_mode(hwnd, PageViewMode::ImageOnly),
-        ID_VIEW_BOTH => set_page_view_mode(hwnd, PageViewMode::Both),
+        ID_VIEW_TEXT_ONLY => choose_page_view_mode(hwnd, PageViewMode::TextOnly),
+        ID_VIEW_IMAGE_ONLY => choose_page_view_mode(hwnd, PageViewMode::ImageOnly),
+        ID_VIEW_BOTH => choose_page_view_mode(hwnd, PageViewMode::Both),
+        ID_VIEW_PICTURE_FIT_PAGE => picture_zoom(hwnd, PictureZoom::FitPage),
+        ID_VIEW_PICTURE_FIT_WIDTH => picture_zoom(hwnd, PictureZoom::FitWidth),
+        ID_VIEW_PICTURE_ZOOM_IN => picture_zoom(hwnd, PictureZoom::In),
+        ID_VIEW_PICTURE_ZOOM_OUT => picture_zoom(hwnd, PictureZoom::Out),
+        ID_VIEW_PICTURE_SPLIT => picture_split_changed(hwnd),
         ID_VIEW_TWO_PAGES => toggle_two_pages(hwnd),
 
         // Browse mode toggle - real gap closed, direct port of C#
@@ -10717,7 +10747,13 @@ fn apply_saved_view_settings(hwnd: HWND, bridge: Option<&Arc<richedit_bridge::Ri
         Some("both") => PageViewMode::Both,
         _ => PageViewMode::TextOnly,
     };
-    set_page_view_mode(hwnd, saved_mode);
+    // A saved Image Only or Both was chosen by the user; a saved Text Only is also what older versions
+    // wrote at every start, so it is not taken as a choice (a scanned document shows its pictures once).
+    PAGE_VIEW_CHOSEN.with(|c| c.set(db.get_setting_bool("prefs.page_view_chosen", false) || saved_mode != PageViewMode::TextOnly));
+    if let Some(pct) = db.get_setting("prefs.page_viewer_width_pct").and_then(|v| v.trim().parse::<i32>().ok()) {
+        PAGE_VIEWER_PCT.with(|c| c.set(pct.clamp(page_viewer::MIN_WIDTH_PCT, page_viewer::MAX_WIDTH_PCT)));
+    }
+    set_page_view_mode_inner(hwnd, saved_mode, false);
     set_two_pages(hwnd, db.get_setting_bool("prefs.page_view_two_pages", false));
 
     apply_lines_per_scroll();
@@ -10937,7 +10973,117 @@ fn toggle_styles_pane() {
 /// the checkmarks are mutually exclusive (only the active mode's item is
 /// checked) rather than independent.
 fn set_page_view_mode(hwnd: HWND, mode: PageViewMode) {
+    set_page_view_mode_inner(hwnd, mode, true);
+}
+
+/// The user's own choice (the View menu or the viewer's Hide picture button): kept, and from now on
+/// the viewer stays as chosen.
+fn choose_page_view_mode(hwnd: HWND, mode: PageViewMode) {
+    PAGE_VIEW_CHOSEN.with(|c| c.set(true));
+    PAGE_VIEW_AUTO.with(|c| c.set(false));
+    if let Some(db) = preferences_db_for_dialogs() {
+        let _ = db.set_setting_bool("prefs.page_view_chosen", true);
+    }
+    set_page_view_mode_inner(hwnd, mode, true);
+    announce_for_screen_reader(match mode {
+        PageViewMode::TextOnly => "Text only.",
+        PageViewMode::ImageOnly => "Page picture only.",
+        PageViewMode::Both => "Text and page picture side by side.",
+    }.to_string());
+}
+
+/// Whether the active document has a scanned picture for any of its pages.
+fn active_document_has_page_images() -> bool {
+    with_active_tab(|t| t.document.as_ref().is_some_and(|d| d.pages.iter().any(|p| p.image_path.as_ref().is_some_and(|k| d.image_data.contains_key(k))))).unwrap_or(false)
+}
+
+/// A document with scanned pages shows its pictures beside the text, unless the user chose otherwise;
+/// one without any takes the viewer away again if the program was the one that showed it.
+fn auto_page_view(hwnd: HWND) {
+    if PAGE_VIEW_CHOSEN.with(std::cell::Cell::get) {
+        return;
+    }
+    let has = active_document_has_page_images();
+    let mode = PAGE_VIEW_MODE.with(std::cell::Cell::get);
+    if has && mode == PageViewMode::TextOnly {
+        PAGE_VIEW_AUTO.with(|c| c.set(true));
+        set_page_view_mode_inner(hwnd, PageViewMode::Both, false);
+    } else if !has && mode == PageViewMode::Both && PAGE_VIEW_AUTO.with(std::cell::Cell::get) {
+        set_page_view_mode_inner(hwnd, PageViewMode::TextOnly, false);
+    }
+}
+
+enum PictureZoom {
+    FitPage,
+    FitWidth,
+    In,
+    Out,
+}
+
+/// View > Picture: Fit Page / Fit Width / Zoom In / Zoom Out, and the viewer's buttons.
+fn picture_zoom(hwnd: HWND, what: PictureZoom) {
+    let _ = hwnd;
+    let Some(panel) = PAGE_IMAGE_PANEL.with(|c| *c.borrow()) else { return };
+    if PAGE_VIEW_MODE.with(std::cell::Cell::get) == PageViewMode::TextOnly {
+        announce_for_screen_reader("The page picture is hidden. Choose View, Both, to show it.".to_string());
+        return;
+    }
+    let said = match what {
+        PictureZoom::FitPage => {
+            page_viewer::set_zoom(panel, page_viewer::Zoom::FitPage);
+            "Picture fits the page.".to_string()
+        }
+        PictureZoom::FitWidth => {
+            page_viewer::set_zoom(panel, page_viewer::Zoom::FitWidth);
+            "Picture fits the width.".to_string()
+        }
+        PictureZoom::In => page_viewer::zoom_step(panel, true),
+        PictureZoom::Out => page_viewer::zoom_step(panel, false),
+    };
+    announce_for_screen_reader(said);
+}
+
+/// The width the text and the page viewer share (everything but the outline and styles panes).
+fn page_viewer_shared_width(hwnd: HWND) -> i32 {
+    let mut client = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client);
+    }
+    let w = client.right - client.left;
+    (w - outline_pane_width(hwnd, w) - styles_panel_width(hwnd, w)).max(0)
+}
+
+/// The viewer's divider was dragged or moved with the arrow keys.
+fn picture_split_changed(hwnd: HWND) {
+    use page_viewer::SplitRequest;
+    let Some(request) = page_viewer::take_split_request() else { return };
+    if PAGE_VIEW_MODE.with(std::cell::Cell::get) != PageViewMode::Both {
+        return;
+    }
+    let current = PAGE_VIEWER_PCT.with(std::cell::Cell::get);
+    let wanted = match request {
+        SplitRequest::Width(px) => page_viewer::pct_for(page_viewer_shared_width(hwnd), px),
+        SplitRequest::Step(d) => (current + d).clamp(page_viewer::MIN_WIDTH_PCT, page_viewer::MAX_WIDTH_PCT),
+        SplitRequest::Reset => page_viewer::DEFAULT_WIDTH_PCT,
+    };
+    if wanted == current {
+        return;
+    }
+    PAGE_VIEWER_PCT.with(|c| c.set(wanted));
+    reflow_layout(hwnd);
+    if let Some(db) = preferences_db_for_dialogs() {
+        let _ = db.set_setting("prefs.page_viewer_width_pct", &wanted.to_string());
+    }
+    if !matches!(request, SplitRequest::Width(_)) {
+        announce_for_screen_reader(format!("Page picture takes {wanted} percent of the width."));
+    }
+}
+
+fn set_page_view_mode_inner(hwnd: HWND, mode: PageViewMode, persist: bool) {
     PAGE_VIEW_MODE.with(|c| c.set(mode));
+    if let Some(panel) = PAGE_IMAGE_PANEL.with(|c| *c.borrow()) {
+        page_viewer::set_splittable(panel, mode == PageViewMode::Both);
+    }
 
     PAGE_IMAGE_PANEL.with(|cell| {
         if let Some(panel) = *cell.borrow() {
@@ -10983,8 +11129,10 @@ fn set_page_view_mode(hwnd: HWND, mode: PageViewMode) {
     });
 
     let key = match mode { PageViewMode::TextOnly => "text", PageViewMode::ImageOnly => "image", PageViewMode::Both => "both" };
-    if let Some(db) = preferences_db_for_dialogs() {
-        let _ = db.set_setting("prefs.page_view_mode", key);
+    if persist {
+        if let Some(db) = preferences_db_for_dialogs() {
+            let _ = db.set_setting("prefs.page_view_mode", key);
+        }
     }
 
     let label = match mode { PageViewMode::TextOnly => "Text Only", PageViewMode::ImageOnly => "Image Only", PageViewMode::Both => "Both" };
@@ -11123,6 +11271,9 @@ fn toggle_page_sidebar(hwnd: HWND) {
 /// changed" closely enough for a display-only preview panel.
 fn refresh_page_image_panel() {
     let Some(panel) = PAGE_IMAGE_PANEL.with(|c| *c.borrow()) else { return };
+    if let Some(main) = MAIN_HWND.with(|c| *c.borrow()) {
+        auto_page_view(main);
+    }
     if PAGE_VIEW_MODE.with(std::cell::Cell::get) == PageViewMode::TextOnly {
         return; // hidden - nothing to refresh
     }
