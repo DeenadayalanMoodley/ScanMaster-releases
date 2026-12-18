@@ -147,6 +147,15 @@ pub(crate) fn configured_in(db: &PreferencesDb, task: AiTask) -> Result<Configur
     check_and_configure(db, &provider, &model, task.label())
 }
 
+/// A provider and model chosen by hand (Compare OCR Results' own pickers), checked like a job's.
+pub(crate) fn configured_for(provider: &str, model: &str, what: &str) -> Result<Configured, String> {
+    let db = crate::preferences_db_for_dialogs().ok_or("Preferences are not available.")?;
+    if !db.get_setting_bool("prefs.ai_enabled", false) {
+        return Err("AI is turned off. Turn it on in Tools > Preferences > AI.".into());
+    }
+    check_and_configure(&db, provider, model, what)
+}
+
 /// The provider and model chosen on the AI page, for jobs without a task
 /// of their own (detecting languages, document properties).
 pub(crate) fn configured_default() -> Result<Configured, String> {

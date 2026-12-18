@@ -14,7 +14,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetDlgItem, IsDialogMessageW, LoadCursorW, MessageBoxW, PostMessageW, RegisterClassW, SendMessageW, ShowWindow,
+    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CreateWindowExW, DefWindowProcW, GetDlgItem, IsDialogMessageW, LoadCursorW, MessageBoxW, PostMessageW, RegisterClassW, SendMessageW, ShowWindow,
     CW_USEDEFAULT, IDC_ARROW, IDYES, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MSG, SW_SHOW,
     WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WNDCLASSW, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_POPUPWINDOW, WS_SYSMENU, WS_TABSTOP,
 };
@@ -42,6 +42,10 @@ const ID_STATUS: i32 = 7117;
 const ID_USE: i32 = 7118;
 const ID_ASK: i32 = 7119;
 const ID_COPY: i32 = 7120;
+const ID_PROVIDER_LABEL: i32 = 7121;
+const ID_PROVIDER: i32 = 7122;
+const ID_MODEL_LABEL: i32 = 7123;
+const ID_MODEL: i32 = 7124;
 const ID_CLOSE: i32 = 2;
 
 const WM_COMPARE_DONE: u32 = 0x8100;
@@ -59,6 +63,8 @@ thread_local! {
     /// The results now shown, and the differences found.
     static RUNS: std::cell::RefCell<Vec<EngineRun>> = const { std::cell::RefCell::new(Vec::new()) };
     static DIFFS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The provider keys in the AI provider list, in order.
+    static PROVIDER_KEYS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 static RESULT: Mutex<Option<Vec<EngineRun>>> = Mutex::new(None);
@@ -115,7 +121,7 @@ fn ensure_dialog() -> HWND {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 660,
-                600,
+                632,
                 OWNER.with(|c| *c.borrow()),
                 None,
                 Some(instance),
@@ -150,11 +156,17 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &list_class, "", list_style, 12, 330, 628, 60, ID_DIFFS);
     framework::control(hwnd, instance, &static_class, "AI an&swer:", 0, 12, 396, 620, 18, ID_ANSWER_LABEL);
     framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_READONLY_STYLE, 12, 414, 628, 56, ID_ANSWER);
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 476, 628, 34, ID_STATUS);
-    framework::control(hwnd, instance, &button_class, "&Use This Result", framework::PUSHBUTTON_STYLE, 12, 516, 130, 26, ID_USE);
-    framework::control(hwnd, instance, &button_class, "&Ask AI About These Results...", framework::PUSHBUTTON_STYLE, 150, 516, 210, 26, ID_ASK);
-    framework::control(hwnd, instance, &button_class, "Cop&y Answer", framework::PUSHBUTTON_STYLE, 368, 516, 120, 26, ID_COPY);
-    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 540, 516, 100, 26, ID_CLOSE);
+    // The AI that "Ask AI" uses: its provider and model, each straight after its label.
+    let combo_class = framework::to_wide("COMBOBOX");
+    framework::control(hwnd, instance, &static_class, "AI pro&vider:", 0, 12, 480, 90, 18, ID_PROVIDER_LABEL);
+    framework::control(hwnd, instance, &combo_class, "", WS_TABSTOP.0 | 0x0003 | 0x0020_0000, 106, 476, 190, 300, ID_PROVIDER);
+    framework::control(hwnd, instance, &static_class, "Mod&el:", 0, 306, 480, 50, 18, ID_MODEL_LABEL);
+    framework::control(hwnd, instance, &combo_class, "", WS_TABSTOP.0 | 0x0002 | 0x0040 | 0x0020_0000, 358, 476, 282, 300, ID_MODEL);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 508, 628, 34, ID_STATUS);
+    framework::control(hwnd, instance, &button_class, "&Use This Result", framework::PUSHBUTTON_STYLE, 12, 548, 130, 26, ID_USE);
+    framework::control(hwnd, instance, &button_class, "&Ask AI About These Results...", framework::PUSHBUTTON_STYLE, 150, 548, 210, 26, ID_ASK);
+    framework::control(hwnd, instance, &button_class, "Cop&y Answer", framework::PUSHBUTTON_STYLE, 368, 548, 120, 26, ID_COPY);
+    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 540, 548, 100, 26, ID_CLOSE);
 }
 
 fn item(hwnd: HWND, id: i32) -> HWND {
@@ -211,6 +223,53 @@ fn reset(hwnd: HWND) {
     let note = if reasons.is_empty() { String::new() } else { format!(" Not available: {}", reasons.join(" ")) };
     set_status(hwnd, &format!("Choose two or more engines, then Compare. Online engines send the page picture to that service.{note}"));
     enable_result_buttons(hwnd, false);
+    fill_providers(hwnd);
+}
+
+/// The AI provider list: those with a key, with the one set for this job (Preferences > AI Tasks) chosen,
+/// and its model in the Model box.
+fn fill_providers(hwnd: HWND) {
+    use crate::ai_tasks::AiTask;
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    let keys: Vec<String> = crate::api_keys::configured_ai_providers(&db).into_iter().map(str::to_string).collect();
+    let (wanted, model) = crate::ai_tasks::resolve(&db, AiTask::Compare);
+    let list = item(hwnd, ID_PROVIDER);
+    unsafe {
+        let _ = SendMessageW(list, CB_RESETCONTENT, None, None);
+        for k in &keys {
+            let name = crate::ai_providers::get(k).map(|p| p.display_name().to_string()).unwrap_or_else(|| k.clone());
+            let w = framework::to_wide(&name);
+            let _ = SendMessageW(list, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
+        }
+        let index = keys.iter().position(|k| *k == wanted).unwrap_or(0);
+        let _ = SendMessageW(list, CB_SETCURSEL, Some(WPARAM(index)), None);
+    }
+    let chosen = keys.get(unsafe { SendMessageW(list, CB_GETCURSEL, None, None).0 }.max(0) as usize).cloned().unwrap_or_default();
+    PROVIDER_KEYS.with(|p| *p.borrow_mut() = keys);
+    fill_models(hwnd, &chosen);
+    if chosen == wanted {
+        framework::set_control_text(item(hwnd, ID_MODEL), &model);
+    }
+}
+
+/// The Model box for `provider`: its models, and the one chosen for it on the AI page.
+fn fill_models(hwnd: HWND, provider: &str) {
+    let combo = item(hwnd, ID_MODEL);
+    unsafe {
+        let _ = SendMessageW(combo, CB_RESETCONTENT, None, None);
+        for m in super::ai_tasks_page::models_offered(crate::ai_tasks::AiTask::Compare, provider) {
+            let w = framework::to_wide(&m);
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
+        }
+    }
+    let own = crate::preferences_db_for_dialogs().map(|db| crate::ai_tasks::provider_model(&db, provider)).unwrap_or_default();
+    framework::set_control_text(combo, &own);
+}
+
+fn chosen_provider(hwnd: HWND) -> String {
+    let i = unsafe { SendMessageW(item(hwnd, ID_PROVIDER), CB_GETCURSEL, None, None).0 };
+    if i < 0 { return String::new(); }
+    PROVIDER_KEYS.with(|p| p.borrow().get(i as usize).cloned()).unwrap_or_default()
 }
 
 fn enable_result_buttons(hwnd: HWND, on: bool) {
@@ -375,10 +434,20 @@ fn do_ask(hwnd: HWND) {
     if !runs.iter().any(|r| r.error.is_none()) {
         return fail(hwnd, "There is no recognised text to ask about yet. Compare first.");
     }
-    let configured = match crate::ai_tasks::configured(crate::ai_tasks::AiTask::Compare) {
+    // The provider and model shown in the window are the ones used (and are kept for this job).
+    let provider = chosen_provider(hwnd);
+    let model = framework::get_control_text(item(hwnd, ID_MODEL)).trim().to_string();
+    if provider.is_empty() {
+        return fail(hwnd, "No AI provider has a key yet. Add one in Tools > Preferences > API Keys.");
+    }
+    let configured = match crate::ai_tasks::configured_for(&provider, &model, "Comparing OCR results") {
         Ok(c) => c,
         Err(e) => return fail(hwnd, &e),
     };
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let _ = db.set_setting(&crate::ai_tasks::provider_setting(crate::ai_tasks::AiTask::Compare), &provider);
+        let _ = db.set_setting(&crate::ai_tasks::model_setting(crate::ai_tasks::AiTask::Compare), &model);
+    }
     let (request, cut) = occ::ai_request(&runs, &diffs);
     let names: Vec<String> = runs.iter().filter(|r| r.error.is_none()).map(|r| r.name.clone()).collect();
     let local = configured.provider_key == scanmaster_core::ai::provider_keys::OLLAMA;
@@ -462,6 +531,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ID_ASK => do_ask(hwnd),
                 ID_COPY => do_copy(hwnd),
                 ID_RESULTS if code == LBN_SELCHANGE => show_selected_text(hwnd),
+                ID_PROVIDER if code == LBN_SELCHANGE => fill_models(hwnd, &chosen_provider(hwnd)),
                 _ => {}
             }
             LRESULT(0)
@@ -485,7 +555,7 @@ mod tests {
     #[test]
     fn control_ids_are_all_different() {
         let mut ids = vec![
-            ID_ENGINES_LABEL, ID_COMPARE, ID_RESULTS_LABEL, ID_RESULTS, ID_TEXT_LABEL, ID_TEXT, ID_DIFFS_LABEL, ID_DIFFS, ID_ANSWER_LABEL, ID_ANSWER, ID_STATUS, ID_USE, ID_ASK, ID_COPY, ID_CLOSE,
+            ID_ENGINES_LABEL, ID_COMPARE, ID_RESULTS_LABEL, ID_RESULTS, ID_TEXT_LABEL, ID_TEXT, ID_DIFFS_LABEL, ID_DIFFS, ID_ANSWER_LABEL, ID_ANSWER, ID_STATUS, ID_USE, ID_ASK, ID_COPY, ID_CLOSE, ID_PROVIDER_LABEL, ID_PROVIDER, ID_MODEL_LABEL, ID_MODEL,
         ];
         ids.extend((0..ENGINE_COUNT as i32).map(|i| ID_ENGINE_FIRST + i));
         let n = ids.len();

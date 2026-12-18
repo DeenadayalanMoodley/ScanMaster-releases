@@ -195,6 +195,11 @@ fn models_for(task: AiTask, provider: &str) -> Vec<String> {
     if fitting.is_empty() { all } else { fitting }
 }
 
+/// The models to offer for `provider` in a job's model box (see `models_for`).
+pub(crate) fn models_offered(task: AiTask, provider: &str) -> Vec<String> {
+    models_for(task, provider)
+}
+
 /// Whether the provider's own model list has been fetched before.
 fn has_fetched(key: &str) -> bool {
     // The list and what each model can do (lists saved before that was

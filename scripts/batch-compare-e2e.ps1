@@ -21,8 +21,10 @@ Copy-Item (Join-Path $Dist 'tools\tesseract') (Join-Path $script:dst 'tools\tess
 $sample = Join-Path $script:dst 'sample'
 & $py (Join-Path $PSScriptRoot 'make-batch-sample.py') $sample | Out-Null
 Seed-Setting 'prefs.ai_enabled' '1'
-Seed-Setting 'prefs.ai_provider' 'ollama'
-Seed-Setting 'prefs.ai_model_ollama' 'test-model'
+Seed-Setting 'prefs.ai_provider' 'openai'
+Seed-Setting 'prefs.ai_model_openai' 'gpt-4o-mini'
+Seed-Setting 'prefs.ai_api_key_openai' 'sk-test-not-real'
+Seed-Setting 'prefs.ai_api_key_openrouter' 'sk-or-test-not-real'
 $report = Join-Path $script:work 'report.html'
 $env:SCANMASTER_TEST_BATCH_REPORT_PATH = $report
 
@@ -128,17 +130,30 @@ try {
     Start-Sleep -Milliseconds 800
 
     # Ask AI: the question says what is sent, and No sends nothing.
+    # The window shows the default provider (OpenAI); choosing OpenRouter and a model there is what is used.
+    $prov = Child $cmp 7122
+    $names = @(Combo-Items $prov)
+    Check 'the AI provider list shows the default first' ($names.Count -ge 2 -and $names[0] -eq 'OpenAI') ($names -join ', ')
+    $or = [array]::IndexOf($names, 'OpenRouter')
+    Check 'OpenRouter is offered' ($or -ge 0) ($names -join ', ')
+    [TB]::SendMessage($prov, 0x014E, [IntPtr]$or, [IntPtr]::Zero) | Out-Null
+    [TB]::PostMessage($cmp, 0x0111, [IntPtr](7122 -bor (1 -shl 16)), [IntPtr]$prov) | Out-Null   # CBN_SELCHANGE
+    Start-Sleep -Milliseconds 600
+    [TB]::SendText((Child $cmp 7124), 0x000C, [IntPtr]::Zero, 'google/gemma-4') | Out-Null
     [TB]::PostMessage($cmp, 0x0111, [IntPtr]7119, [IntPtr]::Zero) | Out-Null
     $box = Message-Box 'Compare OCR Results' 8
     $q = if ($box -ne [IntPtr]::Zero) { Box-Text $box } else { '' }
     Write-Host "       question: $q"
-    Check 'the AI question says what is sent and to whom' ($q -like 'Send this to Ollama*' -and $q -like '*What is not sent: the picture of the page*' -and $q -like '*will not change your text*') $q
+    Check 'the AI question says what is sent and to whom' ($q -like 'Send this to OpenRouter (model google/gemma-4)*' -and $q -like '*What is not sent: the picture of the page*' -and $q -like '*will not change your text*') $q
     if ($box -ne [IntPtr]::Zero) { Close-Box $box 7 }   # IDNO
     $box2 = Message-Box 'Compare OCR Results' 5
     Check 'answering No says Nothing was sent' ($box2 -ne [IntPtr]::Zero -and (Box-Text $box2) -eq 'Nothing was sent.') (Box-Text $box2)
     if ($box2 -ne [IntPtr]::Zero) { Close-Box $box2 1 }
     Start-Sleep -Milliseconds 500
     Check 'the status line says Nothing was sent' ((Edit-Static (Child $cmp 7117)) -eq 'Nothing was sent.') ((Edit-Static (Child $cmp 7117)))
+    $db = "$script:dst\scan_master.db"
+    $saved = & $py -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print([r[1] for r in c.execute('select key,value from settings where key in (?,?)',('prefs.ai_task_compare_provider','prefs.ai_task_compare_model'))])" $db
+    Check 'the choice is kept for the Comparing OCR results job' ($saved -match 'openrouter' -and $saved -match 'gemma-4') $saved
     [TB]::PostMessage($cmp, 0x0111, [IntPtr]2, [IntPtr]::Zero) | Out-Null
   }
 } finally {
