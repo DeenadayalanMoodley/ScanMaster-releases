@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>First steps: from paper to audio &mdash; Scan Master Help</title>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
+</head>
+<body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="index.html" rel="prev">Previous: Welcome</a></li>
+<li><a href="getting_started.html" rel="next">Next: Getting Started</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
+<h1>First steps: from paper to audio</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#before-you-start">Before you start</a></li>
+<li><a href="#get-the-pages-in">Step 1: get the pages in</a><ul>
+<li><a href="#from-a-scanner">From a scanner</a></li>
+<li><a href="#from-a-pdf-a-picture-or-a-camera">From a PDF, a picture or a camera</a></li>
+</ul></li>
+<li><a href="#check-the-text">Step 2: check the text (OCR)</a></li>
+<li><a href="#tidy-up-and-save">Step 3: tidy up and save</a></li>
+<li><a href="#listen-to-it">Step 4: listen to it</a></li>
+<li><a href="#save-it-as-audio">Step 5: save it as audio</a></li>
+<li><a href="#save-it-as-a-talking-book">Step 6: save it as a talking book</a></li>
+<li><a href="#where-to-go-next">Where to go next</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
+<p class="lead">A path through Scan Master for someone who works with a screen reader and wants to get a printed book or
+letter into the computer, hear it, and take it away as an audio file or a talking book. Every step uses the keyboard.
+Each step says where to find more.</p>
+
+<h2 id="before-you-start">Before you start</h2>
+<ul>
+  <li>Press <kbd>F1</kbd> at any time to open this help in your web browser. Move by heading with <kbd>H</kbd>, and search the page
+      with <kbd>Ctrl+F</kbd>.</li>
+  <li>The menu bar is File, Edit, View, Insert, Table, Format, Pages, Speech, Scan, Tools, Review and Help. Press <kbd>Alt</kbd>,
+      then the underlined letter. Every command in this path is in a menu, so you can always find it there, and the
+      menu shows its shortcut.</li>
+  <li><kbd>F6</kbd> moves between the main areas: the toolbars, the editor, the page viewer, the styles pane and the status bar.
+      <kbd>F4</kbd> or <kbd>Escape</kbd> stops speech.</li>
+  <li>Scan Master was developed and tested most with NVDA. JAWS and Narrator read the editor too. If something is not read, see
+      <a href="troubleshooting.html#screen-reader-settings">Screen reader settings</a>.</li>
+</ul>
+
+<h2 id="get-the-pages-in">Step 1: get the pages in</h2>
+<h3 id="from-a-scanner">From a scanner</h3>
+<ol>
+  <li>Switch the scanner on and put the first page in it.</li>
+  <li>Choose <strong>Scan &rsaquo; Scan Document&hellip;</strong> (<kbd>Ctrl+Shift+Q</kbd>).</li>
+  <li>In the Scan window, choose the <strong>Driver</strong> (WIA is the first and the usual one; TWAIN and eSCL for network
+      scanners are the others) and your scanner in the <strong>Device</strong> list.</li>
+  <li>Leave the other choices as they are the first time: 300 dots per inch, and the operation <strong>Scan + OCR</strong>, which
+      scans the page and reads its text.</li>
+  <li>For a book on a flat scanner, choose the scan mode <strong>Manual</strong>: after each page the button becomes
+      Scan Next Page; turn the page and press it again, and Close when you have finished. With a document feeder choose
+      <strong>ADF (Multi-page)</strong>.</li>
+  <li>Press <strong>Scan</strong>.</li>
+</ol>
+<p>Every scanned page becomes a page of the document, with its picture kept. If a page holds a barcode or QR code, Scan
+Master says so in one sentence after reading the page; <kbd>Alt+Enter</kbd> shows what it holds. No scanner is found? See
+<a href="troubleshooting.html#the-scanner-is-not-found">the scanner is not found</a>.</p>
+<p>More: <a href="scanning_ocr.html#scan-a-paper-document">Scan a paper document</a>.</p>
+
+<h3 id="from-a-pdf-a-picture-or-a-camera">From a PDF, a picture or a camera</h3>
+<ul>
+  <li><strong>File &rsaquo; Open</strong> (<kbd>Ctrl+O</kbd>) a PDF or a picture. The Import PDF or Open Picture window asks how to read it; the
+      first choice, <strong>Auto</strong>, is right for most files.</li>
+  <li><strong>Scan &rsaquo; Capture from Camera&hellip;</strong> (<kbd>Ctrl+Shift+C</kbd>) takes pictures of pages with a webcam or a
+      document camera and tells you where the page is.</li>
+  <li>A document that is already in a file (Word, EPUB, web page, text and the others) opens with <strong>File &rsaquo; Open</strong>
+      too; see <a href="file_formats.html">Formats</a> for the list.</li>
+</ul>
+<p>More: <a href="scanning_ocr.html#open-a-pdf">Open a PDF</a>, <a href="scanning_ocr.html#capture-from-a-camera">Capture from a camera</a>.</p>
+
+<h2 id="check-the-text">Step 2: check the text (OCR)</h2>
+<p>OCR (optical character recognition) turns the picture of a page into text. It is never perfect: check it before you rely on it.</p>
+<ol>
+  <li>Move through the document with <kbd>Ctrl+Page Down</kbd> and <kbd>Ctrl+Page Up</kbd> (next and previous page). The status bar
+      says which page you are on.</li>
+  <li>With a scanned page open, the page picture appears beside the text without you asking. Hide it with the viewer&rsquo;s
+      Hide picture button or View &rsaquo; Text Only.</li>
+  <li>Spell check with <kbd>F7</kbd> finds many reading mistakes.</li>
+  <li>If a page came out badly, read it again with another engine or language: <strong>Scan &rsaquo; OCR Current Page</strong>
+      (<kbd>Ctrl+Shift+O</kbd>), or <strong>Scan &rsaquo; Compare OCR Results&hellip;</strong> to read the page with several engines and
+      hear where they differ.</li>
+  <li>A language that Windows OCR does not read can be added with <strong>Scan &rsaquo; Manage OCR Languages&hellip;</strong>. See
+      <a href="troubleshooting.html#ocr-language-packs">OCR language packs</a>.</li>
+</ol>
+<p>More: <a href="scanning_ocr.html#choosing-the-ocr-engine">Choosing the OCR engine</a>,
+<a href="scanning_ocr.html#compare-ocr-results">Compare OCR results</a>.</p>
+
+<h2 id="tidy-up-and-save">Step 3: tidy up and save</h2>
+<ol>
+  <li>Make chapter titles into headings: put the cursor on the line and press <kbd>Ctrl+Alt+1</kbd> for Heading 1 (<kbd>Ctrl+Alt+2</kbd> for
+      Heading 2, and so on). A talking book is moved through by its headings. <strong>Review &rsaquo; Check Heading Structure</strong> lists
+      problems.</li>
+  <li>Press <kbd>Ctrl+S</kbd>. The first time, type a name. Scan Master saves in its own .smdx format, which keeps everything,
+      including the page pictures.</li>
+  <li>To make a copy another program can read, use <strong>File &rsaquo; Save As</strong> (<kbd>F12</kbd>) and choose Word, EPUB, PDF or another
+      type. <a href="file_formats.html">Formats: what is kept and what is lost</a> says what each keeps.</li>
+</ol>
+<p>Scan Master keeps a recovery copy of unsaved work about once a minute, so a crash or a power cut rarely loses much. See
+<a href="getting_started.html#recover-unsaved-work">Recover unsaved work</a>.</p>
+
+<h2 id="listen-to-it">Step 4: listen to it</h2>
+<ul>
+  <li><kbd>Ctrl+F2</kbd> reads the whole document aloud. Press it again to pause and again to carry on.</li>
+  <li><kbd>F2</kbd> reads from the cursor to the end.</li>
+  <li><kbd>F4</kbd> or <kbd>Escape</kbd> stops.</li>
+  <li><kbd>Ctrl+]</kbd> and <kbd>Ctrl+[</kbd> make the voice faster and slower; <kbd>Ctrl+Shift+]</kbd> and <kbd>Ctrl+Shift+[</kbd> make it louder and
+      quieter; <kbd>Ctrl+Alt+]</kbd> and <kbd>Ctrl+Alt+[</kbd> raise and lower its pitch.</li>
+  <li><strong>Speech &rsaquo; Speech Settings&hellip;</strong> chooses the engine and the voice. Windows voices work at once. Better ones, such
+      as Kokoro, Piper, Supertonic, Phonon and the Microsoft neural voices, are add-ons in <strong>Tools &rsaquo; Plugin Manager</strong>.</li>
+  <li>The text is read by Scan Master&rsquo;s own voice, not by your screen reader, so it keeps reading while you move around.
+      To move by sentence, paragraph or word without starting a reading, use the commands under
+      <strong>Speech &rsaquo; Navigate</strong>.</li>
+</ul>
+<p>More: <a href="speech_navigation.html#read-the-document-aloud">Read the document aloud</a>,
+<a href="speech_navigation.html#choose-a-voice-speed-and-volume">Choose a voice, speed and volume</a>.</p>
+
+<h2 id="save-it-as-audio">Step 5: save it as audio</h2>
+<ol>
+  <li>Choose <strong>Speech &rsaquo; Save as Audio</strong>.</li>
+  <li>Choose the <strong>Format</strong>: MP3 is the most widely played; M4B is an audiobook file that remembers where you stopped;
+      WAV is uncompressed.</li>
+  <li>Choose <strong>Split</strong>: one file; one file with chapter markers (each heading starts a chapter, best as M4B); or one file for each
+      heading or for every so many pages.</li>
+  <li>Check the engine, voice, rate and volume, then press <strong>OK</strong> and choose a file name or folder.</li>
+  <li>A progress window counts the parts done. You can keep working. <strong>Cancel</strong> stops.</li>
+</ol>
+<p>A long book takes a long time. If the export stops for any reason (you cancel, the computer restarts, or the USB
+drive you were saving to is removed), the finished parts are kept on this computer for up to 30 days: save the same
+document as audio again with the same voice settings and only the rest is made. See
+<a href="troubleshooting.html#an-audio-export-stopped">an audio export stopped</a>.</p>
+<p>More: <a href="speech_navigation.html#save-your-book-as-audio">Save your book as audio</a>.</p>
+
+<h2 id="save-it-as-a-talking-book">Step 6: save it as a talking book</h2>
+<p>A talking book holds the text and the recording together, so a player highlights each paragraph as it is read and lets you move
+by heading, page or section. It is made in the same window as the audio.</p>
+<ol>
+  <li>First check the headings: the first heading should be Heading 1, and none should skip a level. Scan Master checks when you
+      choose a talking book and tells you what it found, and can correct skipped levels.</li>
+  <li>Choose <strong>Speech &rsaquo; Save as Audio</strong>.</li>
+  <li>In <strong>Format</strong> choose <strong>DAISY 2.02 talking book</strong> (works in most DAISY players, such as Victor Reader and Plextalk),
+      <strong>DAISY 3</strong> (the newer DAISY standard) or <strong>EPUB 3 with read-aloud</strong> (one .epub file, played by reading apps such
+      as Thorium).</li>
+  <li>Press <strong>OK</strong> and choose the folder to put the book in. A DAISY book goes in a folder of its own named after the
+      document; tick <strong>Also put the folder in a zip file</strong> for one file to send or copy to a player. An EPUB is one file.</li>
+  <li>When the book is done, Scan Master checks it and says whether it found problems.</li>
+</ol>
+<p>A talking book is not the same as saving the text as a DAISY book in Save As, which has no audio. More:
+<a href="speech_navigation.html#talking-books">Talking books: DAISY and EPUB 3</a>.</p>
+
+<h2 id="where-to-go-next">Where to go next</h2>
+<ul>
+  <li><a href="whats_new.html">What&rsquo;s new</a> lists what changed in the latest versions.</li>
+  <li><a href="keyboard_shortcuts.html">Keyboard shortcuts</a> lists every default key; <a href="keyboard_manager.html">Keyboard Manager and
+      Profiles</a> changes them.</li>
+  <li><a href="tables.html">Tables</a>, <a href="comments_and_review.html">Comments and Review</a> and <a href="ai_features.html">AI Features</a>
+      cover the rest of the writing and reviewing tools.</li>
+  <li><a href="security_and_privacy.html">Security and privacy: what is sent where</a> says exactly what leaves your computer, and when.</li>
+  <li><a href="troubleshooting.html">Troubleshooting</a> covers a scanner that is not found, an audio export that stopped, and other things that go wrong.</li>
+</ul>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="index.html" rel="prev"><span class="label">Previous</span> Welcome</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="getting_started.html" rel="next"><span class="label">Next</span> Getting Started</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
+</body>
+</html>

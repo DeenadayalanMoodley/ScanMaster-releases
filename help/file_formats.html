@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Formats: what is kept and what is lost &mdash; Scan Master Help</title>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
+</head>
+<body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="tables.html" rel="prev">Previous: Tables</a></li>
+<li><a href="scanning_ocr.html" rel="next">Next: Scanning and OCR</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
+<h1>Formats: what is kept and what is lost</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#the-short-version">The short version</a></li>
+<li><a href="#what-each-format-keeps">Format by format</a><ul>
+<li><a href="#scan-master-word-opendocument-and-rtf">Scan Master, Word, OpenDocument and RTF</a></li>
+<li><a href="#web-pages-epub-and-markdown">Web pages, EPUB and Markdown</a></li>
+<li><a href="#daisy-and-nimas-books">DAISY and NIMAS books</a></li>
+<li><a href="#pdf-and-plain-text">PDF and plain text</a></li>
+<li><a href="#formats-that-can-only-be-opened">Formats that can only be opened</a></li>
+</ul></li>
+<li><a href="#the-formats-in-a-table">The formats in a table</a></li>
+<li><a href="#links-pictures-and-safety">Links, pictures and safety</a></li>
+<li><a href="#what-has-not-been-checked">What has not been checked</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
+<p class="lead">When you save a document in another format, or open a file made by another program, some of what
+the document holds can have no place in that format. This page says, in words and then in a table, what comes
+back when you open a file again. Every claim here was written to a file and read back by an automated test
+(<code>docs/format-roundtrip-matrix-2026-12.md</code> lists the tests), but not every format has been checked in the
+program that other people will use it in; the last section says which.</p>
+
+<h2 id="the-short-version">The short version</h2>
+<ul>
+  <li>If you want to keep everything, save as a <strong>Scan Master document (.smdx)</strong>. It is the only
+      format that also keeps your scanned page pictures with their pages, and the details of a NIMAS book.</li>
+  <li>To send to someone who uses Word, save as <strong>Word (.docx)</strong>. To share with LibreOffice or another
+      program that reads OpenDocument, save as <strong>.odt</strong>. Both keep headings, lists, tables, pictures with
+      their descriptions, footnotes, comments, headers and footers, styles and equations.</li>
+  <li><strong>Plain text</strong> keeps the words and little else.</li>
+  <li><strong>PDF</strong> is for reading and printing. It is a tagged, accessible PDF, but opening a PDF again gives
+      you its text, not the formatting you saved it with.</li>
+  <li>A <strong>talking book</strong> (DAISY or EPUB 3 with read-aloud) is made from Speech &rsaquo; Save as Audio,
+      not from Save As. See <a href="first_steps.html#save-it-as-a-talking-book">First steps</a>.</li>
+</ul>
+
+<h2 id="what-each-format-keeps">Format by format</h2>
+<h3 id="scan-master-word-opendocument-and-rtf">Scan Master, Word, OpenDocument and RTF</h3>
+<p>Scan Master documents (.smdx), Word (.docx), OpenDocument (.odt) and RTF keep headings, lists (also nested ones, with
+their numbering style and start number), bold, italic, underline, strikethrough, superscript and subscript, fonts,
+sizes, colours, highlight, links, bookmarks, tables, pictures with their descriptions, footnotes, comments, page
+breaks, headers and footers, named paragraph styles and character styles (such as Speaker 1), alignment,
+indentation, spacing, the language of a passage, equations, and the title and author. ODT and RTF are read and
+written by Scan Master itself; no other program is needed.</p>
+<p>What RTF does not keep of a table: its title and description, and the setting that turns borders off. What it does
+keep: merged cells, column widths, centring and shading.</p>
+
+<h3 id="web-pages-epub-and-markdown">Web pages, EPUB and Markdown</h3>
+<ul>
+  <li><strong>HTML and EPUB</strong> keep the same as Word. They have no page headers and footers of their own, so Scan
+      Master stores them in the file where a browser or reading app neither shows nor reads them, and brings them back
+      when it opens the file. Formatting and named styles are written as a style sheet.</li>
+  <li><strong>Markdown</strong> keeps the same, with these ways round it: comments, headers and footers are stored as HTML
+      comments, which are not shown when the Markdown is displayed; pictures are saved as files in a folder beside the
+      document named after it (<code>My Book_images</code> for <code>My Book.md</code>), and a file already in that folder is never
+      replaced by a different picture. Keep the folder with the file when you move or send it. Lettered and Roman-numeral
+      lists are written as HTML lists. A task-list box (<code>- [x]</code> or <code>- [ ]</code>) opens as an item starting with a ticked or empty
+      ballot box, and is saved as a task box again. A document with no title of its own gets no front matter added.</li>
+  <li><strong>Markdown does not keep</strong> a table&rsquo;s title and description, column widths, borders and shading, or merged
+      cells: the text stays in the cell where the merge starts and the cells it covered are written empty, so the columns
+      still line up.</li>
+</ul>
+
+<h3 id="daisy-and-nimas-books">DAISY and NIMAS books</h3>
+<ul>
+  <li><strong>DAISY 3 and DAISY 2.02 books</strong> (Save As, &ldquo;text with pictures&rdquo;) carry the structure a player reads:
+      headings, lists, tables with their header rows, pictures with descriptions, notes, page numbers. They also keep looks,
+      named styles, bookmarks, comments, headers and footers in places a player passes over, so Scan Master gets them back
+      when it opens the book. They have no audio. A DAISY 2.02 book that has audio cannot be saved in place, because the
+      audio would no longer match the text: use Save As to save its text as another book.</li>
+  <li><strong>DAISY 3 does not keep</strong> a table&rsquo;s column widths, borders and shading.</li>
+  <li><strong>NIMAS books</strong> do not keep comments, headers, footers or the definitions of styles, and have no style
+      sheet: keep an .smdx copy. NIMAS needs more than the document, see <a href="getting_started.html#make-a-nimas-book-for-the-nimac">Make a NIMAS book for the NIMAC</a>.</li>
+  <li><strong>Talking books</strong> (made in Save as Audio) carry the text, the headings and the timing of the audio,
+      not the text&rsquo;s looks.</li>
+</ul>
+
+<h3 id="pdf-and-plain-text">PDF and plain text</h3>
+<ul>
+  <li><strong>Tagged PDF</strong> (PDF/UA-1) carries headings, lists, tables with header cells, pictures as figures with
+      their descriptions, links that can be followed and are announced as links, footnotes, equations with their spoken
+      text, colours and highlight, the language and the title. It is for reading and printing. Opening the PDF again brings
+      back its text through the Import PDF dialog, not the formatting you saved.</li>
+  <li><strong>Plain text</strong> keeps the words, list markers, page breaks (as form feed characters) and, after each linked
+      word, the address it leads to in angle brackets. Nothing else: fonts, colours, tables&rsquo; structure, pictures and
+      comments are gone. It is the only format where losing them is built in.</li>
+</ul>
+
+<h3 id="formats-that-can-only-be-opened">Formats that can only be opened</h3>
+<p>These open but cannot be saved; Save As does not offer them, so every type it offers can be written.</p>
+<ul>
+  <li><strong>Old Word documents (.doc)</strong> (Word 97 to 2003): you get the text with its headings, lists (as bullets), tables,
+      bold, italic, underline, links, footnotes and page breaks, but not pictures or other looks. Save the file as .docx in Word
+      to keep those. Files from before Word 97, or protected by a password, cannot be opened, and you are told why.</li>
+  <li><strong>Kindle books</strong> (.mobi, .azw3, .azw, .prc) without DRM. Protected books and the newer .kfx cannot be opened:
+      convert them to EPUB first, for example with Calibre.</li>
+  <li><strong>Compiled help (.chm)</strong>.</li>
+  <li><strong>PowerPoint (.pptx) and Excel (.xlsx, .xls)</strong>, with the free Docling add-on installed (Tools &rsaquo; Plugin Manager).
+      Each slide or worksheet becomes a page.</li>
+</ul>
+
+<h2 id="the-formats-in-a-table">The formats in a table</h2>
+<table>
+<caption>Which formats Scan Master can open and save, and what each does not keep</caption>
+<thead>
+<tr><th scope="col">Format</th><th scope="col">Open</th><th scope="col">Save As</th><th scope="col">What is not kept</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Scan Master document (.smdx)</th><td>Yes</td><td>Yes</td><td>Nothing known. Keeps scanned page pictures too.</td></tr>
+<tr><th scope="row">Word (.docx)</th><td>Yes</td><td>Yes</td><td>Nothing known. Checked by reading its XML and reading the file back in Scan Master, not by opening it in Word.</td></tr>
+<tr><th scope="row">OpenDocument text (.odt)</th><td>Yes</td><td>Yes</td><td>Nothing known. Checked in Word, not in LibreOffice.</td></tr>
+<tr><th scope="row">Rich Text Format (.rtf)</th><td>Yes</td><td>Yes</td><td>Table title and description; the no-borders setting. Checked in Word, not in LibreOffice.</td></tr>
+<tr><th scope="row">Web page (.html) and web page with images (.zip)</th><td>Yes</td><td>Yes</td><td>Page headers and footers are kept hidden, not shown. Plain .html holds its pictures inside the file; the .zip has an images folder.</td></tr>
+<tr><th scope="row">EPUB (.epub)</th><td>Yes</td><td>Yes</td><td>Page headers and footers are kept hidden, not shown.</td></tr>
+<tr><th scope="row">Markdown (.md)</th><td>Yes</td><td>Yes</td><td>Table title, description, widths, borders, shading and merged cells; comments, headers and footers are kept as hidden comments.</td></tr>
+<tr><th scope="row">Plain text (.txt)</th><td>Yes</td><td>Yes</td><td>All looks, structure, pictures and comments. Words, list markers, page breaks and link addresses stay.</td></tr>
+<tr><th scope="row">PDF (.pdf)</th><td>Yes, through Import PDF</td><td>Yes, as a tagged PDF</td><td>Opening gives the text, not the formatting you saved. A PDF read by OCR has no editable looks.</td></tr>
+<tr><th scope="row">DAISY 3 book (.opf)</th><td>Yes</td><td>Yes, text with pictures</td><td>No audio. Table widths, borders and shading.</td></tr>
+<tr><th scope="row">DAISY 2.02 book (ncc.html)</th><td>Yes, text only; audio is not kept</td><td>Yes, text with pictures</td><td>No audio. A book that has audio cannot be saved over.</td></tr>
+<tr><th scope="row">NIMAS book (.opf)</th><td>Yes</td><td>Yes, text with pictures and a zip for the NIMAC</td><td>Comments, headers, footers and style definitions.</td></tr>
+<tr><th scope="row">Old Word (.doc)</th><td>Yes</td><td>No</td><td>Pictures and other looks are not read.</td></tr>
+<tr><th scope="row">Kindle (.mobi, .azw3, .azw, .prc)</th><td>Yes, without DRM</td><td>No</td><td>Not applicable.</td></tr>
+<tr><th scope="row">Compiled help (.chm)</th><td>Yes</td><td>No</td><td>Not applicable.</td></tr>
+<tr><th scope="row">PowerPoint and Excel (.pptx, .xlsx, .xls)</th><td>Yes, with the Docling add-on</td><td>No</td><td>Not applicable.</td></tr>
+</tbody>
+</table>
+
+<h2 id="links-pictures-and-safety">Links, pictures and safety</h2>
+<ul>
+  <li>Of the links in a document, only web (http and https), email and telephone links, and links within the document, are
+      written into exported files. A link that would run a program or open a file on this computer or the network is left
+      out; its words stay.</li>
+  <li>The editor draws headings and links in its own way, and a display setting such as View &rsaquo; Accessibility Template
+      changes only what you see. Neither is written into your file.</li>
+  <li>Very large files are refused with a message that says how big they are: more than 512 MB for plain text, HTML, Markdown
+      and RTF, or 2 GB for other kinds. A book with more than 500,000 paragraphs is refused too.</li>
+  <li>Text, web page and Markdown files do not have to be UTF-8: Scan Master reads UTF-16 (Notepad&rsquo;s &ldquo;Unicode&rdquo;),
+      the encoding a web page names for itself, and otherwise your computer&rsquo;s own code page.</li>
+  <li>Saving a file that Windows has marked read only asks what to do; see
+      <a href="troubleshooting.html#a-file-is-protected-or-read-only">a file is protected or read only</a>.</li>
+</ul>
+
+<h2 id="what-has-not-been-checked">What has not been checked</h2>
+<ul>
+  <li>None of these formats has been heard with a screen reader or opened in a DAISY player for this page: the checks are
+      automated, reading each file back in Scan Master and looking at its XML.</li>
+  <li>RTF and ODT were checked in Microsoft Word, not in LibreOffice.</li>
+  <li>A sample DAISY 3 book and a sample NIMAS book validate against the DTBook definition. The DAISY 2.02, package and
+      navigation files were checked only to be well formed. A sample EPUB passed EPUBCheck without errors or warnings. The
+      NIMAC&rsquo;s own Validation Wizard has not been run on a NIMAS book.</li>
+  <li>Pasting from another program into the editor keeps the formatting Qt takes from the clipboard. This was tested only with
+      text copied inside the editor.</li>
+</ul>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="tables.html" rel="prev"><span class="label">Previous</span> Tables</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="scanning_ocr.html" rel="next"><span class="label">Next</span> Scanning and OCR</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
+</body>
+</html>

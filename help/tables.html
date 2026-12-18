@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Tables &mdash; Scan Master Help</title>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
+</head>
+<body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="formatting.html" rel="prev">Previous: Writing and Formatting</a></li>
+<li><a href="file_formats.html" rel="next">Next: Formats: what is kept and what is lost</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
+<h1>Tables</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#all-the-table-commands">All the table commands</a></li>
+<li><a href="#make-a-table">Make a table and move between cells</a></li>
+<li><a href="#adding-rows-and-columns">Adding rows, columns and cells</a></li>
+<li><a href="#the-table-menu">The Table menu</a></li>
+<li><a href="#selecting-cells-rows-columns-and-the-table">Selecting cells, rows, columns and the table</a></li>
+<li><a href="#deleting-cells-rows-columns-and-the-table">Deleting cells, rows, columns and the table</a></li>
+<li><a href="#merging-and-splitting-cells">Merging and splitting cells</a></li>
+<li><a href="#cell-alignment-and-header-rows">Cell alignment and header rows</a></li>
+<li><a href="#sorting-moving-rows-and-sums">Sorting, moving rows and sums</a></li>
+<li><a href="#converting-between-tables-and-text">Converting between tables and text</a></li>
+<li><a href="#copying-cutting-and-pasting-table-cells">Copying, cutting and pasting rows, columns and cells</a></li>
+<li><a href="#reading-where-you-are-in-a-table">Reading where you are in a table</a></li>
+<li><a href="#table-properties">Table properties: title, description, header rows, first column</a></li>
+<li><a href="#table-look">Column widths, alignment, borders and shading</a></li>
+<li><a href="#moving-around-a-table">Going to a cell, and reading a row or column</a></li>
+<li><a href="#splitting-a-table">Splitting a table</a></li>
+<li><a href="#tables-in-tables">Tables inside tables</a></li>
+<li><a href="#tables-and-your-screen-reader">Tables and your screen reader</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
+<p class="lead">Everything about tables in one place: making one, moving around in it, changing it, reading it, saving it, and what each file format keeps of it. A table here is a real table for your screen reader: its size, the column header and the row and column are said as you move.</p>
+<h2 id="all-the-table-commands">All the table commands</h2>
+<p>This list has every command, where to find it, and the shortcut it has to start with. A command with no shortcut is
+reached from the Table menu (<kbd>Alt+B</kbd>), from Insert &rsaquo; Table Rows, Columns and Cells, or from the context menu
+with the cursor in a table. You can give any of them a shortcut in the
+<a href="keyboard_manager.html">Keyboard Manager</a> under Table (the insert commands are under Insert).</p>
+<table>
+<caption>Table commands, their menu path and their default shortcut</caption>
+<thead>
+<tr><th scope="col">Command</th><th scope="col">Menu path</th><th scope="col">Default shortcut</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Insert a table</th><td>Insert &rsaquo; Table&hellip;</td><td>none</td></tr>
+<tr><th scope="row">Insert rows above or below, columns to the left or right, a cell shifting cells right or down</th><td>Insert &rsaquo; Table Rows, Columns and Cells; Table &rsaquo; Insert</td><td>none</td></tr>
+<tr><th scope="row">Select cell, row, column or table</th><td>Table &rsaquo; Select</td><td>none</td></tr>
+<tr><th scope="row">Delete rows, columns, a cell (shifting left or up) or the table</th><td>Table &rsaquo; Delete</td><td>none</td></tr>
+<tr><th scope="row">Merge Cells</th><td>Table &rsaquo; Merge Cells</td><td>none</td></tr>
+<tr><th scope="row">Split Cells&hellip;</th><td>Table &rsaquo; Split Cells&hellip;</td><td>none</td></tr>
+<tr><th scope="row">Split Table</th><td>Table &rsaquo; Split Table</td><td>Ctrl+Shift+Enter</td></tr>
+<tr><th scope="row">Cell Alignment (nine positions)</th><td>Table &rsaquo; Cell Alignment</td><td>none</td></tr>
+<tr><th scope="row">Header Row On or Off</th><td>Table &rsaquo; Header Row On or Off</td><td>none</td></tr>
+<tr><th scope="row">First Column Is a Header On or Off</th><td>Table &rsaquo; First Column Is a Header On or Off</td><td>none</td></tr>
+<tr><th scope="row">Sort&hellip;</th><td>Table &rsaquo; Sort&hellip;</td><td>none</td></tr>
+<tr><th scope="row">Move Row Up, Move Row Down</th><td>Table &rsaquo; Move Row Up, Move Row Down</td><td>Ctrl+Alt+Shift+Up, Ctrl+Alt+Shift+Down</td></tr>
+<tr><th scope="row">Formula: sum, average, count, minimum, maximum of the cells above or to the left</th><td>Table &rsaquo; Formula</td><td>none</td></tr>
+<tr><th scope="row">Fill Down, Fill Right</th><td>Table &rsaquo; Fill</td><td>none</td></tr>
+<tr><th scope="row">Go to Cell&hellip;</th><td>Table &rsaquo; Go To and Read</td><td>Ctrl+Alt+Shift+G</td></tr>
+<tr><th scope="row">First Cell in Row, Last Cell in Row</th><td>Table &rsaquo; Go To and Read</td><td>Alt+Home, Alt+End</td></tr>
+<tr><th scope="row">First Cell in Column, Last Cell in Column</th><td>Table &rsaquo; Go To and Read</td><td>Alt+Shift+Page Up, Alt+Shift+Page Down</td></tr>
+<tr><th scope="row">Read Row, Read Column</th><td>Table &rsaquo; Go To and Read</td><td>Ctrl+Alt+Shift+R, Ctrl+Alt+Shift+C</td></tr>
+<tr><th scope="row">Read Position in Table</th><td>Table &rsaquo; Read Position in Table</td><td>Ctrl+Alt+Shift+T</td></tr>
+<tr><th scope="row">Cut and paste rows, columns and cells</th><td>Table &rsaquo; Cut and Paste</td><td>Ctrl+V in a table pastes copied cells as cells; the others none</td></tr>
+<tr><th scope="row">Column Width, Distribute Columns Evenly, AutoFit, Table Alignment, Borders, Shading</th><td>Table &rsaquo; Look and Size</td><td>none</td></tr>
+<tr><th scope="row">Table Property Settings&hellip; (title, description, header rows)</th><td>Table &rsaquo; Table Property Settings&hellip;</td><td>none</td></tr>
+<tr><th scope="row">Convert Table to Text&hellip;, Convert Text to Table&hellip;</th><td>Table &rsaquo; Convert Table to Text&hellip;, Convert Text to Table&hellip;</td><td>none</td></tr>
+<tr><th scope="row">Next cell, previous cell (in the last cell, Tab adds a row)</th><td>keys only</td><td>Tab, Shift+Tab</td></tr>
+<tr><th scope="row">Cell to the left, right, above, below</th><td>keys only</td><td>Ctrl+Alt+Left, Right, Up, Down</td></tr>
+</tbody>
+</table>
+<p><kbd>Alt+Shift+Up</kbd> and <kbd>Alt+Shift+Down</kbd> are Previous and Next Paragraph in Speech, which is why moving a
+table row uses <kbd>Ctrl+Alt+Shift+Up</kbd> and <kbd>Down</kbd>.</p>
+<h2 id="make-a-table">Make a table and move between cells</h2>
+<ol>
+  <li>Place the cursor where you want the table.</li>
+  <li>Choose <strong>Insert &rsaquo; Table</strong>, enter the number of rows and columns, and confirm. An
+      empty table goes in at the cursor, as its own block (a paragraph the cursor is in the middle of is
+      split around it). <strong>First row is a header row</strong> (ticked unless you clear it) makes the
+      first row the column headers.</li>
+  <li>Move between cells with <kbd>Tab</kbd> (next) and <kbd>Shift+Tab</kbd> (previous); each cell is
+      said with its column header, row and column (&ldquo;Age: 31, row 2, column 2&rdquo;).
+      <kbd>Tab</kbd> in the last cell adds a row.</li>
+</ol>
+<h2 id="adding-rows-and-columns">Adding rows, columns and cells</h2>
+<p>Put the cursor in a table cell, then choose <strong>Insert &rsaquo; Table Rows, Columns and Cells</strong>
+(also on the context menu in a table, as <strong>Table Rows, Columns and Cells</strong>):</p>
+<ul>
+  <li><strong>Insert Rows Above</strong> or <strong>Insert Rows Below</strong> the row the cursor is in.</li>
+  <li><strong>Insert Columns to the Left</strong> or <strong>Insert Columns to the Right</strong> of the column the cursor
+      is in.</li>
+</ul>
+<p>One row or column goes in; with text selected across several cells, as many go in as the rows or columns
+selected. The cursor moves into the first new cell, ready to type, and you are told what happened, for example
+&ldquo;Row inserted below. Age: blank, row 3, column 2. The table has 4 rows.&rdquo; New cells take the
+alignment, font and shading of the row or column next to them (a new row under the header looks like the
+rows of the table, not like the header). A row put above the header row is a header row too, so the column
+headers stay what they were; the message says &ldquo;Header row&rdquo;. <strong>Undo</strong> takes the whole
+insert back in one step and puts the cursor back where it was. With the cursor outside a table you hear &ldquo;Not in a table. Move the cursor into a
+table cell first.&rdquo;</p>
+<p><strong>Insert Cell, Shift Cells Right</strong> and <strong>Insert Cell, Shift Cells Down</strong> put an
+empty cell where the cursor is and move what was in that cell, and in the ones after it, one place right in
+the row or one place down in the column; the other rows or columns don't change. A table stays rectangular:
+an empty cell at the end of the row or column is used up, and otherwise a column (or row) is added at the end,
+which you are told (&ldquo;Cell inserted, cells moved right. Name: blank, row 2, column 1. A column was added at
+the end; the table has 3 columns.&rdquo;). With several cells selected, as many empty cells go in. Formatting,
+shading, pictures, comments and links move with their cell. A header row&rsquo;s cells can be shifted right
+but not down, and cells can&rsquo;t be inserted where merged cells are in the way; you are told if so.</p>
+<p>These commands have no shortcut of their own; you can give them one in the
+<a href="keyboard_manager.html">Keyboard Manager</a> (under Insert).</p>
+<h2 id="the-table-menu">The Table menu</h2>
+<p>The <strong>Table</strong> menu (<kbd>Alt+B</kbd>) holds <strong>Insert Table</strong>, the
+<strong>Insert</strong>, <strong>Select</strong> and <strong>Delete</strong> submenus, and the commands for
+merging, splitting, aligning, sorting and converting described below. With the cursor in a table, the context menu (right-click, the Applications key or
+<kbd>Shift+F10</kbd>) starts with a <strong>Table</strong> submenu holding all of them, in the same order and with
+the same letters and shortcuts; outside a table the context menu is unchanged. In the menus the cell
+alignments are named by position only (Top Left, Middle Center and so on). The commands that move, read, split or move rows have a shortcut to start with (see the list below); the others have none, and you can give them one in the
+<a href="keyboard_manager.html">Keyboard Manager</a> (under Table).</p>
+
+<h2 id="selecting-cells-rows-columns-and-the-table">Selecting cells, rows, columns and the table</h2>
+<p>With the cursor in a table, choose from <strong>Table &rsaquo; Select</strong>:
+<strong>Select Cell</strong>, <strong>Select Row</strong>, <strong>Select Column</strong> or
+<strong>Select Table</strong>. If cells are already selected, Select Row and Select Column take every row or
+column they cover. You are told what is selected (&ldquo;Column 2, Age, selected.&rdquo;). A selected row,
+column or table can be copied, formatted, or used by the other table commands. <kbd>Delete</kbd> on it empties
+the cells and keeps the table&rsquo;s shape. Screen readers read a selected column as running text, which can
+take in cells of the other columns; the selection itself is only that column. A blank cell on its own has
+nothing to select, and you are told so.</p>
+
+<h2 id="deleting-cells-rows-columns-and-the-table">Deleting cells, rows, columns and the table</h2>
+<p>Choose from <strong>Table &rsaquo; Delete</strong>:</p>
+<ul>
+  <li><strong>Delete Rows</strong> or <strong>Delete Columns</strong>: the row or column the cursor is in, or
+      every one the selected cells cover. Deleting all of them deletes the table. You are told if a header row
+      went.</li>
+  <li><strong>Delete Cell, Shift Cells Left</strong> or <strong>Delete Cell, Shift Cells Up</strong>: removes what is in the
+      cell (or the selected cells) and moves the rest of the row left, or of the column up. The table keeps its
+      shape, so blank cells are left at the end. Header cells can&rsquo;t be deleted by moving cells up, and
+      cells can&rsquo;t be deleted where merged cells are in the way.</li>
+  <li><strong>Delete Table</strong>: the whole table.</li>
+</ul>
+<p>After a deletion you hear what went and where the cursor now is, for example &ldquo;Row deleted. Name: Bob,
+row 2, column 1. The table has 2 rows.&rdquo; <strong>Undo</strong> brings it all back in one step.</p>
+
+<h2 id="merging-and-splitting-cells">Merging and splitting cells</h2>
+<p><strong>Table &rsaquo; Merge Cells</strong> joins the selected cells into one. Select them with
+<kbd>Shift</kbd> and the arrow keys, or with Select Row or Select Column. What the cells held goes into the
+merged cell, one paragraph each, in reading order. Cells in the header rows and in the body can&rsquo;t be merged
+together. <strong>Table &rsaquo; Split Cells&hellip;</strong> asks for a number of columns and rows. In a merged
+cell it offers the cell&rsquo;s own size, which undoes the merge and leaves the text in the first cell; in an
+ordinary cell it offers two columns and one row, and the other rows widen to match, as in Word. Both undo in one
+step. Merged cells are saved and reopened in the document, in Word (.docx) and HTML files. Sorting and moving
+rows, and inserting or deleting cells, are not possible where merged cells are in the way, and you are told so.</p>
+
+<h2 id="cell-alignment-and-header-rows">Cell alignment and header rows</h2>
+<p><strong>Table &rsaquo; Cell Alignment</strong> has the nine positions Word has: top, middle or bottom, each
+left, center or right. They apply to the cell the cursor is in or to every selected cell, and you hear how many
+cells were aligned. Left, center and right set the paragraphs in the cell, as the paragraph commands do; the
+position up and down is kept in the document, in Word and HTML files. <strong>Table &rsaquo; Header Row On or
+Off</strong> turns the table&rsquo;s first row into the header row (the column headers a screen reader says), or
+turns it off again; with the first rows selected, that many rows become header rows.</p>
+
+<h2 id="sorting-moving-rows-and-sums">Sorting, moving rows and sums</h2>
+<ul>
+  <li><strong>Table &rsaquo; Sort&hellip;</strong> sorts the rows below the header row by a column, ascending or
+      descending, as text or as numbers. Numbers may have a currency sign, thousands commas, a percent sign or
+      brackets for a negative; cells that aren&rsquo;t numbers go last. If the first row is a header, turn Header
+      Row on first so it stays where it is. You can add a second and a third column to sort by when the first
+      has equal cells, each with its own order and type, and choose &ldquo;Selected rows only&rdquo; to sort just
+      the rows you have selected (the dialog offers it when the selection covers more than one row).</li>
+  <li><strong>Move Row Up</strong> and <strong>Move Row Down</strong> swap the row (or the selected rows) with the
+      one above or below, keeping the cursor in the same column; you hear the row it is now. A row can&rsquo;t move
+      into or out of the header rows.</li>
+  <li><strong>Formula &rsaquo; Sum of Cells Above</strong> or <strong>to the Left</strong> puts the total of the
+      numbers above (or to the left) in the cell, as Word&rsquo;s =SUM(ABOVE) and =SUM(LEFT), stopping at the first blank
+      cell. The same menu has <strong>Average</strong>, <strong>Count</strong>, <strong>Minimum</strong> and
+      <strong>Maximum</strong>, each of the cells above or to the left. The result is plain text: it doesn&rsquo;t
+      change if the numbers do.</li>
+  <li><strong>Fill &rsaquo; Fill Down</strong> and <strong>Fill Right</strong> copy the first cell of each selected column
+      (or row) into the cells below it (or to its right), with its look. In one cell with nothing selected they copy
+      the cell above (or to the left) into it. They refuse when merged cells are in the way.</li>
+</ul>
+
+<h2 id="converting-between-tables-and-text">Converting between tables and text</h2>
+<p><strong>Table &rsaquo; Convert Table to Text&hellip;</strong> replaces the table with its text, a line for each
+row with the cells separated by tabs, commas or semicolons, or one paragraph for each cell. Undo brings the table
+back. <strong>Table &rsaquo; Convert Text to Table&hellip;</strong> turns the selected paragraphs into a table: choose
+what separates the cells (tabs, commas or semicolons, one row for each paragraph) or paragraph marks, in which case
+you say how many columns there are and each paragraph is a cell. Character formatting in the text is not carried
+into the new cells.</p>
+
+<h2 id="copying-cutting-and-pasting-table-cells">Copying, cutting and pasting rows, columns and cells</h2>
+<p>Select cells, a row or a column (see Selecting, above) and copy or cut them as usual with <kbd>Ctrl+C</kbd>
+or <kbd>Ctrl+X</kbd>. They are then kept as cells, as long as the clipboard still holds them. The
+<strong>Table &rsaquo; Cut and Paste</strong> submenu puts them back as cells:</p>
+<ul>
+  <li><strong>Paste Rows Above</strong> and <strong>Paste Rows Below</strong> insert the copied rows next to
+      the row the cursor is in. Rows can&rsquo;t be pasted among the header rows; paste below the last one.</li>
+  <li><strong>Paste Columns Left</strong> and <strong>Paste Columns Right</strong> insert the copied columns
+      next to the cursor&rsquo;s column. Cells the copy has more of than the table has rows are left out.</li>
+  <li><strong>Paste Cells</strong> puts the copied cells over the cells from the cursor on, and adds rows at the
+      end if they don&rsquo;t fit. Cells past the last column are left out. It refuses when merged cells are in the way.</li>
+  <li><strong>Cut Rows</strong> and <strong>Cut Columns</strong> take the row or column the cursor is in (or the
+      ones the selection covers) to the clipboard and remove them from the table. Plain
+      <strong>Cut</strong> only empties the selected cells and leaves the table as it is.</li>
+</ul>
+<p>Each is one step for Undo and says what it did. <kbd>Ctrl+V</kbd> in a table does the same when the clipboard
+holds cells copied from a table: whole rows go in as rows above the cursor&rsquo;s row, as in Word, and other cells
+go over the cells from the cursor on. Anything else, and everything outside a table, pastes as before. Cells
+pasted outside a table become a new table whose rows are not header rows, unless you copied the header row. Merged
+cells, cell alignment, bold and other formatting go with the copy. Column widths and borders are not carried:
+tables don&rsquo;t keep those yet. Copying to another program gives the cells as tab-separated text.</p>
+<h2 id="reading-where-you-are-in-a-table">Reading where you are in a table</h2>
+<p><strong>Table &rsaquo; Read Position in Table</strong> (<kbd>Ctrl+Alt+Shift+T</kbd>) says the row and column
+with the table&rsquo;s size, the cell&rsquo;s column header (the header row&rsquo;s cell above it), its text, and
+whether it is merged or aligned: &ldquo;Row 3 of 8, column 2 of 4, Age: 31, merged across 2 columns.&rdquo; A cell in
+the header row says so. It is spoken the way other messages are, so NVDA, JAWS and Narrator say it. Outside a table
+it says &ldquo;Not in a table.&rdquo; <strong>Table &rsaquo; First Column Is a Header On or Off</strong> makes it also
+name the first cell of the row (&ldquo;row header Ann&rdquo;). That choice is kept in the table, in the document
+(see below), not just for the session. If the table has a title or description, Read Position says them first.</p>
+<h2 id="table-properties">Table properties: title, description, header rows, first column</h2>
+<p><strong>Table &rsaquo; Table Property Settings&hellip;</strong> (no shortcut to start with; give it one in the
+<a href="keyboard_manager.html">Keyboard Manager</a>) opens a form for the table the cursor is in. Its title bar says the table&rsquo;s
+size. <strong>Title</strong> is a short name and <strong>Description</strong> says what the table shows; they are the
+table&rsquo;s alternative text. <strong>Header rows</strong> is how many of the first rows are headers (0 for none) and
+<strong>First column is a header</strong> says the first cell of each row names that row. One undo takes the changes back.</p>
+<p>When the cursor moves into a table that has a title or description, Scan Master says them (&ldquo;Table Sales.
+Monthly figures.&rdquo;). A table with neither says nothing extra, and your screen reader still says its size.</p>
+<p>The title, description and first-column setting are saved in Scan Master documents (.smdx), Word (.docx; the table
+caption, description and first-column look), HTML and EPUB (a <code>&lt;caption&gt;</code>, the description as the table&rsquo;s
+<code>title</code>, and <code>&lt;th scope=&quot;row&quot;&gt;</code> cells), DAISY (a caption and the table&rsquo;s summary) and
+tagged PDF (the table&rsquo;s summary, and row-header cells). OpenDocument (.odt) keeps them too. They are read back from HTML, EPUB, Word, ODT and Scan Master files.
+They are not saved in RTF or Markdown.</p>
+<h2 id="table-look">Column widths, alignment, borders and shading</h2>
+<p><strong>Table &rsaquo; Look and Size</strong> has these, for the table the cursor is in:</p>
+<ul>
+<li><strong>Column Width&hellip;</strong> asks for a width in points (72 points is an inch; 0 means as wide as the contents need)
+and sets it for the column the cursor is in, or for every column the selected cells are in.</li>
+<li><strong>Distribute Columns Evenly</strong> gives the selected columns (all of them if you have only one column selected) the same
+width: the width the columns share now if each has one, otherwise six inches shared out.</li>
+<li><strong>AutoFit to Contents</strong> takes every set width off.</li>
+<li><strong>Table Alignment&hellip;</strong> puts the table at the left, the center or the right (you only see it when the table is
+narrower than the page).</li>
+<li><strong>Borders&hellip;</strong> turns the table&rsquo;s borders on or off.</li>
+<li><strong>Shading&hellip;</strong> gives the selected cells a background colour from a short list, or takes it off.</li>
+</ul>
+<p>Alignment and borders are also in <strong>Table Property Settings</strong>. All of them are saved in Scan Master documents (.smdx),
+Word (.docx), OpenDocument (.odt), HTML and EPUB, and read back from them; RTF keeps the column widths, centring and shading
+(not the no-borders setting), and DAISY, tagged PDF and Markdown leave them out. Row heights are not offered: the editor cannot hold a set row
+height, so a row is always as tall as its text. Shading is a visual cue only: nothing says it aloud.</p>
+<p><strong>Merged cells in other formats.</strong> Word, OpenDocument, RTF, HTML, EPUB and Scan Master files keep merged cells and read them back.
+DAISY and tagged PDF are written with merged cells too (a cell tagged as reaching so many columns or
+rows; in a tagged PDF a cell merged down is drawn one row tall). Markdown has no merged cells: the text stays in the cell where the
+merge starts and the cells it covers are written empty, so the columns still line up.</p>
+
+<h2 id="moving-around-a-table">Going to a cell, and reading a row or column</h2>
+<p><strong>Table &rsaquo; Go To and Read</strong> has <strong>Go to Cell&hellip;</strong> (asks for the row and column,
+counted from 1; <kbd>Ctrl+Alt+Shift+G</kbd>), <strong>First Cell in Row</strong> and <strong>Last Cell in Row</strong>
+(<kbd>Alt+Home</kbd>, <kbd>Alt+End</kbd>), <strong>First Cell in Column</strong> and <strong>Last Cell in
+Column</strong> (<kbd>Alt+Shift+PageUp</kbd>, <kbd>Alt+Shift+PageDown</kbd>), and <strong>Read Row</strong> and
+<strong>Read Column</strong> (<kbd>Ctrl+Alt+Shift+R</kbd>, <kbd>Ctrl+Alt+Shift+C</kbd>), which say every cell of the row (with
+its column headers) or of the column without moving the cursor. Moving only moves the cursor and says the cell you land in.</p>
+<h2 id="splitting-a-table">Splitting a table</h2>
+<p><strong>Table &rsaquo; Split Table</strong> (<kbd>Ctrl+Shift+Enter</kbd>, as in Word) makes the cursor&rsquo;s row and
+the rows below it a new table under the first, with an empty paragraph between them, and puts the cursor in that
+paragraph so you can type there. It refuses in the first row, among the header rows, and when a merged cell reaches over
+the split. One undo joins them again. The new table has no header row.</p>
+<h2 id="tables-in-tables">Tables inside tables</h2>
+<p>The editor can&rsquo;t put a table inside a table cell yet. <strong>Insert Table</strong> in a cell says so and
+does nothing, because Qt would flatten the new table to its text. A document that already has a table inside a cell
+(a Word or web page one) is shown in the editor as the text of the inner table, in order, inside the cell, and that
+is what is kept if you save it from the editor.</p>
+<h2 id="tables-and-your-screen-reader">Tables and your screen reader</h2>
+<p>Tables are real tables for your screen reader. With NVDA, moving into a table says its size, moving
+between cells says the row and column (and the column header). <kbd>Ctrl+Alt+arrow keys</kbd> move left,
+right, up and down by cell and say the cell (&ldquo;Edge of table&rdquo; at an edge), as NVDA&rsquo;s table
+commands do in Word; in a table they take the place of Speech &rsaquo; Previous / Next Word. You hear an earcon where a table
+starts and ends. Header rows are kept when you save in Scan Master&rsquo;s own format, Word, web page,
+OpenDocument and RTF, and read from Word, OpenDocument and RTF documents and web pages.</p>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="formatting.html" rel="prev"><span class="label">Previous</span> Writing and Formatting</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="file_formats.html" rel="next"><span class="label">Next</span> Formats: what is kept and what is lost</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
+</body>
+</html>

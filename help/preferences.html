@@ -57,7 +57,7 @@
 </ul>
 </nav>
 <!-- help:end toc -->
-<p>Open Preferences with <strong>Tools &rsaquo; Preferences…</strong> (<kbd>Ctrl+,</kbd>).
+<p>Open Preferences with <strong>Tools &rsaquo; Preferences…</strong> (<kbd>Alt+T</kbd> opens the Tools menu). It has no shortcut of its own to start with; give it one in the Keyboard Manager (Tools, Preferences) if you like.
 Settings are organised into tabs on the left. All changes are saved to
 <code>scan_master.db</code> in the application directory and take effect immediately
 unless noted.</p>
@@ -346,6 +346,8 @@ with OK.</p>
   a new document.</dd>
   <dt>OCR engine and language</dt>
   <dd>The Scan dialog's starting OCR engine and language for Scan + OCR.</dd>
+  <dt>Look for barcodes and QR codes</dt>
+  <dd>Every page that is read by OCR is also checked, offline, for barcodes and QR codes, and one sentence says what was found. What a code holds is never spoken and nothing is opened. On at first. See Scanning and OCR.</dd>
   <dt>Scan in background</dt>
   <dd>Closes the Scan dialog while the scan runs; Scan Master tells you when it has finished.</dd>
   <dt>Show preview, maximum ADF pages, scan both sides</dt>
@@ -510,6 +512,10 @@ when Scan Master is updated.</p>
   <dd>How many files appear in File &rsaquo; Recent Files.</dd>
   <dt>Back up on save</dt>
   <dd>Before a file is overwritten, its previous version is kept beside it as <code>name.ext.bak</code>.</dd>
+  <dt>Keep recovery copies of unsaved work</dt>
+  <dd>About once a minute Scan Master keeps a copy of every document with unsaved changes, and offers it after a crash. On at first. Turning it off also removes the copies already kept. The copies are not encrypted. See Getting Started.</dd>
+  <dt>Never save a PDF without tags</dt>
+  <dd>Normally, if the tagged (accessible) PDF cannot be made, Scan Master saves a plain PDF and tells you it is not accessible to screen readers. With this ticked, nothing is saved in that case, and you are told why. Off at first.</dd>
   <dt>Check accessibility before saving or making audio</dt>
   <dd>When you save a Word, PDF, EPUB, DAISY, NIMAS or web page file, or make audio, ScanMaster runs the accessibility checker and, if it finds
   errors, asks whether to look at them first. On at first. See Comments and Review.</dd>

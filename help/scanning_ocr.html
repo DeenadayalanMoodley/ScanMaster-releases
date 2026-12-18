@@ -17,7 +17,7 @@
 <nav aria-label="Help">
 <ul>
 <li><a href="contents.html">Contents</a></li>
-<li><a href="formatting.html" rel="prev">Previous: Writing and Formatting</a></li>
+<li><a href="file_formats.html" rel="prev">Previous: Formats: what is kept and what is lost</a></li>
 <li><a href="page_management.html" rel="next">Next: Working with Pages</a></li>
 </ul>
 </nav>
@@ -67,7 +67,13 @@ turns that picture into text you can edit and have read aloud.</p>
 <ol>
   <li>Turn on your scanner and load the page.</li>
   <li>Choose <strong>Scan &rsaquo; Scan Document</strong> (<kbd>Ctrl+Shift+Q</kbd>).</li>
-  <li>Pick your scanner from the <strong>Device</strong> list.</li>
+  <li>Choose the <strong>Driver</strong>, which is the way Scan Master talks to the scanner: <strong>WIA (Default)</strong> (the
+      usual one for a scanner on this computer), <strong>WIA 1</strong> or <strong>WIA 2</strong> (a particular WIA version), <strong>TWAIN</strong> (for scanners whose
+      maker supplies a TWAIN driver) or <strong>eSCL (Network)</strong> (a network scanner). Changing the driver refreshes the Device list.</li>
+  <li>Pick your scanner from the <strong>Device</strong> list. Each entry is the scanner&rsquo;s name followed, in square brackets,
+      by the way it was found. If your scanner is missing, press <strong>Refresh</strong> or try another Driver; see
+      <a href="troubleshooting.html#the-scanner-is-not-found">the scanner is not found</a> and
+      <a href="troubleshooting.html#the-scanner-is-listed-twice">the scanner is listed twice</a>.</li>
   <li>Choose your settings (the defaults are fine for most text):
     <ul>
       <li><strong>DPI</strong>: 300 is recommended for OCR.</li>
@@ -255,14 +261,14 @@ Scan dialog, import a PDF with OCR, or open a picture. The report has one row pe
   <li>which OCR engine (and model, for Mistral OCR) read it; for a PDF page that already had text, <em>PDF text layer</em>;</li>
   <li>the average confidence and how many lines to check (lines under 80%), for engines that report one: Tesseract and PaddleOCR;</li>
   <li>the first line of the text;</li>
-  <li>and, only when some page has them, a picture description or the language found in the text.</li>
+  <li>and, only when some page has them, a picture description, the language found in the text, or a Barcode column (what each barcode or QR code on the page says; see <a href="#barcodes-and-qr-codes">Barcodes and QR codes</a>).</li>
 </ul>
 <p>Save it as a <strong>Web page (HTML)</strong>: a real table with a caption and column headers, the page number as each row's header, a language and
 a title, so a screen reader reads each cell with its headings. Or save it as a <strong>CSV</strong> file that Excel opens correctly with accents
 (UTF-8 with a byte order mark); text that starts with =, +, - or @ gets an apostrophe in front so a spreadsheet never runs it as a formula.
 After saving, ScanMaster says <em>Saved report for 12 pages, report.html</em> and offers to open it.</p>
 <p>The report covers pages read one by one. A PDF read by an online service in one go (Mistral, Mathpix, Datalab or Docling on a whole PDF)
-is not listed page by page, and ScanMaster does not detect barcodes. The report is of the last batch only and is not kept when you close ScanMaster.</p>
+is not listed page by page. The report is of the last batch only and is not kept when you close ScanMaster.</p>
 
 <h2 id="choosing-the-ocr-engine">Choosing the OCR engine</h2>
 <p>You can pick which engine reads your scans in <strong>Tools &rsaquo; Preferences &rsaquo; OCR</strong>
@@ -423,7 +429,7 @@ Each device found is listed with what it can do. Choose one and press <strong>Te
 <footer class="site-footer">
 <div class="inner">
 <nav class="pager" aria-label="Topics">
-<a class="prev" href="formatting.html" rel="prev"><span class="label">Previous</span> Writing and Formatting</a>
+<a class="prev" href="file_formats.html" rel="prev"><span class="label">Previous</span> Formats: what is kept and what is lost</a>
 <a class="contents" href="contents.html">Contents</a>
 <a class="to-top" href="#top">Back to top</a>
 <a class="next" href="page_management.html" rel="next"><span class="label">Next</span> Working with Pages</a>

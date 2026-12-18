@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>What&rsquo;s new &mdash; Scan Master Help</title>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
+</head>
+<body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="troubleshooting.html" rel="prev">Previous: Troubleshooting</a></li>
+<li><a href="system_requirements.html" rel="next">Next: System Requirements</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
+<h1>What&rsquo;s new</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#version-2-81-0">2.81.0 (2026-12-19): barcodes, a scan key for any program, the page picture beside the text</a></li>
+<li><a href="#version-2-80-0">2.80.0 (2026-12-18): better Chinese and Japanese OCR</a></li>
+<li><a href="#version-2-79-0">2.79.0 (2026-12-18): Batch Report, Compare OCR Results, more PaddleOCR languages</a></li>
+<li><a href="#version-2-78-0">2.78.0 (2026-12-18): Phonon brought up to date</a></li>
+<li><a href="#version-2-77-0">2.77.0 (2026-12-18): Edit › Read Only, and fixes found by testing everything</a></li>
+<li><a href="#version-2-76-0">2.76.0 (2026-12-10): NIMAS books for the NIMAC</a></li>
+<li><a href="#version-2-75-0">2.75.0 (2026-12-10): DAISY, web pages, EPUB and Markdown keep more; style sheets; windows fit the screen</a></li>
+<li><a href="#version-2-74-0">2.74.0 (2026-12-10): old Word files, text encodings; Pandoc removed</a></li>
+<li><a href="#version-2-73-0">2.73.0 (2026-12-10): formatting is kept when you open and save</a></li>
+<li><a href="#version-2-72-0">2.72.0 (2026-12-10): security fixes</a></li>
+<li><a href="#version-2-71-0">2.71.0 to 2.70.0 (2026-12-09): lists and Word</a></li>
+<li><a href="#version-2-69-0">2.69.0 to 2.65.0 (2026-12-09): tables</a></li>
+<li><a href="#version-2-64-0">2.64.0 to 2.62.0 (2026-12-06): the Table menu</a></li>
+<li><a href="#version-2-61-0">2.61.0 (2026-11-30): audio exports carry on where they stopped</a></li>
+<li><a href="#not-verified-with-a-screen-reader">Not yet verified with a screen reader</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
+<p class="lead">The changes in each version from 2.62.0 to 2.81.0, newest first, in a few words each. For the complete list,
+with everything that was not checked, choose <strong>Help &rsaquo; Release Notes&hellip;</strong>. Each item says where to find the
+feature and which page of this help describes it. Some versions list what was not tested with a screen reader; that is
+said here too.</p>
+
+<h2 id="version-2-81-0">2.81.0 (2026-12-19): barcodes, a scan key for any program, the page picture beside the text</h2>
+<ul>
+  <li><strong>Barcodes and QR codes</strong> are found on every page that is read, offline. After a page is read, one sentence says how
+      many and what each holds. What a code says is never spoken and nothing is opened. <strong>Scan &rsaquo; Page Information</strong>
+      (<kbd>Alt+Enter</kbd>) lists them to read and copy. See <a href="scanning_ocr.html#barcodes-and-qr-codes">Barcodes and QR codes</a>.</li>
+  <li>The Batch Report gets a <strong>Barcode</strong> column when a page held a code. Preferences &rsaquo; Scanning has <strong>Look for barcodes and QR codes</strong>.</li>
+  <li><strong>Scan from any program:</strong> choose a key in the Keyboard Manager (Scan) and pressing it scans one page even when another
+      program is in front. See <a href="scanning_ocr.html#scan-from-any-program">Scan from any program</a>.</li>
+  <li><strong>A scanned or OCR-read document shows each page&rsquo;s picture beside its text</strong> by itself, with a divider you can
+      drag or reach with Tab, a zoom, and a Hide picture button. See <a href="page_management.html#see-the-scanned-pages">See the scanned pages</a>.</li>
+  <li>Not tested with a real scanner or a screen reader.</li>
+</ul>
+
+<h2 id="version-2-80-0">2.80.0 (2026-12-18): better Chinese and Japanese OCR</h2>
+<ul>
+  <li>PaddleOCR reads <strong>Chinese (Simplified and Traditional) and Japanese</strong> with newer models, measured to make no more mistakes than
+      the old ones on any test page and fewer on several. Other languages are unchanged. See
+      <a href="scanning_ocr.html#choosing-the-ocr-engine">Choosing the OCR engine</a>.</li>
+</ul>
+
+<h2 id="version-2-79-0">2.79.0 (2026-12-18): Batch Report, Compare OCR Results, more PaddleOCR languages</h2>
+<ul>
+  <li><strong>Scan &rsaquo; Batch Report&hellip;</strong> saves a table of every page of the batch you just scanned or imported (status, engine,
+      confidence, first line) as a web page or a CSV file. See <a href="scanning_ocr.html#batch-report">Batch report</a>.</li>
+  <li><strong>Scan &rsaquo; Compare OCR Results&hellip;</strong> reads the current page with two or more engines and says where they differ.
+      <strong>Ask AI About These Results</strong> always asks first and says exactly what would be sent. See
+      <a href="scanning_ocr.html#compare-ocr-results">Compare OCR results</a>.</li>
+  <li>PaddleOCR offers Chinese, Japanese and Kannada. For Kannada, Tesseract reads better.</li>
+</ul>
+
+<h2 id="version-2-78-0">2.78.0 (2026-12-18): Phonon brought up to date</h2>
+<ul>
+  <li>The Phonon voice engine follows the Phonon add-on 2.0.9: five more English voices, ten more languages as optional language
+      packs (imported in the Plugin Manager), and a volume boost. Phonon is a separate add-on, updated on its own: its engine program comes through the Plugin Manager, so a newer one can appear there without a new Scan Master release. See
+      <a href="speech_navigation.html#download-extra-voices-and-speech-engines">Download extra voices and speech engines</a>.</li>
+</ul>
+
+<h2 id="version-2-77-0">2.77.0 (2026-12-18): Edit &rsaquo; Read Only, and fixes found by testing everything</h2>
+<ul>
+  <li><strong>Edit &rsaquo; Read Only</strong> protects a document from changes: reading, searching, copying, listening and exporting still work.
+      Files Windows will not let you save over open read only. See <a href="formatting.html#read-only">Read only</a>.</li>
+  <li><strong>Save As</strong> no longer offers types it cannot write.</li>
+  <li>Table forms say what is wrong with a number instead of quietly keeping the old one. The header row can be switched off.</li>
+  <li>Markdown no longer saves header cells in bold or adds a title block to a file that had none.</li>
+  <li>Several windows (Split and Convert, Tabs, Preferences, About) now have a label a screen reader can name.</li>
+</ul>
+
+<h2 id="version-2-76-0">2.76.0 (2026-12-10): NIMAS books for the NIMAC</h2>
+<ul>
+  <li><strong>File &rsaquo; NIMAS Book Details</strong> collects what the NIMAC needs; saving as a NIMAS book makes the zip to send and says exactly
+      what is missing. The accessibility check has a choice for NIMAS books. See
+      <a href="getting_started.html#make-a-nimas-book-for-the-nimac">Make a NIMAS book for the NIMAC</a>.</li>
+  <li>Not checked: the NIMAC&rsquo;s own Validation Wizard, and the new window with a screen reader.</li>
+</ul>
+
+<h2 id="version-2-75-0">2.75.0 (2026-12-10): DAISY, web pages, EPUB and Markdown keep more; style sheets; windows fit the screen</h2>
+<ul>
+  <li>DAISY 3 and 2.02 books bring back underline, fonts, colours, styles, comments, headers, footers and more when reopened.
+      Web pages and EPUB keep page headers and footers (hidden). Markdown keeps comments, headers and footers.</li>
+  <li>DAISY, NIMAS, EPUB and web pages carry formatting as a style sheet. Nothing in a style sheet is spoken.</li>
+  <li>Windows and dialogs follow display scaling and Windows text size, and the toolbars wrap instead of losing buttons.</li>
+  <li>See <a href="file_formats.html">Formats: what is kept and what is lost</a>.</li>
+</ul>
+
+<h2 id="version-2-74-0">2.74.0 (2026-12-10): old Word files, text encodings; Pandoc removed</h2>
+<ul>
+  <li>Old Word documents (.doc) open, and text, web page and Markdown files in other encodings open.</li>
+  <li>Pandoc is no longer included; Scan Master reads and writes everything itself, so the download is smaller.</li>
+</ul>
+
+<h2 id="version-2-73-0">2.73.0 (2026-12-10): formatting is kept when you open and save</h2>
+<ul>
+  <li>The editor keeps fonts, sizes, colours, highlight, indentation, spacing, footnote markers and code blocks. RTF files open with
+      their formatting. OpenDocument (.odt) is read and written by Scan Master itself.</li>
+  <li>Links are saved in every format. Tagged PDF shows colours and highlight.</li>
+</ul>
+
+<h2 id="version-2-72-0">2.72.0 (2026-12-10): security fixes</h2>
+<ul>
+  <li>Updates cannot be switched to an unsigned source; engine programs talk over a pipe nobody can guess; exported Word and DAISY files drop
+      links that would run a program; crafted books and very large files are refused; library components were updated.
+      See <a href="security_and_privacy.html">Security and privacy</a>.</li>
+  <li>A fault inside a menu command no longer closes Scan Master with all your documents.</li>
+</ul>
+
+<h2 id="version-2-71-0">2.71.0 to 2.70.0 (2026-12-09): lists and Word</h2>
+<ul>
+  <li>Every format was written and read back by an automated test. Word keeps fonts, colours, footnotes, headers and footers, pictures and
+      named styles. Bullets stay bullets in Word, and lists open as lists, nested too.</li>
+</ul>
+
+<h2 id="version-2-69-0">2.69.0 to 2.65.0 (2026-12-09): tables</h2>
+<ul>
+  <li>Column widths, alignment, borders and shading; table title and description (the table&rsquo;s alternative text, spoken on entering a table);
+      merged cells in more formats; go to a cell, read a row or column, split a table, more formulas, sorting on three columns; cut and
+      paste of rows, columns and cells; Read Position in Table; the table commands first on the context menu.</li>
+  <li>See <a href="tables.html">Tables</a>.</li>
+</ul>
+
+<h2 id="version-2-64-0">2.64.0 to 2.62.0 (2026-12-06): the Table menu</h2>
+<ul>
+  <li>A <strong>Table</strong> menu (<kbd>Alt+B</kbd>) with insert, select, delete, merge, split, alignment, header row, sort, move row, sum,
+      conversions between tables and text, and insert cells and rows and columns. Every command tells you what happened.</li>
+</ul>
+
+<h2 id="version-2-61-0">2.61.0 (2026-11-30): audio exports carry on where they stopped</h2>
+<ul>
+  <li>A stopped audio export (cancelled, crashed, or the drive went away) keeps its finished parts for 30 days; export the same
+      document again with the same voice settings and only the rest is made. See
+      <a href="troubleshooting.html#an-audio-export-stopped">an audio export stopped</a>.</li>
+</ul>
+
+<h2 id="not-verified-with-a-screen-reader">Not yet verified with a screen reader</h2>
+<p>These features were tested by automated tests and in the running program, but their changelog entries say they were not
+heard with a screen reader. If one does not read well, please report it with Help &rsaquo; Report a Bug or Suggest a Feature.</p>
+<ul>
+  <li>Barcodes and QR codes, Page Information, and the scan key for any program (2.81.0).</li>
+  <li>The page picture beside the text, its divider and zoom (2.81.0).</li>
+  <li>Batch Report, Compare OCR Results and Ask AI About These Results (2.79.0).</li>
+  <li>Edit &rsaquo; Read Only, and its messages (2.77.0).</li>
+  <li>NIMAS Book Details (2.76.0).</li>
+  <li>All saved formats: not heard in a DAISY player or with a screen reader (2.71.0 to 2.75.0).</li>
+</ul>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="troubleshooting.html" rel="prev"><span class="label">Previous</span> Troubleshooting</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="system_requirements.html" rel="next"><span class="label">Next</span> System Requirements</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
+</body>
+</html>

@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Security and privacy: what is sent where &mdash; Scan Master Help</title>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
+</head>
+<body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="keyboard_shortcuts.html" rel="prev">Previous: Keyboard Shortcuts Reference</a></li>
+<li><a href="troubleshooting.html" rel="next">Next: Troubleshooting</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
+<h1>Security and privacy: what is sent where</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#the-short-version">The short version</a></li>
+<li><a href="#what-leaves-your-computer">What leaves your computer, feature by feature</a></li>
+<li><a href="#ai-and-what-it-sees">AI: what it sees, and how to keep it private</a></li>
+<li><a href="#your-keys-and-settings">Your keys and settings</a></li>
+<li><a href="#updates-and-add-ons-are-checked">Updates and add-ons are checked before they run</a></li>
+<li><a href="#safety-limits">Safety limits on files and programs</a></li>
+<li><a href="#what-has-not-been-verified">What has not been verified</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
+<p class="lead">Scan Master works on your own computer. OCR with Windows OCR, Tesseract or PaddleOCR, grammar, spelling, speech
+with the voices on your computer, and saving every kind of file never send your text or pictures anywhere. This page lists the
+few things that do go over the internet, what exactly goes, to whom, and what you do to prevent it.</p>
+
+<h2 id="the-short-version">The short version</h2>
+<ul>
+  <li>Nothing is sent in the background. Scan Master does not report usage, does not check for updates by itself and does not
+      send your documents anywhere on its own.</li>
+  <li>Every AI feature is off until you tick <strong>Enable AI</strong> in Preferences, and then it runs only when you choose an AI command, or when you open a file after switching on a default such as Proofread OCR by default on the AI page (that default applies AI to every scan or import you start). Cloud OCR
+      and cloud voices run only when you pick that engine or voice yourself.</li>
+  <li>The one extra question: <strong>Ask AI About These Results</strong> in Compare OCR Results always stops and says exactly what it would
+      send, and the answer to its question starts as No.</li>
+  <li>To keep everything on your computer, use a local model (Ollama on your own PC) for AI, and the offline engines and voices.</li>
+</ul>
+
+<h2 id="what-leaves-your-computer">What leaves your computer, feature by feature</h2>
+<table>
+<caption>Features that use the internet: what is sent, to whom, and what starts it</caption>
+<thead>
+<tr><th scope="col">Feature</th><th scope="col">What is sent</th><th scope="col">To whom</th><th scope="col">What starts it</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">AI Assistant, Proofread OCR with AI, Describe Image, Describe All Images, Detect Languages, Detect Speakers, Document Properties &rsaquo; Fill with AI, AI dictionary fallback</th><td>The text or picture the command works on, with your instruction. Detect Speakers sends the whole document (or the selected text); Fill with AI sends about the first 15,000 characters; image commands send the picture.</td><td>The AI provider and model you chose for that job on the AI page</td><td>You choosing the command, with Enable AI on. A local Ollama model sends nothing off your computer.</td></tr>
+<tr><th scope="row">Upload to AI</th><td>The file you pick, whole or in parts; pictures for vision models</td><td>Your AI provider</td><td>You pressing Upload</td></tr>
+<tr><th scope="row">Ask AI About These Results (Compare OCR Results)</th><td>Only the text each engine read, with its name, time and confidence, and the differences; at most 12,000 characters. Never the page picture.</td><td>The provider chosen for Comparing OCR results</td><td>You pressing the button, then answering Yes to a question that says exactly what is sent. The answer starts as No.</td></tr>
+<tr><th scope="row">Cloud OCR: Mistral OCR, Mathpix, Datalab</th><td>The page picture, or the whole PDF in parts of up to 100 pages (Mistral)</td><td>That service</td><td>You choosing that engine in Scan, Import PDF or Open Picture, or ticking it in Compare OCR Results (online engines are never ticked for you and ask before a page is sent)</td></tr>
+<tr><th scope="row">Cloud voices (OpenAI, ElevenLabs, Azure, Google, Deepgram, your own server) and online Microsoft neural voices</th><td>The text being read or saved as audio</td><td>That service</td><td>You choosing a voice from that service and reading or saving. Audio made by a cloud voice is kept in Scan Master&rsquo;s own folder for two days.</td></tr>
+<tr><th scope="row">Online libraries (File &rsaquo; Library)</th><td>Your search words and the book you ask for; a library account&rsquo;s user name and password go only to that library&rsquo;s site</td><td>The library&rsquo;s own site</td><td>You searching or downloading</td></tr>
+<tr><th scope="row">Check for updates, Release Notes</th><td>A request for the list of releases</td><td>GitHub (the releases site of this program)</td><td>You choosing Help &rsaquo; Check for updates or Release Notes</td></tr>
+<tr><th scope="row">Plugin Manager and Language Packs</th><td>A request for the add-on list when the Plugin Manager opens; then the download you ask for</td><td>The project&rsquo;s releases site, and the sites that publish the voice, model or language data (for example Hugging Face for voices and GitHub for Tesseract languages)</td><td>You opening the Plugin Manager or Language Packs and pressing Install or Download</td></tr>
+<tr><th scope="row">Report a Bug or Suggest a Feature</th><td>What you type, plus the system information you leave ticked (shown before anything is sent; your user name is hidden in the log)</td><td>GitHub, as a public issue</td><td>You pressing Submit</td></tr>
+<tr><th scope="row">Network scanners</th><td>The scan job, on your own network</td><td>The scanner</td><td>You scanning, or Scanner Diagnostics searching your network</td></tr>
+</tbody>
+</table>
+
+<h2 id="ai-and-what-it-sees">AI: what it sees, and how to keep it private</h2>
+<ul>
+  <li>AI is off until <strong>Enable AI</strong> is ticked on the AI page of Preferences. Ticking it does not send anything; each command that
+      calls AI says so when you choose it.</li>
+  <li>Each job (OCR, image descriptions, grammar, dictionary, speakers, comparing OCR results and so on) can have its own provider and
+      model. A job set to a local Ollama model keeps everything on your computer.</li>
+  <li>Image and OCR jobs send pictures, so the model must be able to see them. The pictures leave your computer for an online provider.</li>
+  <li>Scan Master has no way to mark a page or a document as private, so a command that asks about it asks every time.</li>
+  <li>AI results can be wrong. Check them against the original: OCR, proofreading, speaker detection, descriptions and answers.</li>
+</ul>
+
+<h2 id="your-keys-and-settings">Your keys and settings</h2>
+<ul>
+  <li>API keys and settings are encrypted in the settings database. An installed copy uses Windows so that only your Windows account on
+      that computer can read them. A portable copy uses a key kept in its own folder so it works on any computer, which also
+      means anyone who has a copy of the folder can use your keys.</li>
+  <li>Never attach the settings database (<code>scan_master.db</code>) or a portable folder to a bug report or send it to anyone. Send the
+      log (<code>scanmaster.log</code>) instead, and read it first.</li>
+  <li>The clips store is encrypted. Recovery copies of unsaved work are plain files in the data folder, not encrypted; turn them off
+      in Preferences &rsaquo; Advanced if that matters to you.</li>
+  <li>Gemini and Google Cloud keys are sent in a request header, not in the web address.</li>
+</ul>
+
+<h2 id="updates-and-add-ons-are-checked">Updates and add-ons are checked before they run</h2>
+<ul>
+  <li><strong>Updates are signed.</strong> Every release is signed by the person who makes it, and Scan Master checks the signature before
+      it runs a downloaded update. A file that has been changed, or an update with no signature, is refused with a message.
+      A released Scan Master cannot be switched to another update source.</li>
+  <li>For a portable copy the update is checked, unpacked completely, and only then swapped in. If anything fails, or the new version
+      does not start, every file is put back.</li>
+  <li><strong>The add-on list is signed.</strong> The Plugin Manager shows the add-ons built into the program and a list published online. That list is
+      used only if it carries the release signature and is not older than the copy already kept; otherwise it is ignored.</li>
+  <li><strong>Add-on downloads are checked.</strong> Each file is checked against its published SHA-256 fingerprint (and its size) before it is used; a file that
+      does not match is thrown away. For Phonon, only Scan Master&rsquo;s own engine program is downloaded; its model and voices are in the NVDA add-on file you import yourself.</li>
+  <li><strong>PaddleOCR models</strong> download the first time you read a language, and are checked against a fixed fingerprint.</li>
+  <li>A network scanner with a certificate it made itself is trusted only after you confirm its fingerprint, and only that certificate
+      afterwards; a changed certificate is refused with both fingerprints shown.</li>
+</ul>
+
+<h2 id="safety-limits">Safety limits on files and programs</h2>
+<ul>
+  <li>Very large files are refused (more than 512 MB for plain text, HTML, Markdown and RTF, or 2 GB for other kinds) and so are books
+      of more than 500,000 paragraphs. Library downloads over 4 GB are refused. An EPUB that lists one chapter thousands of times is
+      read once.</li>
+  <li>Exported Word, DAISY and web page files leave out links that would run a program or open a file on your computer or network. The
+      words stay.</li>
+  <li>The voice engine programs Scan Master starts are spoken to over a pipe with a name nobody can guess, and only the program that was
+      started receives your text. The bundled grammar checker uses a free port of its own and answers only to Scan Master.</li>
+  <li>Cloud speech is kept in Scan Master&rsquo;s own folder for two days, not in the shared temporary folder.</li>
+  <li>A fault inside a menu command is caught: you are told the action was stopped and your documents stay open.</li>
+  <li>A PDF protected against copying or assistive technology opens so it can be made accessible; nothing is saved unprotected on disk.
+      Scan Master does not try to guess or break a password.</li>
+  <li>A read-only file opens read only; see <a href="troubleshooting.html#a-file-is-protected-or-read-only">a file is protected or read only</a>.</li>
+</ul>
+
+<h2 id="what-has-not-been-verified">What has not been verified</h2>
+<ul>
+  <li>Cloud voices were tested with stand-in servers on this computer, not against the real services, which can change their own rules. Cloud OCR was not re-tested for this page.</li>
+  <li>The wording of the messages that ask before sending has not been heard with a screen reader.</li>
+</ul>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="keyboard_shortcuts.html" rel="prev"><span class="label">Previous</span> Keyboard Shortcuts Reference</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="troubleshooting.html" rel="next"><span class="label">Next</span> Troubleshooting</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
+</body>
+</html>

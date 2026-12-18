@@ -25,9 +25,10 @@ HELP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "help")
 
 # Reading order (also the previous/next order). The first is the welcome page.
 ORDER = [
-    "index", "getting_started", "formatting", "scanning_ocr", "page_management",
-    "speech_navigation", "comments_and_review", "ai_features", "library", "preferences",
-    "keyboard_manager", "keyboard_shortcuts", "system_requirements",
+    "index", "first_steps", "getting_started", "formatting", "tables", "file_formats",
+    "scanning_ocr", "page_management", "speech_navigation", "comments_and_review",
+    "ai_features", "library", "preferences", "keyboard_manager", "keyboard_shortcuts",
+    "security_and_privacy", "troubleshooting", "whats_new", "system_requirements",
 ]
 COPYRIGHT = "&copy; 2026 Deenadayalan Moodley. All rights reserved."
 TOC_MIN_SECTIONS = 3
@@ -220,10 +221,104 @@ def build(check=False):
         if changed:
             print("Help is out of date: " + ", ".join(changed) + " (run python scripts/build-help.py)")
             return 1
-        print("Help is up to date.")
+        problems = coverage_problems()
+        if problems:
+            print("The help does not cover the program:\n  " + "\n  ".join(problems))
+            return 1
+        print("Help is up to date and covers every menu item and default shortcut.")
         return 0
     print(f"Help built: {len(out)} pages ({len(changed)} changed).")
     return 0
+
+
+# ---------------------------------------------------------------------------------------------
+# Coverage checks (run with --check): the help must keep up with the program.
+#   1. every command in the keyboard registry that has a default shortcut is on the shortcuts page;
+#   2. every menu item in main.rs is named somewhere in the help, or is listed below with a reason.
+# Both read the Rust source (main.rs holds a few non-UTF-8 bytes, so it is decoded leniently).
+# ---------------------------------------------------------------------------------------------
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+MAIN_RS = os.path.join(ROOT, "rust", "scanmaster-app", "src", "main.rs")
+REGISTRY_RS = os.path.join(ROOT, "rust", "scanmaster-app", "src", "dialogs", "keyboard_manager.rs")
+
+# Menu items the help names only as a group or in other words. Each needs a reason.
+MENU_EXEMPT = {
+    # (none at the moment: every menu item is named in the help)
+}
+
+KEY_DISPLAY = {
+    "OemPlus": "=", "OemMinus": "-", "OemComma": ",", "OemPeriod": ".", "OemQuestion": "/", "OemSemicolon": ";",
+    "OemQuotes": "'", "OemOpenBrackets": "[", "OemCloseBrackets": "]", "OemPipe": "\\", "OemTilde": "`",
+    "PageUp": "PgUp", "PageDown": "PgDn", "Return": "Enter", "Back": "Backspace", "Escape": "Esc",
+    "Delete": "Del", "Insert": "Ins", "Add": "Num +",
+}
+
+
+def display_chord(chord):
+    out = []
+    for part in chord.split("+"):
+        if re.fullmatch(r"D\d", part):
+            out.append(part[1])
+        else:
+            out.append(KEY_DISPLAY.get(part, part))
+    return "+".join(out)
+
+
+def squash(text):
+    """Lower case, no spaces, one spelling for the keys that have two."""
+    s = text.lower().replace("\u2019", "'")
+    s = re.sub(r"\s+", "", s)
+    for a, b in (("pageup", "pgup"), ("pagedown", "pgdn"), ("escape", "esc"), ("return", "enter"), ("delete", "del")):
+        s = s.replace(a, b)
+    return s
+
+
+def visible_text(name):
+    with open(os.path.join(HELP, name + ".html"), encoding="utf-8") as f:
+        src = f.read()
+    src = re.sub(r"<!-- help:begin (\w+) -->.*?<!-- help:end \1 -->", " ", src, flags=re.S)
+    return html.unescape(re.sub(r"<[^>]+>", " ", src))
+
+
+def coverage_problems():
+    if not (os.path.exists(MAIN_RS) and os.path.exists(REGISTRY_RS)):
+        return []
+    problems = []
+    # 1. default shortcuts on the shortcuts page.
+    with open(REGISTRY_RS, "rb") as f:
+        reg_src = f.read().decode("utf-8", "replace")
+    start = reg_src.index("FEATURE_REGISTRY: &[")
+    end = reg_src.index("\n];", start)
+    registry = re.findall(r'\("([^"]*)",\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]*)"\)', reg_src[start:end])
+    shortcuts = squash(visible_text("keyboard_shortcuts"))
+    for name, chord, desc, _cat in registry:
+        if not chord:
+            continue
+        shown = squash(display_chord(chord))
+        # A range such as Alt+1 ... Alt+6 is written once, with its first and last key.
+        m = re.fullmatch(r"(.*\+)([2-5])", display_chord(chord))
+        if m and squash(m.group(1) + "1") in shortcuts and any(squash(m.group(1) + str(d)) in shortcuts for d in range(int(m.group(2)) + 1, 7)):
+            continue
+        if shown not in shortcuts:
+            problems.append(f"shortcut {display_chord(chord)} ({name}: {desc}) is not on keyboard_shortcuts.html")
+    # 2. menu items named in the help.
+    with open(MAIN_RS, "rb") as f:
+        main_src = f.read().decode("utf-8", "replace")
+    everything = " ".join(visible_text(n) for n in ORDER)
+    everything = " ".join(everything.lower().replace("\u2019", "'").split())
+    seen = set()
+    for m in re.finditer(r'append_(?:str|popup)\(\s*[^,]+,\s*[^,"]+,\s*"((?:[^"\\]|\\.)*)"\s*\)', main_src):
+        label = m.group(1).split("\\t")[0].replace("&", "").replace("\u2026", "").strip()
+        if not label or label in seen:
+            continue
+        seen.add(label)
+        plain = " ".join(label.lower().split())
+        # "Heading 1 to Heading 6" names the whole run of numbered items.
+        m = re.fullmatch(r"(.*?)([2-5])", plain)
+        in_a_run = bool(m) and (m.group(1) + "1") in everything and any((m.group(1) + str(d)) in everything for d in range(int(m.group(2)) + 1, 7))
+        if plain not in everything and not in_a_run and label not in MENU_EXEMPT:
+            problems.append(f"menu item '{label}' is not named anywhere in the help (document it, or list it in MENU_EXEMPT with a reason)")
+    return problems
 
 
 if __name__ == "__main__":

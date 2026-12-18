@@ -65,8 +65,9 @@ window using just the keyboard.</p>
 <h2 id="read-the-document-aloud">Read the document aloud</h2>
 <ol>
   <li>Put the cursor where you want reading to begin.</li>
-  <li>Press <kbd>Ctrl+F2</kbd> to read the whole document, or <kbd>F2</kbd> to read from the cursor to the end.</li>
-  <li>Press <kbd>F4</kbd> (or <kbd>Escape</kbd>) to stop, and <kbd>F3</kbd> to pause / resume.</li>
+  <li>Press <kbd>Ctrl+F2</kbd> to read the whole document (the cursor goes to the start first), or <kbd>F2</kbd> to read from the cursor to the end.</li>
+  <li>Press the same key again while it is reading to pause, and again to carry on. The menu items are called Read All (Play / Pause) and Read from Cursor (Play / Pause).</li>
+  <li>Press <kbd>F4</kbd> (or <kbd>Escape</kbd>) to stop.</li>
   <li>Reading runs straight on from one piece of text to the next; the only pauses are the ones you set in
       Tools &rsaquo; Preferences &rsaquo; Speech (after a sentence, after a paragraph).</li>
 </ol>
@@ -92,7 +93,8 @@ Character, Word, Line, Sentence, Paragraph and Page there are <em>Previous</em>,
   <tr><td>Page</td><td colspan="2">Speech menu only</td></tr>
 </table>
 <p><kbd>Ctrl+F6</kbd> reads the current word and <kbd>Ctrl+F7</kbd> the current line; the other
-<em>Current</em> commands are in the menu.</p>
+<em>Current</em> commands are in the menu. The menu commands are named for the piece, for example
+Previous Character, Current Character, Next Character, Previous Line and Previous Sentence.</p>
 
 <h3 id="rate-volume-and-pitch">Rate, volume and pitch</h3>
 <p>The <strong>Speech &rsaquo; Rate</strong>, <strong>Volume</strong> and <strong>Pitch</strong> submenus each
@@ -103,6 +105,7 @@ have Increase, Decrease, Reset and Set Absolute… (type an exact value):</p>
   <tr><td>Volume</td><td><kbd>Ctrl+Shift+]</kbd></td><td><kbd>Ctrl+Shift+[</kbd></td></tr>
   <tr><td>Pitch</td><td><kbd>Ctrl+Alt+]</kbd></td><td><kbd>Ctrl+Alt+[</kbd></td></tr>
 </table>
+<p>In the menus the commands are called Increase Rate, Decrease Rate, Reset Rate and Set Absolute Rate…, and the same for Volume and Pitch (Increase Volume, Reset Volume, Set Absolute Volume…, Increase Pitch, Reset Pitch, Set Absolute Pitch…).</p>
 <p>The status bar shows the current values.</p>
 
 <h2 id="choose-a-voice-speed-and-volume">Choose a voice, speed, and volume</h2>
@@ -192,7 +195,7 @@ them and has no click sounds, so clicks are approximated and the voice has an ac
 
 <div class="tip"><strong>Phonon.</strong> 107 voices offline from Gradium's Phonon model: English (British, American and character voices),
 French, German, Spanish and Portuguese. It needs a processor with AVX2, and uses your graphics card if it can. In the Plugin
-Manager install <strong>Phonon</strong> (only Scan Master's engine program is downloaded), then choose <strong>Import
+Manager install <strong>Phonon</strong> (only Scan Master's engine program is downloaded; Phonon is a separately updated add-on, so a new version of its engine program appears in the Plugin Manager without a new Scan Master release), then choose <strong>Import
 engine</strong> and pick your <em>phonon-*.nvda-addon</em> file, which holds the model and voices; the model is for
 non-commercial use only. Phonon then appears with the other engines in Speech Settings, Preferences and Save as Audio, with its
 own rate, rate boost, volume boost, pitch, pause length, voice variation and graphics settings. For Arabic, Dutch, Finnish,

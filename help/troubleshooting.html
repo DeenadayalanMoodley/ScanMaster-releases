@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Troubleshooting &mdash; Scan Master Help</title>
+<link rel="stylesheet" href="help.css">
+<script src="help.js"></script>
+</head>
+<body>
+<!-- help:begin top -->
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header" id="top">
+<div class="bar">
+<a class="brand" href="index.html">Scan Master <span>Help</span></a>
+<nav aria-label="Help">
+<ul>
+<li><a href="contents.html">Contents</a></li>
+<li><a href="security_and_privacy.html" rel="prev">Previous: Security and privacy: what is sent where</a></li>
+<li><a href="whats_new.html" rel="next">Next: What’s new</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<!-- help:end top -->
+<h1>Troubleshooting</h1>
+<!-- help:begin toc -->
+<nav class="page-toc" aria-labelledby="on-this-page">
+<h2 id="on-this-page">On this page</h2>
+<ul>
+<li><a href="#the-scanner-is-not-found">The scanner is not found</a></li>
+<li><a href="#the-scanner-is-listed-twice">The scanner is listed twice</a></li>
+<li><a href="#an-audio-export-stopped">An audio export stopped</a></li>
+<li><a href="#a-file-is-protected-or-read-only">A file is protected or read only</a><ul>
+<li><a href="#a-document-opens-read-only">The document opens read only</a></li>
+<li><a href="#a-pdf-or-book-is-protected">A PDF or book is protected</a></li>
+</ul></li>
+<li><a href="#ocr-language-packs">OCR language packs</a></li>
+<li><a href="#screen-reader-settings">Screen reader settings</a></li>
+<li><a href="#scan-master-stopped-or-the-wrong-thing-happened">Scan Master stopped or did something odd</a></li>
+<li><a href="#report-what-you-cannot-fix">Report what you cannot fix</a></li>
+</ul>
+</nav>
+<!-- help:end toc -->
+<p class="lead">What to try when something does not work: a scanner that is not found or is listed twice, an audio export that stopped,
+a protected file, a missing OCR language, a screen reader that does not read as you expect, and how to report what you cannot fix.
+Each part starts with what you notice and ends with what to do.</p>
+
+<h2 id="the-scanner-is-not-found">The scanner is not found</h2>
+<p>The Scan window says &ldquo;No devices found&rdquo; or its Device list is empty.</p>
+<ol>
+  <li>Check that the scanner is switched on, connected (USB cable, or the same network as this computer), and not busy with another
+      program. Close the scanner maker&rsquo;s own scanning program.</li>
+  <li>In the Scan window press <strong>Refresh</strong>.</li>
+  <li>Try another <strong>Driver</strong>. The Driver is how Scan Master talks to the scanner: <strong>WIA (Default)</strong> suits most scanners connected to this
+      computer; <strong>TWAIN</strong> works with scanners whose maker supplied a TWAIN driver (install the maker&rsquo;s driver first);
+      <strong>eSCL (Network)</strong> is for network scanners. Changing the Driver searches again.</li>
+  <li>Choose <strong>Tools &rsaquo; Scanner Diagnostics&hellip;</strong>. It looks for scanners every way Scan Master knows: Scan Local (connected to this
+      computer, through WIA and TWAIN), Browse mDNS (network scanners announcing themselves), Subnet Sweep (every address on your
+      local network) and Probe Cameras. Choose a device it finds and press <strong>Test Connection</strong>. <strong>Save</strong> adds a network scanner to the
+      Scan window&rsquo;s list. The log below records every step; <strong>Copy Log</strong> or <strong>Save Log</strong> sends it to whoever helps you.</li>
+  <li>A network scanner that makes its own security certificate asks, the first time, whether to trust it, and shows the
+      certificate&rsquo;s fingerprint. If you recognise the scanner, choose Yes and try again.</li>
+  <li>Want to scan from the document feeder? Set the scan mode to <strong>ADF (Multi-page)</strong>.</li>
+</ol>
+<p>More: <a href="scanning_ocr.html#when-the-scanner-isn-t-found">When the scanner isn&rsquo;t found</a>. The scanner commands were not tested with every
+make of scanner; if yours still does not work, send the Scanner Diagnostics log with a bug report.</p>
+
+<h2 id="the-scanner-is-listed-twice">The scanner is listed twice</h2>
+<p>The same scanner can be reachable in more than one way, for example through WIA and through the network, or found by two of
+the searches in Scanner Diagnostics. Each entry in the Device list is the scanner&rsquo;s name followed, in square brackets, by the way
+it was found.</p>
+<ul>
+  <li>Choose the entry that scans. If one fails, try the other: they are not different scanners.</li>
+  <li>To stop seeing a way that does not work, choose a Driver that finds your scanner properly (WIA for a scanner on this
+      computer, eSCL for a network one) so the list holds only those.</li>
+  <li>In Scanner Diagnostics, <strong>Remove</strong> takes a network scanner you saved off the list.</li>
+</ul>
+<p>Scan Master does not yet join the entries for one scanner into one; this part has not been tested with real scanners, so the exact
+words in brackets are not promised here.</p>
+
+<h2 id="an-audio-export-stopped">An audio export stopped</h2>
+<p>You pressed Cancel, Scan Master or the computer stopped, there was an error, or the USB drive you were saving to was
+removed or went to sleep.</p>
+<ol>
+  <li>Do not start over from nothing: the parts that were finished are kept. They are kept on this computer (in Windows&rsquo; local
+      application data folder, normally on drive C), not on the USB drive, for up to 30 days or until an export that uses them works.</li>
+  <li>Reconnect the drive if that was the problem. You may also choose a different drive or folder.</li>
+  <li>Open the same document and choose <strong>Speech &rsaquo; Save as Audio</strong> again with the <strong>same voice, speed, volume and speech profile</strong>. Only the rest is made;
+      the progress count passes quickly through the finished parts. You may choose another format, bitrate or file name.</li>
+  <li>This also works for batch audio and for talking books.</li>
+</ol>
+<p>Parts whose text you changed are made again, and so is everything if you change the voice, speed, volume, speech profile, its styles or
+the pronunciation dictionary. A single audio file appears only at the very end; with separate files, each chapter&rsquo;s file appears as
+soon as that chapter is done. If you run Scan Master from a USB drive, keep the drive connected until the export has finished.
+More: <a href="speech_navigation.html#save-your-book-as-audio">Save your book as audio</a>.</p>
+
+<h2 id="a-file-is-protected-or-read-only">A file is protected or read only</h2>
+<h3 id="a-document-opens-read-only">The document opens read only</h3>
+<p>A file that Windows will not let Scan Master save over (it has the read-only mark, or it is on a read-only share or folder) opens with
+<strong>Edit &rsaquo; Read Only</strong> checked, and a message says why. Your screen reader says &ldquo;Read only on&rdquo;; the title bar says &ldquo;(read only)&rdquo;.
+Reading, moving, searching, selecting, copying, listening and exporting still work. Typing, Delete, Backspace, Enter, paste, cut,
+undo, Replace and commands that change the document say &ldquo;Read only&rdquo; and change nothing.</p>
+<ul>
+  <li>To edit anyway, uncheck <strong>Edit &rsaquo; Read Only</strong> (each document has its own setting; it is not stored in the file). When you save a file that is still
+      protected, Scan Master asks: <strong>remove the read-only mark and save</strong>, <strong>save a copy under another name</strong> (Save As), or cancel. The mark is removed only if you choose that.</li>
+  <li>Files marked as downloaded from the internet, or received as an attachment, open read only only if you turn on
+      <strong>Open files from the internet as read only</strong> in Preferences &rsaquo; Advanced (off to start with). <strong>Open write-protected files as read only</strong> in the
+      same place (on to start with) controls the first kind.</li>
+</ul>
+<h3 id="a-pdf-or-book-is-protected">A PDF or book is protected</h3>
+<ul>
+  <li><strong>A PDF that refuses copying or screen readers</strong> opens like any other PDF, so it can be made accessible; nothing is saved unprotected on disk.</li>
+  <li><strong>A PDF with a password to open</strong> asks for the password when you press Import (what you type is hidden), and asks again if it is wrong. Scan Master
+      does not try to guess or break passwords.</li>
+  <li><strong>A Kindle book with DRM</strong>, and the newer .kfx format, cannot be opened: convert them to EPUB first, for example with Calibre.</li>
+  <li><strong>An old Word file</strong> (before Word 97) or one protected with a password cannot be opened; you are told why.</li>
+  <li><strong>A file that is too large</strong> (more than 512 MB of text, HTML, Markdown or RTF, or 2 GB of anything else) is refused with a message that says how big it is.</li>
+</ul>
+
+<h2 id="ocr-language-packs">OCR language packs</h2>
+<p>A scan comes out as nonsense, or the language you need is not in the OCR language list.</p>
+<ul>
+  <li>The OCR language list shows only the languages the chosen engine has. Choose the right <strong>OCR engine</strong> first (Windows OCR, Tesseract
+      or PaddleOCR), then the language.</li>
+  <li><strong>Windows OCR</strong> uses the languages installed in Windows itself; to add one, add the language in Windows settings.</li>
+  <li><strong>Tesseract</strong> reads more than 100 languages. Choose <strong>Scan &rsaquo; Manage OCR Languages&hellip;</strong> (or Preferences &rsaquo; OCR &rsaquo; Manage Language Packs&hellip;) to install
+      or remove a pack. Installing downloads the language data, so it needs the internet; the packs that come with Scan Master are
+      already there.</li>
+  <li><strong>PaddleOCR</strong> downloads a model the first time you read a language (about 5 to 31 MB). That needs the internet once; after that it works offline.
+      For Kannada, Tesseract reads better than PaddleOCR.</li>
+  <li>A page with two languages reads best with the main language chosen. Compare engines with <strong>Scan &rsaquo; Compare OCR Results&hellip;</strong>.</li>
+  <li>If the page sits sideways or upside down, turn on <strong>Correct page orientation</strong> in Preferences &rsaquo; Scanning (Page clean-up).</li>
+</ul>
+<p>More: <a href="scanning_ocr.html#choosing-the-ocr-engine">Choosing the OCR engine</a>.</p>
+
+<h2 id="screen-reader-settings">Screen reader settings</h2>
+<p>Scan Master is developed and tested most with NVDA. Narrator and JAWS read the editor too: it appears to them as an edit control called
+&ldquo;Document&rdquo;.</p>
+<ul>
+  <li><strong>Hearing everything twice?</strong> Scan Master has a voice of its own, and your screen reader reads the editor as well. Check
+      <strong>Preferences &rsaquo; Speech &rsaquo; Read on caret move</strong>: if it is ticked, Scan Master&rsquo;s voice reads each line, word or character as you
+      move, as well as your screen reader. It is off to start with.</li>
+  <li><strong>Reading aloud does not start?</strong> Reading uses the voice chosen in Speech &rsaquo; Speech Settings. Press <kbd>Ctrl+F2</kbd> again if it paused. <kbd>F4</kbd> stops.</li>
+  <li><strong>The editor is an edit field, not a web page.</strong> Use the arrow keys to read it. For jumping by heading, table, list, quote and image, turn on
+      <strong>View &rsaquo; Browse Mode</strong> (<kbd>Ctrl+Shift+`</kbd>); or use <kbd>Alt+1</kbd> to <kbd>Alt+6</kbd> for the next heading at a level.</li>
+  <li><strong>Tables:</strong> with NVDA, <kbd>Ctrl+Alt+arrow keys</kbd> move by cell and say the cell. Scan Master&rsquo;s own table commands
+      (Read Position in Table <kbd>Ctrl+Alt+Shift+T</kbd>, Read Row, Read Column) are spoken as messages, so NVDA, JAWS and Narrator say them. See <a href="tables.html">Tables</a>.</li>
+  <li><strong>NVDA+F7 does not open the links list?</strong> NVDA&rsquo;s own Elements List only works in web pages. The ScanMaster NVDA add-on (version 1.1.0 or later, the file
+      <code>scanMaster-1.1.0.nvda-addon</code> that comes with the release) makes NVDA+F7 open the Hyperlinks List in Scan Master. Open the file to install it and restart NVDA.
+      Without the add-on, use <kbd>Ctrl+Shift+F7</kbd>.</li>
+  <li><strong>A message you needed went by?</strong> The status bar holds the page, line, column and speech settings; <strong>View &rsaquo; Read Status Bar</strong> reads it aloud.</li>
+  <li><strong>A command&rsquo;s key does not work?</strong> Another program may use it, or you may have changed it. Look in <strong>Tools &rsaquo; Keyboard Manager</strong>, which shows each command&rsquo;s key and warns about
+      a clash. Your screen reader&rsquo;s own keys also take some combinations: choose a different one in the Keyboard Manager.</li>
+  <li>If a screen reader does not read the editor, or reads it wrongly, please say which screen reader and its version in a bug report.</li>
+</ul>
+
+<h2 id="scan-master-stopped-or-the-wrong-thing-happened">Scan Master stopped or did something odd</h2>
+<ul>
+  <li><strong>Scan Master stopped without warning.</strong> The next time you start it, it asks whether to open the unsaved work it kept (once a minute). Choose Yes; each
+      document opens in a new tab named Recovered, marked unsaved: use <strong>File &rsaquo; Save As</strong> to keep it. See
+      <a href="getting_started.html#recover-unsaved-work">Recover unsaved work</a>.</li>
+  <li><strong>A command says it was stopped.</strong> A fault inside one command is caught and your documents stay open. Save your work, then restart Scan Master.</li>
+  <li><strong>An update did not install.</strong> The updater says so and leaves your copy as it was. Its log, <code>scanmaster-update-&hellip;.log</code>, is in your temporary folder (%TEMP%). See
+      <a href="getting_started.html#updating-scan-master">Updating Scan Master</a>.</li>
+  <li><strong>A table command did nothing.</strong> It says why, for example &ldquo;Not in a table&rdquo;, or that merged cells are in the way.</li>
+</ul>
+
+<h2 id="report-what-you-cannot-fix">Report what you cannot fix</h2>
+<p><strong>Help &rsaquo; Report a Bug or Suggest a Feature&hellip;</strong> makes a public issue on GitHub. Say what you did, what you expected, what happened, and which screen reader
+you use. Turn on <strong>Log level</strong> Debug in Preferences &rsaquo; Advanced before you try again, and add the end of the log: your user name is hidden in it. Do not put passwords, private
+text from your documents or personal details in a report, and never attach <code>scan_master.db</code>, which holds your keys.
+See <a href="getting_started.html#report-a-bug-or-suggest-a-feature">Report a bug or suggest a feature</a>.</p>
+<!-- help:begin bottom -->
+</main>
+<footer class="site-footer">
+<div class="inner">
+<nav class="pager" aria-label="Topics">
+<a class="prev" href="security_and_privacy.html" rel="prev"><span class="label">Previous</span> Security and privacy: what is sent where</a>
+<a class="contents" href="contents.html">Contents</a>
+<a class="to-top" href="#top">Back to top</a>
+<a class="next" href="whats_new.html" rel="next"><span class="label">Next</span> What’s new</a>
+</nav>
+<p class="copyright">&copy; 2026 Deenadayalan Moodley. All rights reserved.</p>
+</div>
+</footer>
+<!-- help:end bottom -->
+</body>
+</html>
