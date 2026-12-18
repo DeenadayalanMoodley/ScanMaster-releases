@@ -775,3 +775,59 @@ mod live_escl_tests {
         }
     }
 }
+
+/// How a scanner is reached, in words ("Windows scanning, WIA"), from `ScannerDevice::protocol_name`.
+pub fn interface_words(protocol: &str) -> &'static str {
+    match protocol {
+        "WIA1" | "WIA2" => "Windows scanning, WIA",
+        "TWAIN" => "the maker's driver, TWAIN",
+        "eSCL" => "over the network, eSCL",
+        _ => "unknown interface",
+    }
+}
+
+/// The name Windows gives a device with a number added ("EPSON ET-2800 Series #3") when it has seen the model
+/// before. `None` when the name has no such number.
+fn without_windows_number(name: &str) -> Option<&str> {
+    let (base, tail) = name.rsplit_once(" #")?;
+    (!base.trim().is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())).then_some(base.trim_end())
+}
+
+/// What to show for each scanner in the list, from (name, protocol). A lone scanner loses Windows' "#3"; two
+/// scanners of one model keep their numbers so they can be told apart. Every row says how it is reached.
+pub fn display_labels(entries: &[(String, String)]) -> Vec<String> {
+    let base = |n: &str| without_windows_number(n).unwrap_or(n).to_string();
+    entries
+        .iter()
+        .map(|(name, protocol)| {
+            let b = base(name);
+            let shared = entries.iter().filter(|(o, p)| p == protocol && base(o) == b).count() > 1;
+            let shown = if shared { name.clone() } else { b };
+            format!("{shown} [{}]", interface_words(protocol))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+    fn e(n: &str, p: &str) -> (String, String) {
+        (n.to_string(), p.to_string())
+    }
+
+    #[test]
+    fn a_lone_scanner_loses_the_windows_number() {
+        assert_eq!(display_labels(&[e("EPSON ET-2800 Series #3", "WIA1")]), vec!["EPSON ET-2800 Series [Windows scanning, WIA]"]);
+    }
+
+    #[test]
+    fn two_scanners_of_one_model_keep_their_numbers() {
+        let l = display_labels(&[e("Canon LiDE 300", "WIA1"), e("Canon LiDE 300 #2", "WIA1")]);
+        assert_eq!(l, vec!["Canon LiDE 300 [Windows scanning, WIA]", "Canon LiDE 300 #2 [Windows scanning, WIA]"]);
+    }
+
+    #[test]
+    fn names_without_a_number_and_other_interfaces() {
+        assert_eq!(display_labels(&[e("Brother DS-640", "TWAIN"), e("HP #1 Scanner", "eSCL")]), vec!["Brother DS-640 [the maker's driver, TWAIN]", "HP #1 Scanner [over the network, eSCL]"]);
+    }
+}

@@ -55,6 +55,7 @@
 <li><a href="#cloud-ocr-speed-and-cost">Cloud OCR speed and cost</a></li>
 <li><a href="#barcodes-and-qr-codes">Barcodes and QR codes</a></li>
 <li><a href="#scan-from-any-program">Scan from any program</a></li>
+<li><a href="#my-scanner-is-listed-twice">My scanner is listed twice</a></li>
 <li><a href="#when-the-scanner-isn-t-found">When the scanner isn&#x27;t found</a></li>
 <li><a href="#trusting-a-network-scanner">Trusting a network scanner</a></li>
 </ul>
@@ -411,6 +412,8 @@ provider's page to buy credits, and set how much of the limit Scan Master may us
 <p>Choose Scan > Page Information (Alt+Enter) to read one note per code and copy it. Web addresses, Wi-Fi networks, contacts, calendar events, email addresses, phone numbers, text messages, map places, product numbers, ISBNs, GS1 data and USPS-shaped tracking numbers are named. The Batch Report has a Barcode column when a code was found.</p>
 <h2 id="scan-from-any-program">Scan from any program</h2>
 <p>In Tools > Keyboard Manager, Scan, choose a key for "Scan from any program (global key)". None is set until you do. Pressing it scans one page with your Preferences > Scanning settings and reads it in ScanMaster, even when another program is in front or ScanMaster is minimised; ScanMaster comes to the front and says "Page 1 ready to read." ScanMaster has no tray mode, so it must be running. If no scanner is found it says so and does nothing else. Keys every program needs, such as plain letters or Ctrl+C, are refused, and you are told if another program already uses the key.</p>
+<h2 id="my-scanner-is-listed-twice">My scanner is listed twice</h2>
+<p>Each row in the Scan window's scanner list ends with how ScanMaster reaches the scanner: Windows scanning (WIA), the maker's driver (TWAIN) or over the network (eSCL). Windows adds " #2", " #3" to a name it has seen before; ScanMaster drops that number when the model appears once, and keeps it when you really have two of the same model. The Driver choice decides which kind of list you see, so the same scanner can appear once in each. Windows scanning is the one to try first.</p>
 <h2 id="when-the-scanner-isn-t-found">When the scanner isn't found</h2>
 <p><strong>Tools &rsaquo; Scanner Diagnostics…</strong> looks for scanners every way Scan Master knows:
 <strong>Scan Local</strong> (scanners connected to this computer, through WIA, TWAIN and network scanners

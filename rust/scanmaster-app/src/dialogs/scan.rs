@@ -455,8 +455,8 @@ fn on_devices_done(hwnd: HWND) {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, CB_RESETCONTENT, CB_ADDSTRING, CB_SETCURSEL};
         if let Ok(combo) = GetDlgItem(Some(hwnd), SCAN_ID_DEVICE_COMBO) {
             let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
-            for entry in &entries {
-                let display = format!("{} [{}]", entry.name, entry.protocol);
+            let labels = scanner::display_labels(&entries.iter().map(|e| (e.name.clone(), e.protocol.clone())).collect::<Vec<_>>());
+            for display in &labels {
                 let wide = framework::to_wide(&display);
                 let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
             }

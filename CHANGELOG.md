@@ -7,6 +7,10 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ## [2.82.0] - unreleased
 
+### Clearer scanner list
+
+- Each scanner in the Scan window says how it is reached ("Windows scanning, WIA", "the maker's driver, TWAIN", "over the network, eSCL"). A lone scanner no longer shows Windows' "#3" after its name; two scanners of the same model keep their numbers so they can be told apart.
+
 ### Help brought up to date
 
 - **New pages:** First steps (from paper to audio, for a screen reader user), Tables (every table command with its menu path and shortcut), Formats: what is kept and what is lost, Security and privacy: what is sent where, Troubleshooting, and What's new (2.62.0 onward).
