@@ -5,6 +5,46 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.78.0] - 2026-12-18
+
+### Phonon brought up to the add-on's 2.0.9
+
+ScanMaster's Phonon was made from the Phonon NVDA add-on 1.0.10 (November). The project (github.com/OnjLouis/phononNVDA, GPL-2.0, by Andre Louis; the model is Gradium's, CC BY-NC 4.0) has since released 2.0.0 to 2.0.9. This release follows it:
+
+- **107 voices**: five new English voices, Reuben and Tilly (British) and Sterling, Marlowe and Brooklyn (American).
+- **Ten more languages**: Arabic, Dutch, Finnish, Hindi, Italian, Japanese, Korean, Norwegian, Polish and Swedish (58 voices), as the add-on's optional language packs. In the Plugin Manager choose Phonon, Import engine, and pick a pack file (`phonon-it.zip` and so on, about 100 MB each, from the project's "Phonon Language Packs v1" release). ScanMaster accepts only the exact published files (size and SHA-256 are checked before anything is unpacked, and only the pack's own files are taken). Packs you downloaded in NVDA are copied when you import the add-on.
+- **Volume boost** (new Phonon setting): a gain of 1.5 that bends smoothly towards -1 dBFS, so it never clips.
+- **Importing the 2.0.9 add-on** works the same way as before (the file layout did not change). Voices and engine files you already imported keep working; the new engine program is fetched by the Plugin Manager.
+- Not taken from the add-on: its tagged-language voice routing, the Smooth Say All option and its spelling prompts for single Arabic letters. Phonon's own model, library and voices are still not redistributed by ScanMaster.
+
+Not checked: with a real screen reader; GPU speech was measured on this PC only.
+
+---
+
+## [2.77.0] - 2026-12-18
+
+### Tested in the running program, and what that found
+
+Everything from 2.62.0 to 2.76.0 was run in the real program (not only in tests): the Table menu, saving one document to every format and opening each again, text files in other encodings, Markdown lists and pictures, fonts and colours through Word, OpenDocument and RTF, DAISY 2.02 and 3, NIMAS, the 2.72.0 protections, and every window at 100%, 150% and 200% with a small screen. What did not work is fixed here.
+
+- **Save As** no longer offers types it cannot write (Kindle, CHM, old Word .doc, PowerPoint, Excel). Choosing one of them used to end, after you had typed a name, in "doc export is not supported". They still open.
+- **Table > Header Row On or Off**: switching the header row off said "Not in a table. Move the cursor into a table cell first." Now it says "Header row off."
+- **Table forms** (Go to Cell, Sort, Column Width and the others): a number that is not a number or is out of range was quietly replaced by the old value, so asking for row 99 of a 5-row table stayed where you were and said nothing. Now a message says what is wrong ("Row must be a whole number from 1 to 5.") and the form stays open with the focus on that box.
+- **Markdown**: the header cells of a table were saved as `**Name**` (read out as "star star Name star star", and bold again when opened); and a file with no title of its own had `---`, `title: "file name"`, `---` added at the top on every save. Neither happens now.
+- **Windows a screen reader could not name**: the list in Split and Convert, the list in Tabs, the account details box in Preferences (Cloud OCR and AI) and the text in About now have a label before them. In Scan, Tab went from the Countdown box back up to the OCR boxes; it now follows the order on the page.
+
+### New: Edit > Read Only
+
+- **Edit > Read Only** is a checked menu item (letter O): checked means the document is read only, unchecked means you can edit it. Each document (tab) has its own setting, and it is not stored in the file. Your screen reader says "Read only on" or "Read only off"; the title bar says "(read only)" and the status bar starts with "Read only".
+- **Protected files open read only**: a file Windows will not let ScanMaster save over (it has the read-only mark, or it is on a read-only share or folder) opens with Read Only checked, and a message says why. Before, such a file opened editable and only failed at Save with "Access is denied". Preferences > Advanced > "Open write-protected files as read only" (on) controls this; "Open files from the internet as read only" (off) does the same for files marked as downloaded or received as an attachment.
+- **Only changes are blocked**: reading, moving, searching, selecting, copying, listening and exporting still work. Typing, Delete, Backspace, Enter, paste, cut, undo, Replace and every command that inserts, formats, sorts or rewrites say "Read only" and change nothing.
+- **Saving a file that is still protected** now asks what to do instead of failing: remove the read-only mark and save, save a copy under another name (Save As), or cancel. The mark is only removed when you choose that. A save refused for another permission reason now suggests Save As.
+- Give it a shortcut in the Keyboard Manager (Edit > Read only); it has none at first.
+
+Not checked: with a real screen reader (NVDA, JAWS), with a real network share, and with Windows voice typing or other input methods that insert text without keys (they are not blocked).
+
+---
+
 ## [2.76.0] - 2026-12-10
 
 ### NIMAS books ready for the NIMAC
