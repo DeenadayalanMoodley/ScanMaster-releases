@@ -23,6 +23,13 @@ Dates use ISO 8601 (YYYY-MM-DD).
 - **Zoom for the picture**: Fit page, Fit width, Zoom in, Zoom out on the bar and under View > Picture (give them keys in the Keyboard Manager); the mouse wheel moves around a zoomed picture. System colours, so High Contrast is followed; no flicker when resizing.
 - Not done: marking on the picture the line the caret is on (the OCR word positions are not kept after reading). Not tested with a screen reader.
 
+### Help brought up to date
+
+- **New pages:** First steps (from paper to audio, for a screen reader user), Tables (every table command with its menu path and shortcut), Formats: what is kept and what is lost, Security and privacy: what is sent where, Troubleshooting, and What's new (2.62.0 onward).
+- **Corrected:** F3 does not pause reading (Ctrl+F2 and F2 pause and resume); Preferences has no Ctrl+, shortcut; the Batch Report does have a Barcode column; the Table shortcuts, the Keyboard Manager categories, the menu bar (Table), the Scan dialog's Driver list, and Preferences > Advanced (recovery copies, never save a PDF without tags) are described as they are. Menu names in the help now match the menus.
+- **Checked by the build:** `scripts/build-help.py --check` (run by the help test) fails if a menu item is not named in the help or a default shortcut is missing from the shortcuts page.
+- Not heard with a screen reader. The findings are in `docs/help-audit-2026-12.md`.
+
 ---
 
 ## [2.80.0] - 2026-12-18
