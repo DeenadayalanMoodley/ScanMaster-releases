@@ -37,14 +37,14 @@ const NEURALVOICES_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/Scan
 const SPEECH_HOSTS_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/speech-hosts-v1/";
 
 /// Phonon's program is released on its own.
-const PHONON_HOST_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/phonon-host-v2/";
+const PHONON_HOST_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/phonon-host-v3/";
 
 /// `(add-on id, program, SHA-256, bytes, arguments)`; `{dir}` is the add-on's folder.
 const ENGINE_HOSTS: &[(&str, &str, &str, u64, &[&str])] = &[
     ("kokoro", "kokoro-host.exe", "cfaf67b93363f5d0a91dc77432f2d4144506850fd304ddc471f97f9f39d8a50f", 52837888, &["--models", "{dir}", "--espeak", "{dir}\\..\\piper"]),
     ("piper", "piper-host.exe", "053dc7f774c4069998539313fcde02dfa33cf993f5b855b820cb5e62915cdaae", 22899200, &["--models", "{dir}"]),
     ("supertonic", "supertonic-host.exe", "76d3dba8d5c2e43f33acd40776e337724d630fa955053ec2ef21b16db08daecc", 23333888, &["--models", "{dir}"]),
-    ("phonon", "phonon-host.exe", "03a8c3a351c602d4d3d6e9b53c3b26e5e1ccc59035c8dec7708c89b6c6ba9937", 20693504, &["--models", "{dir}"]),
+    ("phonon", "phonon-host.exe", "d0843c300ed168059d6672b17334530e4a1f2a6f5efc916c3b8f47c87d25323c", 20993536, &["--models", "{dir}"]),
 ];
 
 /// The engine program of a built-in speech engine add-on (`kokoro`, `piper`, `supertonic`).

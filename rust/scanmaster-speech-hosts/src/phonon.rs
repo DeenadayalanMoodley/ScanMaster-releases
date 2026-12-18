@@ -178,6 +178,11 @@ impl Phonon {
                 return Err("Phonon's model is not imported yet. In the Plugin Manager choose Phonon, then Import, and pick the phonon-*.nvda-addon file.".into());
             }
         }
+        // Language packs need nothing from ScanMaster: those downloaded in NVDA are copied, and published pack files put
+        // in <folder>\language-packs are verified and unpacked.
+        for code in phonon::sync_packs(dir) {
+            eprintln!("[phonon] language pack {code} installed");
+        }
         let (lib, api) = load_api(&dir.join("bin"))?;
         let mut adapters: Vec<(String, String)> = Vec::new();
         if vulkan_present() {

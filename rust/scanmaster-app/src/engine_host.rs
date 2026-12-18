@@ -627,8 +627,11 @@ mod phonon_tests {
         assert!(boosted_rms > plain_rms * 1.1, "volume boost is louder: {plain_rms} -> {boosted_rms}");
         send_option(&pipe, "volume_boost", "0").expect("SET volume_boost");
         if let Some(pack) = std::env::var_os("PHONON_PACK").map(PathBuf::from) {
-            let code = crate::phonon_import::import_pack(&home_s, &pack, |_| {}).expect("import the language pack");
-            println!("language pack {code} imported");
+            // The engine program unpacks a published pack file put in its language-packs folder by itself (no ScanMaster
+            // code involved), so Phonon updates need no new ScanMaster.
+            let drop = dir.join("language-packs");
+            std::fs::create_dir_all(&drop).unwrap();
+            std::fs::copy(&pack, drop.join(pack.file_name().unwrap())).unwrap();
             stop_all();
             let offered = voices(&home_s, &engine);
             assert!(offered.len() > 107 && offered.iter().any(|v| v.id == "Giulia" && v.locale == "it-IT"), "the pack's voices are offered");

@@ -68,101 +68,18 @@ pub fn import_addon(home_dir: &str, addon: &Path, mut progress: impl FnMut(&str)
     Ok(count)
 }
 
-/// The marker file a pack folder carries: the SHA-256 of the pack it was made from.
-const PACK_MARKER: &str = ".pack-sha256";
-
-/// Unpacks one language pack (`phonon-<code>.zip`) into `languages/<code>`. The file must be exactly one of the
-/// published packs (size and SHA-256 are checked before anything is read as a zip), must hold exactly the files
-/// of that pack, and is unpacked to a temporary folder that replaces the old one only when complete.
-pub fn import_pack(home_dir: &str, file: &Path, mut progress: impl FnMut(&str)) -> Result<String, String> {
-    let size = file.metadata().map_err(|e| format!("cannot read {}: {e}", file.display()))?.len();
-    let by_size: Vec<_> = scanmaster_core::phonon::PACK_FILES.iter().filter(|p| p.1 == size).collect();
-    if by_size.is_empty() {
-        return Err(format!("{} is not one of the Phonon language packs (phonon-ar.zip, phonon-it.zip, ...).", file.display()));
-    }
-    progress("checking the file");
-    let digest = scanmaster_core::download_verify::sha256_hex_file(file)?;
-    let Some(entry) = by_size.into_iter().find(|p| p.2.eq_ignore_ascii_case(&digest)) else {
-        return Err(format!("{} is not the language pack Phonon publishes (its checksum does not match).", file.display()));
-    };
-    let code = entry.0;
-    install_pack(home_dir, file, code, entry.2, progress)?;
-    Ok(code.to_string())
-}
-
-fn install_pack(home_dir: &str, file: &Path, code: &str, sha256: &str, mut progress: impl FnMut(&str)) -> Result<(), String> {
-    let Some(mut wanted) = scanmaster_core::phonon::pack_members(code) else { return Err(format!("{code} is not a Phonon language pack.")) };
-    wanted.sort();
-    let zip_file = std::fs::File::open(file).map_err(|e| format!("cannot open {}: {e}", file.display()))?;
-    let mut zip = zip::ZipArchive::new(zip_file).map_err(|e| format!("{} is not a zip file: {e}", file.display()))?;
-    let mut names: Vec<String> = (0..zip.len()).filter_map(|i| zip.by_index(i).ok().and_then(|e| e.enclosed_name()).map(|n| n.to_string_lossy().replace('\\', "/"))).collect();
-    names.sort();
-    if names != wanted {
-        return Err("The language pack does not hold the files it should.".into());
-    }
-    let languages = engine_dir(home_dir).join("languages");
-    let stage = languages.join(format!(".incoming-{code}"));
-    let _ = std::fs::remove_dir_all(&stage);
-    std::fs::create_dir_all(stage.join("voices")).map_err(|e| format!("cannot create {}: {e}", stage.display()))?;
-    let unpacked = (|| -> Result<(), String> {
-        for i in 0..zip.len() {
-            let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-            if entry.is_dir() || entry.encrypted() {
-                return Err("The language pack holds something it should not.".into());
-            }
-            // Refuses absolute paths and "..".
-            let Some(relative) = entry.enclosed_name() else { return Err("The language pack holds an unsafe path.".into()) };
-            let target = relative.to_string_lossy().replace('\\', "/").split('/').fold(stage.clone(), |p, part| p.join(part));
-            progress(&relative.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-            let mut out = std::fs::File::create(&target).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
-            std::io::copy(&mut entry, &mut out).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
-        }
-        std::fs::write(stage.join(PACK_MARKER), sha256).map_err(|e| e.to_string())
-    })();
-    if let Err(e) = unpacked {
-        let _ = std::fs::remove_dir_all(&stage);
-        return Err(e);
-    }
+/// Unpacks one language pack (`phonon-<code>.zip`); the work is in `scanmaster_core::phonon`, which the engine
+/// program uses as well (it also picks up packs by itself, so Phonon does not depend on this button).
+pub fn import_pack(home_dir: &str, file: &Path, progress: impl FnMut(&str)) -> Result<String, String> {
     crate::engine_host::stop_all();
-    let target = languages.join(code);
-    let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&stage, &target).map_err(|e| format!("cannot install the language pack: {e}"))
+    scanmaster_core::phonon::import_pack_file(&engine_dir(home_dir), file, progress).map(str::to_string)
 }
 
-/// The folder NVDA's Phonon add-on keeps downloaded language packs in (`<code>-<sha256>` folders).
-pub fn nvda_packs_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Phonon").join("language-packs"))
-}
+pub use scanmaster_core::phonon::nvda_packs_dir;
 
-/// Copies the language packs downloaded in NVDA beside the engine. Only a folder whose name and marker carry the
-/// published SHA-256 of its pack and that holds exactly the pack's files is taken. Returns the codes copied.
+/// Copies the language packs downloaded in NVDA beside the engine; returns the codes copied.
 pub fn copy_nvda_packs(home_dir: &str, nvda_packs: &Path) -> Vec<&'static str> {
-    let mut copied = Vec::new();
-    for &(code, _, sha) in scanmaster_core::phonon::PACK_FILES.iter() {
-        let source = nvda_packs.join(format!("{code}-{sha}"));
-        let Some(members) = scanmaster_core::phonon::pack_members(code) else { continue };
-        if std::fs::read(source.join(PACK_MARKER)).map_or(true, |m| m != sha.as_bytes()) || !members.iter().all(|m| source.join(m).is_file()) {
-            continue;
-        }
-        let target = engine_dir(home_dir).join("languages").join(code);
-        if std::fs::read(target.join(PACK_MARKER)).is_ok_and(|m| m == sha.as_bytes()) {
-            continue;
-        }
-        let stage = engine_dir(home_dir).join("languages").join(format!(".incoming-{code}"));
-        let _ = std::fs::remove_dir_all(&stage);
-        let ok = std::fs::create_dir_all(stage.join("voices")).is_ok()
-            && members.iter().all(|m| std::fs::copy(source.join(m), stage.join(m)).is_ok())
-            && std::fs::write(stage.join(PACK_MARKER), sha).is_ok();
-        if ok {
-            let _ = std::fs::remove_dir_all(&target);
-            if std::fs::rename(&stage, &target).is_ok() {
-                copied.push(code);
-                continue;
-            }
-        }
-        let _ = std::fs::remove_dir_all(&stage);
-    }
-    copied
+    scanmaster_core::phonon::copy_nvda_packs(&engine_dir(home_dir), nvda_packs)
 }
 
 /// Copies the voices imported in NVDA (the add-on keeps them in the NVDA settings folder) beside the engine,
@@ -271,12 +188,13 @@ mod tests {
             zip.finish().unwrap();
             path
         };
-        assert!(install_pack(&home, &make(true), "it", "00", |_| {}).is_err());
+        let engine = engine_dir(&home);
+        assert!(scanmaster_core::phonon::install_pack(&engine, &make(true), "it", "00", |_| {}).is_err());
         assert!(!dir.join("speech").join("phonon").join("languages").join("it").exists());
-        install_pack(&home, &make(false), "it", "00", |_| {}).unwrap();
+        scanmaster_core::phonon::install_pack(&engine, &make(false), "it", "00", |_| {}).unwrap();
         let installed = dir.join("speech").join("phonon").join("languages").join("it");
         assert!(installed.join("model.safetensors").is_file() && installed.join("voices").join("Giulia.safetensors").is_file());
-        assert_eq!(std::fs::read(installed.join(PACK_MARKER)).unwrap(), b"00");
+        assert_eq!(std::fs::read(installed.join(scanmaster_core::phonon::PACK_MARKER)).unwrap(), b"00");
         assert!(!installed.parent().unwrap().join(".incoming-it").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
