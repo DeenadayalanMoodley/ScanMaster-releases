@@ -100,23 +100,30 @@ fn push(make: impl FnOnce(usize) -> PageEntry) {
 
 /// Logs a page an OCR engine just read (or failed on).
 pub(crate) fn record_result(engine_name: &str, reports_confidence: bool, result: &Result<OcrResult, String>) {
-    push(|n| match result {
-        Ok(r) => batch_report::entry_for_text(n, engine_name, reports_confidence, &r.text, &r.words),
-        Err(e) => {
-            let mut entry = PageEntry::new(n, PageStatus::Failed, engine_name);
-            entry.note = e.clone();
-            entry
-        }
+    let barcode = crate::barcodes::take_report_text();
+    push(|n| {
+        let mut entry = match result {
+            Ok(r) => batch_report::entry_for_text(n, engine_name, reports_confidence, &r.text, &r.words),
+            Err(e) => {
+                let mut entry = PageEntry::new(n, PageStatus::Failed, engine_name);
+                entry.note = e.clone();
+                entry
+            }
+        };
+        entry.barcode = barcode;
+        entry
     });
 }
 
 /// Logs a page whose text came from the PDF itself.
 pub(crate) fn record_text_layer(text: &str) {
+    crate::barcodes::clear_last();
     push(|n| batch_report::entry_for_text(n, "PDF text layer (no OCR)", false, text, &[]));
 }
 
 /// Logs a page that was not read: only scanned as a picture.
 pub(crate) fn record_skipped(reason: &str) {
+    crate::barcodes::clear_last();
     push(|n| {
         let mut e = PageEntry::new(n, PageStatus::Skipped, "No OCR");
         e.note = reason.to_string();

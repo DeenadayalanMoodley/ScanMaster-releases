@@ -277,6 +277,7 @@ pub fn page_count_blocking(bytes: &[u8]) -> Result<u32, String> {
 /// Reads one page picture with `engine`, adds the page to the batch log
 /// (File > Batch Report), and returns its text.
 async fn recognize_logged(engine: &OcrEngineChoice, png: &[u8], lang: &str) -> Result<String, String> {
+    crate::barcodes::note_page(png);
     let result = match engine {
         OcrEngineChoice::Windows => crate::ocr_windows::recognize(png, lang).await,
         OcrEngineChoice::Tesseract => crate::ocr_tesseract::recognize(png, lang),

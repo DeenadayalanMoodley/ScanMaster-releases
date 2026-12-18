@@ -428,6 +428,7 @@ fn recognise(mode: Mode, png: &[u8], lang: &str) -> Result<String, String> {
         Mode::Datalab => ("Datalab", false),
         _ => ("Windows OCR", false),
     };
+    crate::barcodes::note_page(png);
     let result = recognise_full(mode, png, lang);
     crate::batch_log::record_result(name, reports, &result);
     result.map(|r| r.text)

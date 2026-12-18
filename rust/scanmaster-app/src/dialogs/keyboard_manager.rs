@@ -249,6 +249,8 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("scan.ocr_all", "", "OCR all pages", "Scan"),
     ("scan.compare_ocr", "", "Compare OCR results", "Scan"),
     ("scan.batch_report", "", "Batch report", "Scan"),
+    ("scan.global_scan", "", "Scan from any program (global key)", "Scan"),
+    ("scan.page_information", "Alt+Return", "Page information (barcodes and QR codes)", "Scan"),
     // Tools
     ("tools.spell_check", "F7", "Spell check", "Tools"),
     ("tools.grammar", "", "Grammar check", "Tools"),
@@ -898,6 +900,15 @@ fn do_add_keystroke(hwnd: HWND) {
     let profile_id = active_profile_id();
     let this = find_feature(&feature).map_or(feature.clone(), |(_, _, d, _)| d.to_string());
     let key = shown(&chord);
+    // The global scan key works in every program, so keys every program needs are refused and a key another
+    // program holds is reported here, not found out later.
+    if feature == crate::global_scan::FEATURE {
+        if let Err(why) = crate::global_scan::check_new_chord(&chord) {
+            set_text(hwnd, KM_ID_CONFLICT_LABEL, "Not changed.");
+            let _ = crate::show_message_box(hwnd, &why, "Keyboard Manager");
+            return;
+        }
+    }
 
     let conflict = conflicts_with(profile_id, &chord, &feature);
     if let Some(other) = &conflict {

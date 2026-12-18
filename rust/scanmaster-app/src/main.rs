@@ -31,6 +31,8 @@ mod job_mailbox;
 mod library;
 mod menu_bar_check;
 mod speaker_detect;
+mod barcodes;
+mod global_scan;
 mod batch_log;
 mod ocr_compare;
 mod page_source;
@@ -512,6 +514,8 @@ const ID_SCAN_OCR_PAGE: usize = 1910;
 const ID_SCAN_OCR_ALL: usize = 1911;
 const ID_SCAN_COMPARE_OCR: usize = 1912;
 const ID_SCAN_BATCH_REPORT: usize = 1913;
+const ID_SCAN_PAGE_INFO: usize = 1914;
+const ID_SCAN_GLOBAL_SCAN: usize = 1915;
 
 // Review menu command ids.
 const ID_REVIEW_INSERT_COMMENT: usize = 2100;
@@ -2646,6 +2650,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(scan_menu, ID_SCAN_CAMERA, "Capture from &Camera…\tCtrl+Shift+C");
         append_str(scan_menu, ID_SCAN_OCR_LANGUAGE_MANAGER, "Manage OCR &Languages…");
         append_str(scan_menu, ID_SCAN_BATCH_REPORT, "Batch Re&port…");
+        append_str(scan_menu, ID_SCAN_PAGE_INFO, "Page &Information…");
 
         let review_menu = CreatePopupMenu_checked();
         append_str(review_menu, ID_REVIEW_INSERT_COMMENT, "&Insert Comment…\tCtrl+Alt+M");
@@ -2827,7 +2832,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("scan.recognize", ID_SCAN_RECOGNIZE_ONLY), ("scan.ocr_page", ID_SCAN_OCR_PAGE), ("scan.ocr_all", ID_SCAN_OCR_ALL), ("scan.before", ID_SCAN_BEFORE),
     ("scan.after", ID_SCAN_AFTER), ("scan.at_begin", ID_SCAN_AT_BEGIN),
     ("scan.at_end", ID_SCAN_AT_END), ("scan.ocr_languages", ID_SCAN_OCR_LANGUAGE_MANAGER),
-    ("scan.compare_ocr", ID_SCAN_COMPARE_OCR), ("scan.batch_report", ID_SCAN_BATCH_REPORT),
+    ("scan.compare_ocr", ID_SCAN_COMPARE_OCR), ("scan.batch_report", ID_SCAN_BATCH_REPORT), ("scan.page_information", ID_SCAN_PAGE_INFO), ("scan.global_scan", ID_SCAN_GLOBAL_SCAN),
 
     ("tools.spell_check", ID_TOOLS_SPELLING), ("tools.grammar", ID_TOOLS_GRAMMAR),
     ("tools.dictionary", ID_TOOLS_DICTIONARY), ("tools.autocorrect", ID_TOOLS_AUTOCORRECT),
@@ -2897,6 +2902,7 @@ pub(crate) fn rebuild_live_accelerators() {
     });
     if let Some(hwnd) = main_window() {
         apply_menu_shortcut_labels(hwnd);
+        global_scan::sync(hwnd);
     }
 }
 
@@ -3510,6 +3516,7 @@ fn run_app(
                 || dialogs::split_convert::route_split_convert_is_dialog_message(&msg)
                 || dialogs::speaker_detect::route_speaker_detect_is_dialog_message(&msg)
                 || dialogs::ocr_compare::route_ocr_compare_is_dialog_message(&msg)
+                || dialogs::page_info::route_page_info_is_dialog_message(&msg)
                 || dialogs::library_add::route_library_add_is_dialog_message(&msg)
                 || dialogs::cloud_tts_edit::route_cloud_tts_edit_is_dialog_message(&msg)
                 || dialogs::api_key_edit::route_api_key_edit_is_dialog_message(&msg)
@@ -7015,6 +7022,8 @@ const WM_APP_PAGE_OCR_DONE: u32 = 0x800D;
 /// (tab index, [(page index, text)], failures) from the page-OCR worker.
 static PENDING_PAGE_OCR: job_mailbox::Mailbox<(usize, Vec<(usize, String)>, Vec<String>)> = job_mailbox::Mailbox::new();
 static PAGE_OCR_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What the page-OCR worker found about barcodes and QR codes, as a sentence to say after the pages are recognised.
+static PAGE_OCR_CODES: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Recognises the scanned image of the current page (or of every page)
 /// and replaces that page's text with the result, on a worker thread.
@@ -7053,12 +7062,27 @@ pub(crate) fn ocr_page_images(hwnd: HWND, all: bool) -> bool {
     std::thread::spawn(move || {
         let mut done = Vec::new();
         let mut failures = Vec::new();
+        let (mut with_codes, jobs_total) = (0usize, jobs.len());
+        let mut only_bytes = None;
         for (index, bytes) in jobs {
+            barcodes::note_page(&bytes);
+            if !barcodes::codes_for(&bytes).is_empty() {
+                with_codes += 1;
+            }
+            if jobs_total == 1 {
+                only_bytes = Some(bytes.clone());
+            }
             match scanner::recognize_image(engine, &bytes, &lang, &keys) {
                 Ok(text) => done.push((index, text)),
                 Err(e) => failures.push(format!("page {}: {e}", index + 1)),
             }
         }
+        let said = match (jobs_total, only_bytes) {
+            (1, Some(b)) => barcodes::announcement(&b),
+            _ if with_codes > 0 => format!("Barcodes or QR codes were found on {with_codes} of {jobs_total} pages. {} shows them for each page.", barcodes::show_key()),
+            _ => String::new(),
+        };
+        *PAGE_OCR_CODES.lock().unwrap_or_else(|e| e.into_inner()) = said;
         PENDING_PAGE_OCR.post((tab, done, failures));
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -7091,7 +7115,8 @@ fn apply_page_ocr_results(hwnd: HWND) {
         message.push_str(&format!(" {} failed: {}", failures.len(), failures.join("; ")));
         let _ = show_message_box(hwnd, &message, "OCR");
     } else {
-        announce_for_screen_reader(message);
+        let codes = std::mem::take(&mut *PAGE_OCR_CODES.lock().unwrap_or_else(|e| e.into_inner()));
+        announce_for_screen_reader(if codes.is_empty() { message } else { format!("{message} {codes}") });
     }
     update_status_bar();
 }
@@ -10333,6 +10358,8 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         }
         ID_SCAN_COMPARE_OCR => dialogs::ocr_compare::show_ocr_compare_dialog(hwnd),
         ID_SCAN_BATCH_REPORT => dialogs::batch_report::run(hwnd),
+        ID_SCAN_PAGE_INFO => dialogs::page_info::show_page_info_dialog(hwnd),
+        ID_SCAN_GLOBAL_SCAN => global_scan::on_hotkey(hwnd),
         ID_REVIEW_INSERT_COMMENT => {
             do_comment_insert(hwnd);
         }
@@ -12129,6 +12156,10 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                 apply_page_ocr_results(hwnd);
                 LRESULT(0)
             }
+            m if global_scan::is_hotkey(m, wparam.0) => {
+                global_scan::on_hotkey(hwnd);
+                LRESULT(0)
+            }
             WM_APP_INSERT_TEXT => {
                 // Insert text from a background thread (OCR result)
                 if let Some(text) = PENDING_INSERT_TEXT.take() {
@@ -12894,6 +12925,7 @@ fn main() -> windows::core::Result<()> {
 
     let haccel = build_accelerators();
     apply_menu_shortcut_labels(hwnd);
+    global_scan::sync(hwnd);
 
     // No tokio runtime needed for the editor - RichEdit/TOM is synchronous
     // COM. tokio is still available for OCR/TTS subsystems but the main

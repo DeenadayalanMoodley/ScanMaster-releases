@@ -99,6 +99,10 @@ static WORKER_RUNNING: Mutex<bool> = Mutex::new(false);
 /// the scan runs and the result is announced.
 static SCANNING_IN_BACKGROUND: AtomicBool = AtomicBool::new(false);
 static LAST_STATUS: Mutex<String> = Mutex::new(String::new());
+/// A scan started by the global scan key: hidden, one page, read, and announced as "Page N ready to read."
+static QUICK_SCAN: AtomicBool = AtomicBool::new(false);
+/// The picture of the page the quick scan just added, for the sentence about its barcodes.
+static QUICK_LAST_IMAGE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// OCR engine + language for the running "Scan + OCR" job (`None` = Scan
 /// Only). Read by the worker thread, so a real static, not thread_local.
 static SCAN_OCR: Mutex<Option<(scanner::OcrEngine, String, scanner::CloudOcrKeys)>> = Mutex::new(None);
@@ -141,6 +145,33 @@ pub(crate) fn show_scan_dialog(hwnd_owner: HWND, operation: ScanOperation, inser
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
     None
+}
+
+/// The global scan key (see `crate::global_scan`): scans one page with the Preferences > Scanning settings without
+/// showing the Scan window, reads it and adds it to the open document.
+pub(crate) fn quick_scan(owner: HWND) {
+    if *WORKER_RUNNING.lock().unwrap() || QUICK_SCAN.load(Ordering::SeqCst) {
+        crate::announce_for_screen_reader("A scan is already running.".to_string());
+        return;
+    }
+    OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(owner));
+    let first_open = DIALOG.with(|cell| cell.borrow().is_none());
+    let hwnd = ensure_dialog();
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() } {
+        crate::announce_for_screen_reader("The Scan window is open. Use its Scan button.".to_string());
+        return;
+    }
+    crate::batch_log::begin("Scan");
+    if first_open {
+        apply_saved_defaults(hwnd);
+    }
+    let scan_only = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.scan_operation")).as_deref() == Some("scan");
+    set_combo_sel(hwnd, SCAN_ID_OPERATION_COMBO, if scan_only { 0 } else { 1 });
+    set_combo_sel(hwnd, SCAN_ID_MODE_COMBO, 0);
+    QUICK_SCAN.store(true, Ordering::SeqCst);
+    QUICK_LAST_IMAGE.lock().unwrap().clear();
+    crate::announce_for_screen_reader("Scanning.".to_string());
+    start_refresh_devices(hwnd);
 }
 
 pub(crate) fn route_scan_is_dialog_message(msg: &MSG) -> bool {
@@ -435,6 +466,19 @@ fn on_devices_done(hwnd: HWND) {
         }
     }
 
+    if QUICK_SCAN.load(Ordering::SeqCst) {
+        if entries.is_empty() {
+            QUICK_SCAN.store(false, Ordering::SeqCst);
+            crate::announce_for_screen_reader("No scanner found. Check that it is switched on and connected, then press the scan key again.".to_string());
+            return;
+        }
+        start_scan(hwnd);
+        if !*WORKER_RUNNING.lock().unwrap() {
+            QUICK_SCAN.store(false, Ordering::SeqCst);
+            crate::announce_for_screen_reader("The scan could not start.".to_string());
+        }
+        return;
+    }
     let user_refresh = USER_REFRESH.swap(false, Ordering::SeqCst);
     if entries.is_empty() {
         set_status(hwnd, "No devices found. Check connections and try Refresh.");
@@ -637,10 +681,13 @@ fn start_scan(hwnd: HWND) {
     let hwnd_raw = hwnd.0 as usize;
     set_status(hwnd, "Scanning...");
     set_busy(hwnd, true);
-    if crate::preferences_db_for_dialogs().is_some_and(|db| db.get_setting_bool("prefs.scan_background", false)) {
+    let quick = QUICK_SCAN.load(Ordering::SeqCst);
+    if quick || crate::preferences_db_for_dialogs().is_some_and(|db| db.get_setting_bool("prefs.scan_background", false)) {
         SCANNING_IN_BACKGROUND.store(true, Ordering::SeqCst);
         framework::hide_dialog(hwnd);
-        crate::announce_for_screen_reader("Scanning in the background.".to_string());
+        if !quick {
+            crate::announce_for_screen_reader("Scanning in the background.".to_string());
+        }
     }
 
     std::thread::spawn(move || {
@@ -757,6 +804,7 @@ fn report_one_page(hwnd_raw: usize, mut page: ScannedPage) {
     if let Some((engine, lang, keys)) = ocr {
         if !page.image_bytes.is_empty() && page.ocr_text.is_empty() {
             report_status(hwnd_raw, "Recognising text...");
+            crate::barcodes::note_page(&page.image_bytes);
             let result = scanner::recognize_image_full(engine, &page.image_bytes, &lang, &keys);
             let (name, reports) = crate::batch_log::scan_label(engine, &keys);
             crate::batch_log::record_result(&name, reports, &result);
@@ -811,6 +859,11 @@ fn on_page_done(hwnd: HWND) {
         // `Page.ImagePath`).
         crate::insert_scanned_page_image(index, &page.image_bytes);
         set_preview(hwnd, &page.image_bytes);
+        if QUICK_SCAN.load(Ordering::SeqCst) {
+            *QUICK_LAST_IMAGE.lock().unwrap() = page.image_bytes.clone();
+        } else {
+            crate::barcodes::announce_page(&page.image_bytes);
+        }
     }
 }
 
@@ -887,6 +940,20 @@ fn on_scan_done(hwnd: HWND) {
     }
     if SCANNING_IN_BACKGROUND.swap(false, Ordering::SeqCst) {
         let status = LAST_STATUS.lock().unwrap().clone();
+        if QUICK_SCAN.swap(false, Ordering::SeqCst) {
+            let image = std::mem::take(&mut *QUICK_LAST_IMAGE.lock().unwrap());
+            let said = if page_added {
+                let number = crate::with_active_editor(|e| crate::page_manager::current_page_index(e).max(0) + 1).unwrap_or(1);
+                let codes = crate::barcodes::announcement(&image);
+                if codes.is_empty() { format!("Page {number} ready to read.") } else { format!("Page {number} ready to read. {codes}") }
+            } else if status.is_empty() {
+                "Scan finished, but no page was added.".to_string()
+            } else {
+                status
+            };
+            crate::announce_for_screen_reader(said);
+            return;
+        }
         crate::announce_for_screen_reader(if status.is_empty() { "Scan finished.".to_string() } else { status });
         return;
     }

@@ -85,6 +85,7 @@ pub(crate) const PREF_ID_SCAN_BACKGROUND: i32 = 4480;
 pub(crate) const PREF_ID_SCAN_PREVIEW: i32 = 4481;
 pub(crate) const PREF_ID_SCAN_MAX_ADF: i32 = 4482;
 pub(crate) const PREF_ID_SCAN_DUPLEX: i32 = 4483;
+pub(crate) const PREF_ID_SCAN_CODES: i32 = 4484;
 /// "Page clean-up" heading, then one check box per
 /// `image_processing::OPTIONS` entry (4961..=4973; 454x belong to Effect Presets).
 const PREF_ID_SCAN_CLEANUP_LABEL: i32 = 4960;
@@ -245,7 +246,7 @@ const PAGE_IDS: &[&[i32]] = &[
     // Scanning
     &[4723, 4724, PREF_ID_SCAN_DRIVER, 4725, PREF_ID_SCAN_OPERATION, 4726, PREF_ID_SCAN_DPI, 4727, PREF_ID_SCAN_COLOR,
       4728, PREF_ID_SCAN_MODE, 4729, PREF_ID_SCAN_INSERT, 4730, PREF_ID_SCAN_DEST, 4731, PREF_ID_SCAN_OCR_ENGINE,
-      4732, PREF_ID_SCAN_OCR_LANG, PREF_ID_SCAN_BACKGROUND, PREF_ID_SCAN_PREVIEW, 4733, PREF_ID_SCAN_MAX_ADF, PREF_ID_SCAN_DUPLEX,
+      4732, PREF_ID_SCAN_OCR_LANG, PREF_ID_SCAN_BACKGROUND, PREF_ID_SCAN_PREVIEW, 4733, PREF_ID_SCAN_MAX_ADF, PREF_ID_SCAN_DUPLEX, PREF_ID_SCAN_CODES,
       PREF_ID_SCAN_CLEANUP_LABEL, 4961, 4962, 4963, 4964, 4965, 4966, 4967, 4968, 4969, 4970, 4971, 4972, 4973],
     // Speech
     &[4734, 4735, PREF_ID_SPEECH_ENGINE, 4736, PREF_ID_SPEECH_CHUNK, 4737, PREF_ID_SPEECH_VOICE, 4738, PREF_ID_SPEECH_RATE,
@@ -580,6 +581,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "OCR lang:", 0, x, y+180, 60, 18, 4732);
     // Real content installed by `load_all_settings`/`repopulate_ocr_lang_combo`.
     framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+178, 60, 200, PREF_ID_SCAN_OCR_LANG);
+    framework::control(hwnd, instance, &button_class, "Look for barcodes and &QR codes", framework::CHECKBOX_STYLE, x+140, y+178, 280, 20, PREF_ID_SCAN_CODES);
     framework::control(hwnd, instance, &button_class, "&Background scan", framework::CHECKBOX_STYLE, x, y+210, 120, 20, PREF_ID_SCAN_BACKGROUND);
     framework::control(hwnd, instance, &button_class, "Show pre&view", framework::CHECKBOX_STYLE, x+130, y+210, 100, 20, PREF_ID_SCAN_PREVIEW);
     framework::control(hwnd, instance, &static_class, "Max ADF pa&ges:", 0, x, y+240, 80, 18, 4733);
@@ -959,6 +961,7 @@ fn load_all_settings(hwnd: HWND) {
     set_combo_sel_by_code(hwnd, PREF_ID_SCAN_OCR_LANG, &db.get_setting("prefs.scan_ocr_lang").unwrap_or_else(|| "en".to_string()));
     set_check(hwnd, PREF_ID_SCAN_BACKGROUND, db.get_setting_bool("prefs.scan_background", false));
     set_check(hwnd, PREF_ID_SCAN_DUPLEX, db.get_setting_bool("prefs.scan_duplex", false));
+    set_check(hwnd, PREF_ID_SCAN_CODES, db.get_setting_bool("prefs.read_codes", true));
     set_check(hwnd, PREF_ID_SCAN_PREVIEW, db.get_setting_bool("prefs.scan_preview", true));
     set_text(hwnd, PREF_ID_SCAN_MAX_ADF, &db.get_setting_int("prefs.scan_max_adf_pages", 50).to_string());
     for (i, (key, _)) in crate::image_processing::OPTIONS.iter().enumerate() {
@@ -1104,6 +1107,7 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting("prefs.scan_ocr_lang", &crate::language_packs::code_from_combo_label(&get_combo_text(hwnd, PREF_ID_SCAN_OCR_LANG)));
     let _ = db.set_setting_bool("prefs.scan_background", get_check(hwnd, PREF_ID_SCAN_BACKGROUND));
     let _ = db.set_setting_bool("prefs.scan_duplex", get_check(hwnd, PREF_ID_SCAN_DUPLEX));
+    let _ = db.set_setting_bool("prefs.read_codes", get_check(hwnd, PREF_ID_SCAN_CODES));
     let _ = db.set_setting_bool("prefs.scan_preview", get_check(hwnd, PREF_ID_SCAN_PREVIEW));
     if let Ok(v) = get_text(hwnd, PREF_ID_SCAN_MAX_ADF).parse::<i32>() { let _ = db.set_setting_int("prefs.scan_max_adf_pages", v); }
     for (i, (key, _)) in crate::image_processing::OPTIONS.iter().enumerate() {

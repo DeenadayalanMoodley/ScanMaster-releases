@@ -53,6 +53,8 @@
 <li><a href="#open-a-picture">Open a picture</a></li>
 <li><a href="#open-powerpoint-and-excel-files">Open PowerPoint and Excel files</a></li>
 <li><a href="#cloud-ocr-speed-and-cost">Cloud OCR speed and cost</a></li>
+<li><a href="#barcodes-and-qr-codes">Barcodes and QR codes</a></li>
+<li><a href="#scan-from-any-program">Scan from any program</a></li>
 <li><a href="#when-the-scanner-isn-t-found">When the scanner isn&#x27;t found</a></li>
 <li><a href="#trusting-a-network-scanner">Trusting a network scanner</a></li>
 </ul>
@@ -398,6 +400,11 @@ and charges for each page. In <strong>Tools &rsaquo; Preferences &rsaquo; Cloud 
 provider's page to buy credits, and set how much of the limit Scan Master may use — see
 <a href="preferences.html#cloud-ocr-account">Preferences Reference</a>.</p>
 
+<h2 id="barcodes-and-qr-codes">Barcodes and QR codes</h2>
+<p>Every page that is read by OCR is also checked, offline, for barcodes and QR codes (turn this off in Preferences > Scanning, "Look for barcodes and QR codes"). After the page is read, one sentence says how many codes there are and what each holds, for example "1 QR code: a web address. Alt+Enter shows it." What a code says is never spoken and nothing is ever opened.</p>
+<p>Choose Scan > Page Information (Alt+Enter) to read one note per code and copy it. Web addresses, Wi-Fi networks, contacts, calendar events, email addresses, phone numbers, text messages, map places, product numbers, ISBNs, GS1 data and USPS-shaped tracking numbers are named. The Batch Report has a Barcode column when a code was found.</p>
+<h2 id="scan-from-any-program">Scan from any program</h2>
+<p>In Tools > Keyboard Manager, Scan, choose a key for "Scan from any program (global key)". None is set until you do. Pressing it scans one page with your Preferences > Scanning settings and reads it in ScanMaster, even when another program is in front or ScanMaster is minimised; ScanMaster comes to the front and says "Page 1 ready to read." ScanMaster has no tray mode, so it must be running. If no scanner is found it says so and does nothing else. Keys every program needs, such as plain letters or Ctrl+C, are refused, and you are told if another program already uses the key.</p>
 <h2 id="when-the-scanner-isn-t-found">When the scanner isn't found</h2>
 <p><strong>Tools &rsaquo; Scanner Diagnostics…</strong> looks for scanners every way Scan Master knows:
 <strong>Scan Local</strong> (scanners connected to this computer, through WIA, TWAIN and network scanners

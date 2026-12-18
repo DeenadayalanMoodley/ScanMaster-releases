@@ -606,6 +606,7 @@ fn has_text(text: &str) -> bool {
 
 /// The text of one picture, read the way `o` says; what went wrong is added to `notes`.
 fn read_picture(o: &OcrJob, bytes: &[u8], notes: &mut Vec<String>) -> String {
+    crate::barcodes::note_page(bytes);
     let read = match o.engine {
         Engine::Ai => crate::ai_tasks::configured(crate::ai_tasks::AiTask::Ocr).and_then(|c| crate::ai_describe::read_text(&c, bytes, &o.lang)),
         e => crate::scanner::recognize_image(e.scanner_engine(), bytes, &o.lang, &o.keys),
@@ -709,12 +710,14 @@ fn pages_ready(hwnd: HWND) {
     let pages: Vec<(Vec<u8>, String)> = READY.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
     let position = position_of(hwnd);
     let mut last = None;
+    let mut last_image: Option<Vec<u8>> = None;
     for (image, text) in pages {
         let put = |editor: &dyn crate::editor_backend::EditorBackend| put_page_content(editor, &image, &text);
         let Some(index) = crate::with_active_editor(|editor| super::scan::insert_page_with(editor, position, &|| put(editor))) else { continue };
         crate::insert_scanned_page_image(index, &image);
         PAGES_ADDED.with(|c| c.set(c.get() + 1));
         last = Some(index + 1);
+        last_image = Some(image);
     }
     let Some(number) = last else { return };
     let note = STATUS_FROM_WORKER.lock().ok().and_then(|mut s| s.take());
@@ -729,7 +732,9 @@ fn pages_ready(hwnd: HWND) {
         status = format!("{status} {n}");
     }
     set_text(hwnd, CC_ID_STATUS, &status);
-    crate::announce_for_screen_reader(if waiting > 0 { format!("Page {number} added.") } else { format!("Page {number} added. All pages are ready to read.") });
+    let codes = last_image.as_deref().map(crate::barcodes::announcement).unwrap_or_default();
+    let said = if waiting > 0 { format!("Page {number} added.") } else { format!("Page {number} added. All pages are ready to read.") };
+    crate::announce_for_screen_reader(if codes.is_empty() { said } else { format!("{said} {codes}") });
 }
 
 /// The camera is looked at every fifth of a second while automatic mode or the guidance is on.
