@@ -219,7 +219,15 @@ for particular situations:</p>
   <li><strong>Tesseract</strong> — supports 100+ languages; manage language packs from
       <strong>Preferences &rsaquo; OCR &rsaquo; Manage Language Packs…</strong> or
       <strong>Scan &rsaquo; Manage OCR Languages</strong>.</li>
-  <li><strong>PaddleOCR</strong> — optional; stronger on some Asian scripts and handwriting. Its models download the first time you use it.</li>
+  <li><strong>PaddleOCR</strong> — optional neural engine. Its models download the first time you use a language (about 5 to 17 MB each, checked against a fixed fingerprint). It offers English, Arabic, Cyrillic, Devanagari, East Slavic, Greek, Korean, Latin, Tamil, Telugu, Thai, Chinese (Simplified and Traditional), Japanese and Kannada.
+      Which engine reads better, measured on test pages in this program (rendered text, and a noisy, blurred, slightly tilted copy that looks like a poor scan; four lines per language, so treat it as a guide, not a guarantee):
+      <ul>
+        <li><strong>Chinese, Simplified:</strong> both read the clean page without errors; on the noisy page PaddleOCR made none and Tesseract about 4 in 100 characters wrong.</li>
+        <li><strong>Chinese, Traditional:</strong> PaddleOCR is better on the clean page (2 in 100 wrong against 30 in 100, where Tesseract added stray marks); on the noisy page Tesseract was better (4 in 100 against 11 in 100).</li>
+        <li><strong>Japanese:</strong> both read the clean page without errors; on the noisy page PaddleOCR was better (4 in 100 wrong against 20 in 100).</li>
+        <li><strong>Kannada:</strong> Tesseract is much better (about 1 in 100 wrong on the clean page and none on the noisy page, against 27 and 30 in 100 for PaddleOCR, which drops and misplaces vowel signs). PaddleOCR has only an older Kannada model. It is offered, but choose Tesseract for Kannada.</li>
+      </ul>
+      For Chinese and Japanese, PaddleOCR with the same model reads Simplified Chinese, Traditional Chinese, Japanese and English together; pick the language you expect so the list shows what you want. The names in the language list are Chinese, Simplified; Chinese, Traditional; Japanese; and Kannada.</li>
   <li><strong>Cloud OCR engines</strong> — Mistral OCR, Mathpix, and Datalab —
       each needs its own key, entered on the <strong>API Keys</strong> page in Preferences, and is
       chosen in the Scan dialog or the Import PDF dialog.</li>

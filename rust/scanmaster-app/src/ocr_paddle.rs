@@ -34,14 +34,14 @@
 //! already in use for English (`pp-ocrv5_mobile_det.onnx` - PP-OCR's
 //! detection step is script-agnostic, only recognition is per-language).
 //!
-//! **Not offered**: Chinese (Simplified/Traditional), Japanese and
-//! Kannada - the v0.3.0 release only has v3-era recognition models for
-//! those (`chinese_cht_pp-ocrv3_mobile_rec.onnx`,
-//! `japan_pp-ocrv3_mobile_rec.onnx`), with no unambiguous matching v5
-//! dict file to pair them with, and no Kannada model at all. Real,
-//! deliberate scope cut, not silently narrowed: guessing a dict pairing
-//! for a scanning app risks silently corrupting recognized text, so
-//! these stay unsupported until a genuinely-paired model+dict is found.
+//! **Chinese, Japanese, Kannada (added 2.78.0)**: Simplified Chinese, Traditional Chinese and
+//! Japanese all use the one official PP-OCRv5 mobile recognition model
+//! (`pp-ocrv5_mobile_rec.onnx`) with its own `ppocrv5_dict.txt` (18,383 characters; the model
+//! is documented upstream as covering Simplified/Traditional Chinese, Japanese and English).
+//! Kannada has only a PP-OCRv3 model upstream (`ka_pp-ocrv3_mobile_rec.onnx`), paired with
+//! PaddleOCR's `ka_dict.txt` from a fixed commit. Measured on rendered test pages, PaddleOCR
+//! beats Tesseract for Traditional Chinese and Japanese on scan-like images, ties on Simplified,
+//! and is much WORSE than Tesseract for Kannada; the UI and help say so.
 
 #![allow(dead_code)]
 
@@ -60,9 +60,21 @@ struct ModelSet {
 }
 
 const DET_FILE: &str = "pp-ocrv5_mobile_det.onnx";
+const CJK_REC_FILE: &str = "pp-ocrv5_mobile_rec.onnx";
+const CJK_DICT_FILE: &str = "ppocrv5_dict.txt";
 
-/// 11 of C#'s 15 `PaddleDefs` languages - see this module's own doc
-/// comment for which 4 aren't wired up and why.
+/// The Kannada character list is not in the oar-ocr release; it is PaddleOCR's own file, taken from
+/// a fixed commit of the official repository (Apache-2.0) and checked against the pinned hash.
+const PADDLE_REPO_RAW: &str = "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/8cce9b6fd7ccb50226d0c38f94054d81c29b8184/ppocr/utils/dict";
+
+fn download_url(filename: &str) -> String {
+    match filename {
+        "ka_dict.txt" => format!("{PADDLE_REPO_RAW}/ka_dict.txt"),
+        _ => format!("{RELEASE_BASE}/{filename}"),
+    }
+}
+
+/// The `PaddleDefs` languages; aliases (`zh`, `ja`, `kn`...) map to the same models.
 fn model_set_for(language: &str) -> Result<ModelSet, String> {
     let (rec_file, dict_file) = match language {
         "en" => ("en_pp-ocrv5_mobile_rec.onnx", "ppocrv5_en_dict.txt"),
@@ -76,6 +88,12 @@ fn model_set_for(language: &str) -> Result<ModelSet, String> {
         "tamil" => ("ta_pp-ocrv5_mobile_rec.onnx", "ppocrv5_ta_dict.txt"),
         "telugu" => ("te_pp-ocrv5_mobile_rec.onnx", "ppocrv5_te_dict.txt"),
         "thai" => ("th_pp-ocrv5_mobile_rec.onnx", "ppocrv5_th_dict.txt"),
+        // One PP-OCRv5 model reads Simplified and Traditional Chinese, Japanese and English together.
+        "chinese" | "zh" | "zh-cn" | "ch" => (CJK_REC_FILE, CJK_DICT_FILE),
+        "chinese_cht" | "zh-tw" | "zh-hant" => (CJK_REC_FILE, CJK_DICT_FILE),
+        "japanese" | "ja" | "japan" => (CJK_REC_FILE, CJK_DICT_FILE),
+        // PP-OCRv3 is the newest Kannada model that exists; Tesseract reads Kannada far better (see the help).
+        "kannada" | "kn" | "ka" => ("ka_pp-ocrv3_mobile_rec.onnx", "ka_dict.txt"),
         other => {
             return Err(format!(
                 "PaddleOCR language '{other}' is not wired up yet."
@@ -109,7 +127,13 @@ const PINNED_FILES: &[(&str, &str, u64)] = &[
     ("ppocrv5_ta_dict.txt", "85b541352ae18dc6ba6d47152d8bf8adff6b0266e605d2eef2990c1bf466117b", 1723),
     ("te_pp-ocrv5_mobile_rec.onnx", "0957fc03425324d30afcd4342a5708687fd0c885a5c0987cae418e96dd761a60", 7926350),
     ("ppocrv5_te_dict.txt", "42f83f5d3fdb50778e4fa5b66c58d99a59ab7792151c5e74f34b8ffd7b61c9d6", 1831),
-    ("th_pp-ocrv5_mobile_rec.onnx", "5f6ee21242691681261fee01bc39867da9cc8ff9b889f2f048b3cb7f74380217", 7918606),
+    // Chinese (Simplified and Traditional), Japanese, English: PP-OCRv5 mobile recognition + its 18,383-character list.
+    ("pp-ocrv5_mobile_rec.onnx", "243a0f06d826761323e9045e9b113ab2c191c3aa50565585e628300b8eda0224", 16562373),
+    ("ppocrv5_dict.txt", "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b", 74012),
+    // Kannada: PP-OCRv3 (no newer one exists) + PaddleOCR's ka_dict.txt.
+    ("ka_pp-ocrv3_mobile_rec.onnx", "e9592deee670c7ae3b21a7f6ad5d73f080628a30d8f00d26c668cfa3b493de04", 8993741),
+    ("ka_dict.txt", "fad3f765943275eec2134a6fbc9b52785426641104d4e7db3a159dc73f341dde", 452),
+    ("th_pp-ocrv5_mobile_rec.onnx","5f6ee21242691681261fee01bc39867da9cc8ff9b889f2f048b3cb7f74380217", 7918606),
     ("ppocrv5_th_dict.txt", "57f5406f94bb6688fb7077f7be65f08bbd71cecf48c01ea26c522cb5c4836b7a", 1767),
     // Equation recognition (`ocr_formulas.rs`): page layout, formulas to LaTeX, its tokenizer.
     ("pp-doclayout-m.onnx", "8e458bfc919bbf7a35be9802485b5cd30151cb356364cfad09911d2ee1fc1f76", 23496727),
@@ -169,7 +193,7 @@ fn ensure_cached(dir: &Path, filename: &str) -> Result<PathBuf, String> {
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("failed to create model cache dir: {e}"))?;
 
-    let url = format!("{RELEASE_BASE}/{filename}");
+    let url = download_url(filename);
     let response = ureq::get(&url)
         .call()
         .map_err(|e| format!("failed to download {filename}: {e}"))?;
@@ -240,6 +264,10 @@ pub(crate) fn known_languages() -> &'static [(&'static str, &'static str)] {
         ("tamil", "Tamil"),
         ("telugu", "Telugu"),
         ("thai", "Thai"),
+        ("chinese", "Chinese, Simplified"),
+        ("chinese_cht", "Chinese, Traditional"),
+        ("japanese", "Japanese"),
+        ("kannada", "Kannada, Tesseract is more accurate"),
     ]
 }
 
@@ -364,6 +392,39 @@ mod tests {
         let result = recognize(&bytes, "arabic").expect("PaddleOCR recognize() failed");
         println!("[test] recognized text: {:?}", result.text);
         assert_eq!(result.text, "مرحبا بالعالم");
+    }
+
+    #[test]
+    fn chinese_japanese_and_kannada_are_wired_with_a_paired_model_and_list() {
+        for code in ["chinese", "chinese_cht", "japanese", "zh", "zh-TW", "ja", "japan"] {
+            let set = model_set_for(&code.to_ascii_lowercase()).unwrap_or_else(|e| panic!("{code}: {e}"));
+            assert_eq!((set.rec_file, set.dict_file), ("pp-ocrv5_mobile_rec.onnx", "ppocrv5_dict.txt"), "{code}");
+        }
+        for code in ["kannada", "kn", "ka"] {
+            let set = model_set_for(code).unwrap();
+            assert_eq!((set.rec_file, set.dict_file), ("ka_pp-ocrv3_mobile_rec.onnx", "ka_dict.txt"), "{code}");
+        }
+        let names: Vec<&str> = known_languages().iter().map(|l| l.0).collect();
+        for code in ["chinese", "chinese_cht", "japanese", "kannada"] {
+            assert!(names.contains(&code), "{code} is offered");
+        }
+        assert!(download_url("ka_dict.txt").contains("raw.githubusercontent.com/PaddlePaddle/PaddleOCR/8cce9b6f"));
+        assert!(download_url("pp-ocrv5_mobile_rec.onnx").starts_with(RELEASE_BASE));
+    }
+
+    /// Downloads the real models (hash-checked) and reads the rendered pages in the folder named by
+    /// `SCANMASTER_CJK_TEST_DIR` (`zh_clean.png`, `ja_clean.png`, `kn_clean.png`). Needs the network.
+    #[test]
+    #[ignore]
+    fn reads_real_chinese_japanese_and_kannada_pages_after_downloading() {
+        let dir = std::path::PathBuf::from(std::env::var("SCANMASTER_CJK_TEST_DIR").expect("set SCANMASTER_CJK_TEST_DIR"));
+        for (language, file, expect) in [("chinese", "zh_clean.png", "视障人士"), ("japanese", "ja_clean.png", "公園を散歩"), ("kannada", "kn_clean.png", "ಓದುವ")] {
+            download_with_progress(language, |_| {}).unwrap();
+            assert!(is_installed(language), "{language}");
+            let text = recognize(&std::fs::read(dir.join(file)).unwrap(), language).unwrap().text;
+            println!("[test] {language}: {text:?}");
+            assert!(text.contains(expect), "{language}: {text:?}");
+        }
     }
 
     #[test]
