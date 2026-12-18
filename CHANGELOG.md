@@ -5,11 +5,11 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.82.0] - unreleased
+## [2.82.0] - 2026-12-19
 
 ### Clearer scanner list
 
-- Each scanner in the Scan window says how it is reached ("Windows scanning, WIA", "the maker's driver, TWAIN", "over the network, eSCL"). A lone scanner no longer shows Windows' "#3" after its name; two scanners of the same model keep their numbers so they can be told apart.
+- Each scanner in the Scan window says how it is reached ("Windows scanning, WIA", "the maker's driver, TWAIN", "over the network, eSCL"). A lone scanner no longer shows Windows' "#3" after its name; two scanners of the same model keep their numbers so they can be told apart. Not finished yet: a "recommended" mark when one scanner is reachable more than one way, an "Also list TWAIN drivers" setting, and a check that a USB scanner is not hidden behind a network printer's duplicate entry.
 
 ### Help brought up to date
 
