@@ -294,15 +294,19 @@ impl CloudOcrKeys {
 /// Cloud engines use `keys`; engines with no single-image API (Doctly,
 /// Tensorlake) fall back to Windows OCR.
 pub fn recognize_image(engine: OcrEngine, bytes: &[u8], lang: &str, keys: &CloudOcrKeys) -> Result<String, String> {
-    let result = match engine {
+    recognize_image_full(engine, bytes, lang, keys).map(|r| r.text)
+}
+
+/// As `recognize_image`, with the words and their confidence.
+pub fn recognize_image_full(engine: OcrEngine, bytes: &[u8], lang: &str, keys: &CloudOcrKeys) -> Result<scanmaster_core::ocr::OcrResult, String> {
+    match engine {
         OcrEngine::Tesseract => crate::ocr_tesseract::recognize(bytes, lang),
         OcrEngine::Paddle => crate::ocr_paddle::recognize(bytes, lang),
         OcrEngine::MistralOcr => crate::ocr_cloud::mistral_ocr(bytes, &keys.mistral_key, &keys.mistral_model),
         OcrEngine::Mathpix => crate::ocr_cloud::mathpix_ocr(bytes, &keys.mathpix_app_id, &keys.mathpix_app_key),
         OcrEngine::Datalab => crate::ocr_cloud::datalab_ocr(bytes, &keys.datalab_key),
         _ => crate::ocr_windows::recognize_blocking(bytes, lang),
-    };
-    result.map(|r| r.text)
+    }
 }
 
 // ============================================================================

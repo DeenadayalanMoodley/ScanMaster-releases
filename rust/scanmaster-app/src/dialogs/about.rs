@@ -231,7 +231,7 @@ unsafe extern "system" fn about_wndproc(
     }
 }
 
-fn copy_to_clipboard(hwnd: HWND, text: &str) {
+pub(crate) fn copy_to_clipboard(hwnd: HWND, text: &str) {
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::System::Ole::CF_UNICODETEXT;

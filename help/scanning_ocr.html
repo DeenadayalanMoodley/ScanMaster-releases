@@ -40,6 +40,10 @@
 </ul></li>
 <li><a href="#cleaning-up-scanned-pages">Cleaning up scanned pages</a></li>
 <li><a href="#more-ways-to-scan">More ways to scan</a></li>
+<li><a href="#compare-ocr-results">Compare OCR results</a><ul>
+<li><a href="#ask-ai-about-the-results">Ask AI about the results</a></li>
+</ul></li>
+<li><a href="#batch-report">Batch report</a></li>
 <li><a href="#choosing-the-ocr-engine">Choosing the OCR engine</a></li>
 <li><a href="#batch-converting-many-files">Batch converting many files</a></li>
 <li><a href="#open-a-pdf">Open a PDF</a><ul>
@@ -206,10 +210,57 @@ for particular situations:</p>
       or to try another OCR engine or language from <strong>Preferences &rsaquo; OCR</strong>).</li>
   <li><strong>OCR Current Page</strong> (<kbd>Ctrl+Shift+O</kbd>) — the same for just the page you are on;
       without a scanned picture it reads the image at the cursor instead.</li>
+  <li><strong>Compare OCR Results…</strong> and <strong>Batch Report…</strong> — see below.</li>
   <li><strong>Scan Before Current Page</strong> / <strong>Scan After Current Page</strong> /
       <strong>Scan at Beginning</strong> / <strong>Scan at End</strong> — control exactly where the
       new scanned page lands, instead of always at the end.</li>
 </ul>
+
+<h2 id="compare-ocr-results">Compare OCR results</h2>
+<p><strong>Scan &rsaquo; Compare OCR Results…</strong> reads the page you are on with two or more OCR engines and shows how they differ.
+It needs the page's picture (a scanned or imported page, or a picture at the cursor).</p>
+<ol>
+  <li>Tick the engines to compare: Windows OCR, Tesseract, PaddleOCR, and the online services Mistral OCR, Mathpix and Datalab.
+      An engine that is not installed, or has no key saved under Preferences &rsaquo; API Keys, says <em>not available</em> and
+      cannot be ticked. The online ones are marked <em>(online)</em>, are never ticked for you, and ask before the page picture is
+      sent. Your choice is remembered.</li>
+  <li>Press <strong>Compare</strong>. Focus lands on the <strong>Results</strong> list: one line per engine with its time,
+      its confidence (only Tesseract and PaddleOCR report one) and the number of words. Arrow through the list; the text that
+      engine read appears in the box below.</li>
+  <li>The <strong>Differences</strong> list reads each difference as a sentence, for example <em>line 4: Tesseract says It was
+      a dark night, PaddleOCR says It was a dork night</em>. Line numbers follow the first engine that read the page. A line one
+      engine did not find says <em>nothing here</em>; a line only one engine found is <em>an extra line</em> after the line it follows.</li>
+  <li><strong>Use This Result</strong> puts the selected engine's text on the page in place of its text. You can undo it with
+      Edit &rsaquo; Undo. It is refused in a read-only document.</li>
+</ol>
+<h3 id="ask-ai-about-the-results">Ask AI about the results</h3>
+<p><strong>Ask AI About These Results…</strong> asks an AI model which reading is probably right. It always asks first and says exactly what
+is sent and to whom: the text each engine read, with the engine's name, time and confidence, and the differences. <strong>Never the
+page picture, and nothing else from your document.</strong> At most 12,000 characters go; if the text is longer the message says it was
+cut and the rest is not sent. The answer is No unless you choose Yes, and then it says <em>Nothing was sent</em>.
+ScanMaster has no way to mark a page as private, so the question is asked every time.</p>
+<p>The provider and model are those chosen for <strong>Comparing OCR results</strong> in Preferences &rsaquo; AI Tasks (or the default
+set on the AI page). The answer appears in the <strong>AI answer</strong> box, is spoken, and can be copied with <strong>Copy Answer</strong>.
+It never changes your text.</p>
+
+<h2 id="batch-report">Batch report</h2>
+<p><strong>Scan &rsaquo; Batch Report…</strong> saves one table for every page of the batch you just scanned or imported. A batch starts when you open the
+Scan dialog, import a PDF with OCR, or open a picture. The report has one row per page:</p>
+<ul>
+  <li>the page number;</li>
+  <li>whether it was <strong>read</strong>, <strong>blank</strong> (the engine found no text), <strong>failed</strong> (with the reason) or
+      <strong>skipped</strong> (scanned as a picture only, with no OCR);</li>
+  <li>which OCR engine (and model, for Mistral OCR) read it; for a PDF page that already had text, <em>PDF text layer</em>;</li>
+  <li>the average confidence and how many lines to check (lines under 80%), for engines that report one: Tesseract and PaddleOCR;</li>
+  <li>the first line of the text;</li>
+  <li>and, only when some page has them, a picture description or the language found in the text.</li>
+</ul>
+<p>Save it as a <strong>Web page (HTML)</strong>: a real table with a caption and column headers, the page number as each row's header, a language and
+a title, so a screen reader reads each cell with its headings. Or save it as a <strong>CSV</strong> file that Excel opens correctly with accents
+(UTF-8 with a byte order mark); text that starts with =, +, - or @ gets an apostrophe in front so a spreadsheet never runs it as a formula.
+After saving, ScanMaster says <em>Saved report for 12 pages, report.html</em> and offers to open it.</p>
+<p>The report covers pages read one by one. A PDF read by an online service in one go (Mistral, Mathpix, Datalab or Docling on a whole PDF)
+is not listed page by page, and ScanMaster does not detect barcodes. The report is of the last batch only and is not kept when you close ScanMaster.</p>
 
 <h2 id="choosing-the-ocr-engine">Choosing the OCR engine</h2>
 <p>You can pick which engine reads your scans in <strong>Tools &rsaquo; Preferences &rsaquo; OCR</strong>

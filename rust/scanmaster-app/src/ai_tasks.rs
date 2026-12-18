@@ -21,13 +21,14 @@ pub(crate) enum AiTask {
     Assistant,
     Dictionary,
     Speakers,
+    Compare,
 }
 
 /// Grammar checking with the bundled LanguageTool instead of an AI model.
 pub(crate) const LANGUAGETOOL: &str = "languagetool";
 
 impl AiTask {
-    pub(crate) const ALL: [AiTask; 8] = [
+    pub(crate) const ALL: [AiTask; 9] = [
         AiTask::Ocr,
         AiTask::Proofread,
         AiTask::Layout,
@@ -36,6 +37,7 @@ impl AiTask {
         AiTask::Assistant,
         AiTask::Dictionary,
         AiTask::Speakers,
+        AiTask::Compare,
     ];
 
     pub(crate) fn key(self) -> &'static str {
@@ -48,6 +50,7 @@ impl AiTask {
             AiTask::Assistant => "assistant",
             AiTask::Dictionary => "dictionary",
             AiTask::Speakers => "speakers",
+            AiTask::Compare => "compare",
         }
     }
 
@@ -62,6 +65,7 @@ impl AiTask {
             AiTask::Assistant => "AI Assistant",
             AiTask::Dictionary => "Dictionary",
             AiTask::Speakers => "Speaker detection",
+            AiTask::Compare => "Comparing OCR results",
         }
     }
 

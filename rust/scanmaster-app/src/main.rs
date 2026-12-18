@@ -31,6 +31,9 @@ mod job_mailbox;
 mod library;
 mod menu_bar_check;
 mod speaker_detect;
+mod batch_log;
+mod ocr_compare;
+mod page_source;
 mod addon_catalog_live;
 mod addon_manager;
 mod safe_write;
@@ -501,6 +504,8 @@ const ID_SCAN_CAMERA: usize = 1908;
 const ID_SCAN_OCR_LANGUAGE_MANAGER: usize = 1909;
 const ID_SCAN_OCR_PAGE: usize = 1910;
 const ID_SCAN_OCR_ALL: usize = 1911;
+const ID_SCAN_COMPARE_OCR: usize = 1912;
+const ID_SCAN_BATCH_REPORT: usize = 1913;
 
 // Review menu command ids.
 const ID_REVIEW_INSERT_COMMENT: usize = 2100;
@@ -2608,6 +2613,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(scan_menu, ID_SCAN_RECOGNIZE_ONLY, "Recogni&ze Pages…");
         append_str(scan_menu, ID_SCAN_OCR_PAGE, "OCR &Current Page\tCtrl+Shift+O");
         append_str(scan_menu, ID_SCAN_OCR_ALL, "OCR A&ll Pages");
+        append_str(scan_menu, ID_SCAN_COMPARE_OCR, "Compare OCR Res&ults…");
         append_sep(scan_menu);
         append_str(scan_menu, ID_SCAN_BEFORE, "Scan &Before Current Page");
         append_str(scan_menu, ID_SCAN_AFTER, "Scan &After Current Page");
@@ -2616,6 +2622,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(scan_menu);
         append_str(scan_menu, ID_SCAN_CAMERA, "Capture from &Camera…\tCtrl+Shift+C");
         append_str(scan_menu, ID_SCAN_OCR_LANGUAGE_MANAGER, "Manage OCR &Languages…");
+        append_str(scan_menu, ID_SCAN_BATCH_REPORT, "Batch Re&port…");
 
         let review_menu = CreatePopupMenu_checked();
         append_str(review_menu, ID_REVIEW_INSERT_COMMENT, "&Insert Comment…\tCtrl+Alt+M");
@@ -2795,6 +2802,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("scan.recognize", ID_SCAN_RECOGNIZE_ONLY), ("scan.ocr_page", ID_SCAN_OCR_PAGE), ("scan.ocr_all", ID_SCAN_OCR_ALL), ("scan.before", ID_SCAN_BEFORE),
     ("scan.after", ID_SCAN_AFTER), ("scan.at_begin", ID_SCAN_AT_BEGIN),
     ("scan.at_end", ID_SCAN_AT_END), ("scan.ocr_languages", ID_SCAN_OCR_LANGUAGE_MANAGER),
+    ("scan.compare_ocr", ID_SCAN_COMPARE_OCR), ("scan.batch_report", ID_SCAN_BATCH_REPORT),
 
     ("tools.spell_check", ID_TOOLS_SPELLING), ("tools.grammar", ID_TOOLS_GRAMMAR),
     ("tools.dictionary", ID_TOOLS_DICTIONARY), ("tools.autocorrect", ID_TOOLS_AUTOCORRECT),
@@ -3476,6 +3484,7 @@ fn run_app(
                 || dialogs::scan::route_scan_is_dialog_message(&msg)
                 || dialogs::split_convert::route_split_convert_is_dialog_message(&msg)
                 || dialogs::speaker_detect::route_speaker_detect_is_dialog_message(&msg)
+                || dialogs::ocr_compare::route_ocr_compare_is_dialog_message(&msg)
                 || dialogs::library_add::route_library_add_is_dialog_message(&msg)
                 || dialogs::cloud_tts_edit::route_cloud_tts_edit_is_dialog_message(&msg)
                 || dialogs::api_key_edit::route_api_key_edit_is_dialog_message(&msg)
@@ -10292,6 +10301,8 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SCAN_OCR_LANGUAGE_MANAGER => {
             dialogs::ocr_language_manager::show_ocr_language_manager_dialog(hwnd);
         }
+        ID_SCAN_COMPARE_OCR => dialogs::ocr_compare::show_ocr_compare_dialog(hwnd),
+        ID_SCAN_BATCH_REPORT => dialogs::batch_report::run(hwnd),
         ID_REVIEW_INSERT_COMMENT => {
             do_comment_insert(hwnd);
         }

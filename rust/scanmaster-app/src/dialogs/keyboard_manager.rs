@@ -247,6 +247,8 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("scan.camera", "Ctrl+Shift+C", "Camera capture", "Scan"),
     ("scan.ocr_page", "Ctrl+Shift+O", "OCR current page", "Scan"),
     ("scan.ocr_all", "", "OCR all pages", "Scan"),
+    ("scan.compare_ocr", "", "Compare OCR results", "Scan"),
+    ("scan.batch_report", "", "Batch report", "Scan"),
     // Tools
     ("tools.spell_check", "F7", "Spell check", "Tools"),
     ("tools.grammar", "", "Grammar check", "Tools"),

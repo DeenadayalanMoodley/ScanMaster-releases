@@ -56,6 +56,8 @@ pub mod language;
 pub mod language_packs;
 pub mod keyboard_manager;
 pub mod manage_bookmarks;
+pub mod batch_report;
+pub mod ocr_compare;
 pub mod ocr_language_manager;
 pub mod output_device;
 pub mod paragraph;

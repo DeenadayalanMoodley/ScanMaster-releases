@@ -274,6 +274,24 @@ pub fn page_count_blocking(bytes: &[u8]) -> Result<u32, String> {
     })
 }
 
+/// Reads one page picture with `engine`, adds the page to the batch log
+/// (File > Batch Report), and returns its text.
+async fn recognize_logged(engine: &OcrEngineChoice, png: &[u8], lang: &str) -> Result<String, String> {
+    let result = match engine {
+        OcrEngineChoice::Windows => crate::ocr_windows::recognize(png, lang).await,
+        OcrEngineChoice::Tesseract => crate::ocr_tesseract::recognize(png, lang),
+        OcrEngineChoice::Paddle => crate::ocr_paddle::recognize(png, lang),
+        OcrEngineChoice::Mistral { api_key, model } => crate::ocr_cloud::mistral_ocr(png, api_key, model),
+        OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(png, app_id, app_key),
+        OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(png, api_key),
+        OcrEngineChoice::Docling { .. } => Err("Docling converts whole documents, not single pages".to_string()),
+        OcrEngineChoice::Formulas => crate::ocr_formulas::recognize_markdown(png, lang).map(|text| scanmaster_core::ocr::OcrResult { text, words: Vec::new() }),
+    };
+    let (name, reports) = crate::batch_log::label(engine);
+    crate::batch_log::record_result(&name, reports, &result);
+    result.map(|r| r.text)
+}
+
 /// Result of `render_and_ocr_blocking`: whichever pages completed before
 /// either finishing normally or being cancelled. `cancelled` is checked by
 /// the caller instead of using a separate error variant, since "the user
@@ -322,6 +340,7 @@ async fn render_and_ocr(
 ) -> Result<PdfOcrOutcome, String> {
     let pdf_doc = open_pdf(bytes).await?;
     let page_count = pdf_doc.PageCount().map_err(|e| e.message())?;
+    crate::batch_log::begin("PDF import");
 
     let mut pages = Vec::with_capacity(page_count as usize);
     let mut failed_pages = 0u32;
@@ -332,16 +351,7 @@ async fn render_and_ocr(
         }
 
         let png = render_page(&pdf_doc, i, dpi).await?;
-        let text = match &engine {
-            OcrEngineChoice::Windows => crate::ocr_windows::recognize(&png, lang).await.map(|r| r.text),
-            OcrEngineChoice::Tesseract => crate::ocr_tesseract::recognize(&png, lang).map(|r| r.text),
-            OcrEngineChoice::Paddle => crate::ocr_paddle::recognize(&png, lang).map(|r| r.text),
-            OcrEngineChoice::Mistral { api_key, model } => crate::ocr_cloud::mistral_ocr(&png, api_key, model).map(|r| r.text),
-            OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
-            OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
-            OcrEngineChoice::Docling { .. } => Err("Docling converts whole documents, not single pages".to_string()),
-            OcrEngineChoice::Formulas => crate::ocr_formulas::recognize_markdown(&png, lang),
-        };
+        let text = recognize_logged(&engine, &png, lang).await;
         // A single bad page shouldn't abort the whole import (matches
         // ScannedPdfImporter's own "continue with empty text" behavior),
         // but the error itself is now tracked instead of silently dropped.
@@ -447,6 +457,7 @@ async fn render_and_ocr_mixed(
 ) -> Result<MixedPdfOutcome, String> {
     let pdf_doc = open_pdf(bytes).await?;
     let page_count = pdf_doc.PageCount().map_err(|e| e.message())?;
+    crate::batch_log::begin("PDF import");
 
     let mut pages = Vec::with_capacity(page_count as usize);
     let mut failed_pages = 0u32;
@@ -458,19 +469,11 @@ async fn render_and_ocr_mixed(
 
         let extracted = text_pages.get(i as usize).map(String::as_str).unwrap_or("");
         if scanmaster_core::pdf::page_has_text(extracted) {
+            crate::batch_log::record_text_layer(extracted);
             pages.push((None, extracted.to_string()));
         } else {
             let png = render_page(&pdf_doc, i, dpi).await?;
-            let text = match &engine {
-                OcrEngineChoice::Windows => crate::ocr_windows::recognize(&png, lang).await.map(|r| r.text),
-                OcrEngineChoice::Tesseract => crate::ocr_tesseract::recognize(&png, lang).map(|r| r.text),
-                OcrEngineChoice::Paddle => crate::ocr_paddle::recognize(&png, lang).map(|r| r.text),
-                OcrEngineChoice::Mistral { api_key, model } => crate::ocr_cloud::mistral_ocr(&png, api_key, model).map(|r| r.text),
-                OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
-                OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
-                OcrEngineChoice::Docling { .. } => Err("Docling converts whole documents, not single pages".to_string()),
-            OcrEngineChoice::Formulas => crate::ocr_formulas::recognize_markdown(&png, lang),
-            };
+            let text = recognize_logged(&engine, &png, lang).await;
             let text = match text {
                 Ok(text) => text,
                 Err(e) => {

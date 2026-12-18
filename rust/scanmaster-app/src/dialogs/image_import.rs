@@ -417,18 +417,35 @@ fn has_text(text: &str) -> bool {
     text.chars().filter(|c| c.is_alphanumeric()).count() >= 3
 }
 
+/// Reads the picture and adds it to the batch log (File > Batch Report).
 fn recognise(mode: Mode, png: &[u8], lang: &str) -> Result<String, String> {
+    let (name, reports) = match mode {
+        Mode::Tesseract => ("Tesseract", true),
+        Mode::Paddle => ("PaddleOCR", true),
+        Mode::Formulas => ("Equation reader (LaTeX)", false),
+        Mode::Mistral => ("Mistral OCR", false),
+        Mode::Mathpix => ("Mathpix", false),
+        Mode::Datalab => ("Datalab", false),
+        _ => ("Windows OCR", false),
+    };
+    let result = recognise_full(mode, png, lang);
+    crate::batch_log::record_result(name, reports, &result);
+    result.map(|r| r.text)
+}
+
+fn recognise_full(mode: Mode, png: &[u8], lang: &str) -> Result<scanmaster_core::ocr::OcrResult, String> {
+    let plain = |t: String| scanmaster_core::ocr::OcrResult { text: t, words: Vec::new() };
     let setting = super::pdf_import::cloud_ocr_setting;
     match mode {
-        Mode::Windows | Mode::Auto => crate::ocr_windows::recognize_blocking(png, lang).map(|r| r.text),
-        Mode::Tesseract => crate::ocr_tesseract::recognize(png, lang).map(|r| r.text),
-        Mode::Paddle => crate::ocr_paddle::recognize(png, lang).map(|r| r.text),
-        Mode::Formulas => crate::ocr_formulas::recognize_markdown(png, lang),
+        Mode::Windows | Mode::Auto => crate::ocr_windows::recognize_blocking(png, lang),
+        Mode::Tesseract => crate::ocr_tesseract::recognize(png, lang),
+        Mode::Paddle => crate::ocr_paddle::recognize(png, lang),
+        Mode::Formulas => crate::ocr_formulas::recognize_markdown(png, lang).map(plain),
         Mode::Mistral => {
-            crate::ocr_cloud::mistral_ocr(png, &setting("prefs.ocr_mistral_key"), &crate::ocr_cloud::normalize_mistral_ocr_model(&setting("prefs.ocr_mistral_model"))).map(|r| r.text)
+            crate::ocr_cloud::mistral_ocr(png, &setting("prefs.ocr_mistral_key"), &crate::ocr_cloud::normalize_mistral_ocr_model(&setting("prefs.ocr_mistral_model")))
         }
-        Mode::Mathpix => crate::ocr_cloud::mathpix_ocr(png, &setting("prefs.ocr_mathpix_app_id"), &setting("prefs.ocr_mathpix_app_key")).map(|r| r.text),
-        Mode::Datalab => crate::ocr_cloud::datalab_ocr(png, &setting("prefs.ocr_datalab_key")).map(|r| r.text),
+        Mode::Mathpix => crate::ocr_cloud::mathpix_ocr(png, &setting("prefs.ocr_mathpix_app_id"), &setting("prefs.ocr_mathpix_app_key")),
+        Mode::Datalab => crate::ocr_cloud::datalab_ocr(png, &setting("prefs.ocr_datalab_key")),
         Mode::Docling | Mode::DescribeOnly => Err("This way does not recognise a picture here.".into()),
     }
 }

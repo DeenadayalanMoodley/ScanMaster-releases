@@ -16,6 +16,8 @@ pub mod epub;
 pub mod accessibility;
 pub mod audio_effects;
 pub mod audio_export;
+pub mod batch_report;
+pub mod ocr_compare;
 pub mod sapi_xml;
 pub mod pronunciation;
 pub mod addon_catalog;

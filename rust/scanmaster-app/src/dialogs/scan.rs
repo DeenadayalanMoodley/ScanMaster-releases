@@ -114,6 +114,8 @@ struct DeviceEntry {
 
 pub(crate) fn show_scan_dialog(hwnd_owner: HWND, operation: ScanOperation, insert_pos: InsertPosition) -> Option<()> {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
+    // Each time the dialog opens starts a new batch for File > Batch Report.
+    crate::batch_log::begin("Scan");
     let first_open = DIALOG.with(|cell| cell.borrow().is_none());
     let hwnd = ensure_dialog();
     if first_open {
@@ -755,11 +757,18 @@ fn report_one_page(hwnd_raw: usize, mut page: ScannedPage) {
     if let Some((engine, lang, keys)) = ocr {
         if !page.image_bytes.is_empty() && page.ocr_text.is_empty() {
             report_status(hwnd_raw, "Recognising text...");
-            match scanner::recognize_image(engine, &page.image_bytes, &lang, &keys) {
-                Ok(text) => page.ocr_text = text,
+            let result = scanner::recognize_image_full(engine, &page.image_bytes, &lang, &keys);
+            let (name, reports) = crate::batch_log::scan_label(engine, &keys);
+            crate::batch_log::record_result(&name, reports, &result);
+            match result {
+                Ok(r) => page.ocr_text = r.text,
                 Err(e) => report_status(hwnd_raw, &format!("OCR failed: {e}")),
             }
+        } else if !page.image_bytes.is_empty() {
+            crate::batch_log::record_text_layer(&page.ocr_text);
         }
+    } else if !page.image_bytes.is_empty() {
+        crate::batch_log::record_skipped("Scanned as a picture only: no text recognition was asked for.");
     }
     PENDING_PAGES.lock().unwrap().push(page);
     unsafe { let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), SCAN_WM_PAGE_DONE, WPARAM(0), LPARAM(0)); }

@@ -5,6 +5,25 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.79.0] - 2026-12-18
+
+### Batch Report and Compare OCR Results (both under the Scan menu)
+
+- **Scan > Batch Report** saves one table for every page of the batch you just scanned or imported: page number, status (read, blank, failed with the reason, or skipped), the OCR engine that read it, its average confidence and how many lines to check (lines under 80%; only for Tesseract and PaddleOCR, the engines that report confidence), the first line of the text, and, when some page has them, a picture description and the language found. Save it as an accessible web page (a real table with a caption, column headers, the page number as each row's header, a language and a title; checked with ScanMaster's own accessibility checker) or as CSV that Excel opens with accents intact (UTF-8 with a byte order mark; text starting with =, +, - or @ is protected from running as a formula). ScanMaster says "Saved report for 12 pages, report.html" and offers to open it. A batch starts when you open the Scan dialog, import a PDF with OCR, or open a picture.
+- **Scan > Compare OCR Results** reads the current page with two or more engines (Windows OCR, Tesseract, PaddleOCR, and Mistral OCR, Mathpix or Datalab if you have set them up; online ones are never ticked for you and ask before the picture is sent). It lists each result with its time, confidence and word count, and the differences as sentences ("line 4: Tesseract says X, PaddleOCR says Y"). **Use This Result** puts the chosen text on the page (undoable).
+- **Ask AI About These Results** asks an AI model which reading is probably right. It always asks first, says exactly what is sent and to whom, and the answer is No by default ("Nothing was sent."). Only the recognised text, each engine's name, time and confidence, and the differences are sent, never the page picture, at most 12,000 characters (it says when text was cut). The answer is shown, spoken and can be copied; it never changes your text. The provider and model are those set for the new job "Comparing OCR results" in Preferences > AI Tasks. ScanMaster has no way to mark a page as private, so it asks every time.
+- Not covered: pages read by an online service in one go (Mistral, Mathpix, Datalab or Docling on a whole PDF) are not listed page by page, ScanMaster does not detect barcodes (so there is no barcode column), and Docling is not offered in Compare (it reads whole documents).
+
+### PaddleOCR reads Chinese, Japanese and Kannada
+
+- PaddleOCR (optional neural OCR) now offers Chinese (Simplified and Traditional), Japanese and Kannada, in the OCR language lists and the Language Packs dialog. Models download on first use, size and SHA-256 checked (Chinese and Japanese 16.6 MB, Kannada 9 MB). This was committed after the 2.78.0 build started, so 2.78.0 does not have it.
+- Measured on rendered test pages (4 lines each; clean, then blurred, noisy and tilted JPEG), characters wrong: Simplified Chinese PaddleOCR 0% and 0% against Tesseract 0% and 3.8%; Traditional PaddleOCR 1.9% and 11.3% against Tesseract 30% and 3.8%; Japanese PaddleOCR 0% and 3.9% against Tesseract 0% and 19.5%; Kannada PaddleOCR 27% and 30% against Tesseract 1.2% and 0%. For Kannada choose Tesseract (listed as "Kannada, Tesseract is more accurate"). The help (Scanning and OCR) says the same.
+- Not checked: the dialogs with a screen reader.
+
+Not checked: with a real screen reader.
+
+---
+
 ## [2.78.0] - 2026-12-18
 
 ### Phonon brought up to the add-on's 2.0.9
