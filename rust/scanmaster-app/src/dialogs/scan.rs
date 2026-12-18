@@ -228,16 +228,23 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
 
     // Driver
     framework::control(hwnd, instance, &static_class, "&Driver:", 0, 12, 10, 60, 18, 0);
-    let driver_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 76, 8, 150, 200, SCAN_ID_DRIVER_COMBO);
-    populate_combo(driver_combo, &["WIA (Default)", "WIA 1", "WIA 2", "TWAIN", "eSCL (Network)"]);
-    set_combo_sel(hwnd, SCAN_ID_DRIVER_COMBO, 0); // WIA (Default) - real bug fixed: every other
+    let driver_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 76, 8, 168, 200, SCAN_ID_DRIVER_COMBO);
+    populate_combo(driver_combo, &["All scanners (recommended)", "WIA (Default)", "WIA 1", "WIA 2", "TWAIN", "eSCL (Network)"]);
+    set_combo_sel(hwnd, SCAN_ID_DRIVER_COMBO, 0); // All scanners - real bug fixed: every other
     // combo in this dialog got an explicit default selection except this
     // one, so it rendered genuinely blank until the user picked something -
     // found via a real screenshot of the live dialog, not code review.
 
     // Device
-    framework::control(hwnd, instance, &static_class, "De&vice:", 0, 240, 10, 50, 18, 0);
-    let _device_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 296, 8, 170, 200, SCAN_ID_DEVICE_COMBO);
+    framework::control(hwnd, instance, &static_class, "De&vice:", 0, 250, 10, 46, 18, 0);
+    let device_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 298, 8, 168, 200, SCAN_ID_DEVICE_COMBO);
+    // The rows are long ("... [recommended (Windows scanning, WIA)]"): let the open list be wider than the box.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        const CB_SETDROPPEDWIDTH: u32 = 0x0160;
+        let _ = SendMessageW(device_combo, CB_SETDROPPEDWIDTH, Some(WPARAM(420)), Some(LPARAM(0)));
+        let _ = SendMessageW(driver_combo, CB_SETDROPPEDWIDTH, Some(WPARAM(260)), Some(LPARAM(0)));
+    }
     framework::control(hwnd, instance, &button_class, "&Refresh", framework::PUSHBUTTON_STYLE, 472, 8, 56, 22, SCAN_ID_REFRESH_BTN);
     framework::control(hwnd, instance, &button_class, "&Test", framework::PUSHBUTTON_STYLE, 532, 8, 50, 22, SCAN_ID_TEST_BTN);
 
@@ -344,10 +351,11 @@ fn apply_saved_defaults(hwnd: HWND) {
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
 
     let driver = db.get_setting("prefs.scan_driver").unwrap_or_default().to_lowercase();
-    set_combo_sel(hwnd, SCAN_ID_DRIVER_COMBO, if driver.contains("twain") { 3 }
-        else if driver.contains("escl") { 4 }
-        else if driver.contains("wia 2") { 2 }
-        else if driver.contains("wia 1") { 1 }
+    set_combo_sel(hwnd, SCAN_ID_DRIVER_COMBO, if driver.contains("twain") { 4 }
+        else if driver.contains("escl") { 5 }
+        else if driver.contains("wia 2") { 3 }
+        else if driver.contains("wia 1") { 2 }
+        else if driver.contains("wia") { 1 }
         else { 0 });
 
     let dpi = db.get_setting_int("prefs.scan_dpi", 300).to_string();
@@ -416,12 +424,13 @@ fn get_check(hwnd: HWND, id: i32) -> bool {
 
 fn selected_protocol(hwnd: HWND) -> ScannerProtocol {
     match get_combo_sel(hwnd, SCAN_ID_DRIVER_COMBO) {
-        0 => ScannerProtocol::WiaDefault,
-        1 => ScannerProtocol::Wia1,
-        2 => ScannerProtocol::Wia2,
-        3 => ScannerProtocol::Twain,
-        4 => ScannerProtocol::Escl,
-        _ => ScannerProtocol::WiaDefault,
+        0 => ScannerProtocol::All,
+        1 => ScannerProtocol::WiaDefault,
+        2 => ScannerProtocol::Wia1,
+        3 => ScannerProtocol::Wia2,
+        4 => ScannerProtocol::Twain,
+        5 => ScannerProtocol::Escl,
+        _ => ScannerProtocol::All,
     }
 }
 
@@ -436,7 +445,7 @@ fn start_refresh_devices(hwnd: HWND) {
     set_busy(hwnd, true);
 
     std::thread::spawn(move || {
-        let devices = scanner::get_devices(protocol);
+        let devices = scanner::refresh_devices(protocol);
         let entries: Vec<DeviceEntry> = devices
             .iter()
             .map(|d| DeviceEntry { name: d.name().to_string(), protocol: d.protocol_name().to_string() })

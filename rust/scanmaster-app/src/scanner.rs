@@ -15,6 +15,8 @@ use crate::{scan_escl, scan_twain, scan_wia};
 /// Scanner protocol for device discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScannerProtocol {
+    /// Every way of reaching a scanner at once, each scanner listed once (see `enumerate_all`).
+    All,
     WiaDefault,
     Wia1,
     Wia2,
@@ -25,6 +27,7 @@ pub enum ScannerProtocol {
 impl ScannerProtocol {
     pub fn from_tag(tag: &str) -> Self {
         match tag {
+            "all" => ScannerProtocol::All,
             "wia1" => ScannerProtocol::Wia1,
             "wia2" => ScannerProtocol::Wia2,
             "twain" => ScannerProtocol::Twain,
@@ -35,6 +38,7 @@ impl ScannerProtocol {
 
     pub fn tag(&self) -> &'static str {
         match self {
+            ScannerProtocol::All => "all",
             ScannerProtocol::WiaDefault => "wia-default",
             ScannerProtocol::Wia1 => "wia1",
             ScannerProtocol::Wia2 => "wia2",
@@ -373,6 +377,16 @@ pub fn get_devices(protocol: ScannerProtocol) -> Vec<Box<dyn ScannerDevice>> {
     let mut devices = Vec::new();
 
     match protocol {
+        ScannerProtocol::All => {
+            // The list the Scan window last built, so a position in it means the same scanner later;
+            // `refresh_devices` builds a new one.
+            let cached = ALL_CACHE.lock().unwrap().clone();
+            let specs = match cached {
+                Some(specs) => specs,
+                None => return enumerate_all(twain_pref()),
+            };
+            devices.extend(specs.iter().map(DeviceSpec::build));
+        }
         ScannerProtocol::WiaDefault => {
             // Try WIA.DeviceManager first, then WIA.DeviceManager2
             let wia1 = get_wia_devices("WIA.DeviceManager");
@@ -438,6 +452,171 @@ fn get_escl_devices() -> Vec<Box<dyn ScannerDevice>> {
             Box::new(EsclScanner::new(info.name, info.url)) as Box<dyn ScannerDevice>
         })
         .collect()
+}
+
+// ============================================================================
+// All scanners at once
+// ============================================================================
+
+/// What is needed to make a scanner again without asking Windows or the network anything, so the list the
+/// Scan window shows can be remembered and the same position means the same scanner later.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeviceSpec {
+    Wia { device_id: String, name: String, prog_id: String },
+    Escl { name: String, url: String },
+    Twain { name: String },
+}
+
+impl DeviceSpec {
+    pub fn name(&self) -> &str {
+        match self {
+            DeviceSpec::Wia { name, .. } | DeviceSpec::Escl { name, .. } | DeviceSpec::Twain { name } => name,
+        }
+    }
+
+    fn build(&self) -> Box<dyn ScannerDevice> {
+        match self {
+            DeviceSpec::Wia { device_id, name, prog_id } => Box::new(WiaScanner::new(device_id.clone(), name.clone(), prog_id)),
+            DeviceSpec::Escl { name, url } => Box::new(EsclScanner::new(name.clone(), url.clone())),
+            DeviceSpec::Twain { name } => Box::new(TwainScanner::new(name.clone())),
+        }
+    }
+}
+
+static ALL_CACHE: std::sync::Mutex<Option<Vec<DeviceSpec>>> = std::sync::Mutex::new(None);
+
+/// How long to wait for the slowest way of looking before showing what the others found.
+const ENUMERATE_ALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// "Also list TWAIN drivers" (Preferences > Scanning); off unless the user turned it on.
+pub fn twain_pref() -> bool {
+    crate::preferences_db_for_dialogs().map(|db| db.get_setting_bool("prefs.list_twain", false)).unwrap_or(false)
+}
+
+/// The scanners to show for a driver choice, asking again for "All" (the others always ask again).
+pub fn refresh_devices(protocol: ScannerProtocol) -> Vec<Box<dyn ScannerDevice>> {
+    if protocol == ScannerProtocol::All {
+        enumerate_all(twain_pref())
+    } else {
+        get_devices(protocol)
+    }
+}
+
+/// The scanner a name belongs to, ignoring how Windows or the network spells it: case, a "[serial]" or
+/// "(WSD)" tail, a "#3", the word "series" and punctuation. "Pantum M6550NW series[23E807]" and
+/// "Pantum M6550NW series" give the same key.
+pub fn model_key(name: &str) -> String {
+    let mut plain = String::new();
+    let mut depth = 0u32;
+    for ch in name.chars() {
+        match ch {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            c if depth == 0 => plain.push(c),
+            _ => {}
+        }
+    }
+    let plain = without_windows_number(&plain).unwrap_or(&plain).to_lowercase();
+    plain
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && *w != "series")
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Puts what each way of looking found into one list with each scanner once. Windows' own scanning (WIA)
+/// comes first and is never dropped; a network (eSCL) entry is dropped only when a WIA entry of the same
+/// model takes its place, one for one, so a USB scanner can never be hidden behind a network copy and a
+/// second scanner of one model is still listed. TWAIN entries stay: asking for them was a choice.
+pub fn merge_specs(wia: Vec<DeviceSpec>, escl: Vec<DeviceSpec>, twain: Vec<DeviceSpec>) -> Vec<DeviceSpec> {
+    let mut free: Vec<(String, bool)> = wia.iter().map(|d| (model_key(d.name()), false)).collect();
+    let mut out = wia;
+    for e in escl {
+        let key = model_key(e.name());
+        match free.iter_mut().find(|(k, taken)| !*taken && *k == key) {
+            Some(slot) => slot.1 = true,
+            None => out.push(e),
+        }
+    }
+    out.extend(twain);
+    out
+}
+
+/// Asks Windows scanning (WIA), the network (eSCL) and, if wanted, TWAIN at the same time, each on its own
+/// thread, and waits at most `ENUMERATE_ALL_TIMEOUT` for the slowest. One that fails or is too slow
+/// just adds nothing; the rest are still shown.
+fn gather_specs(include_twain: bool) -> Vec<DeviceSpec> {
+    use std::sync::mpsc;
+    let (tx, rx) = mpsc::channel::<(u8, Vec<DeviceSpec>)>();
+    let mut expected = 2;
+
+    let t = tx.clone();
+    std::thread::spawn(move || {
+        scan_wia::ensure_com_initialized();
+        let mut found = Vec::new();
+        for prog_id in ["WIA.DeviceManager", "WIA.DeviceManager2"] {
+            match scan_wia::get_devices(prog_id) {
+                Ok(infos) if !infos.is_empty() => {
+                    found = infos.into_iter().map(|i| DeviceSpec::Wia { device_id: i.device_id, name: i.name, prog_id: prog_id.to_string() }).collect();
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => println!("[scanner] WIA enumeration failed for {prog_id}: {e}"),
+            }
+        }
+        let _ = t.send((0, found));
+    });
+
+    let t = tx.clone();
+    std::thread::spawn(move || {
+        let found = match scan_escl::discover_devices() {
+            Ok(infos) => infos.into_iter().map(|i| DeviceSpec::Escl { name: i.name, url: i.url }).collect(),
+            Err(e) => {
+                println!("[scanner] eSCL discovery failed: {e}");
+                Vec::new()
+            }
+        };
+        let _ = t.send((1, found));
+    });
+
+    if include_twain {
+        expected += 1;
+        let t = tx.clone();
+        std::thread::spawn(move || {
+            let found = match scan_twain::enumerate_sources() {
+                Ok(sources) => sources.into_iter().map(|s| DeviceSpec::Twain { name: s.name }).collect(),
+                Err(e) => {
+                    println!("[scanner] TWAIN enumeration failed: {e}");
+                    Vec::new()
+                }
+            };
+            let _ = t.send((2, found));
+        });
+    }
+    drop(tx);
+
+    let deadline = std::time::Instant::now() + ENUMERATE_ALL_TIMEOUT;
+    let mut lists: [Vec<DeviceSpec>; 3] = Default::default();
+    for _ in 0..expected {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left) {
+            Ok((which, found)) => lists[which as usize] = found,
+            Err(_) => {
+                println!("[scanner] a scanner search took longer than {} s; showing what was found", ENUMERATE_ALL_TIMEOUT.as_secs());
+                break;
+            }
+        }
+    }
+    let [wia, escl, twain] = lists;
+    merge_specs(wia, escl, twain)
+}
+
+/// Looks for scanners every way at once and remembers the list (see `ALL_CACHE`).
+pub fn enumerate_all(include_twain: bool) -> Vec<Box<dyn ScannerDevice>> {
+    let specs = gather_specs(include_twain);
+    let devices = specs.iter().map(DeviceSpec::build).collect();
+    *ALL_CACHE.lock().unwrap() = Some(specs);
+    devices
 }
 
 // ============================================================================
@@ -766,6 +945,21 @@ mod live_scan_tests {
 mod live_escl_tests {
     use super::*;
 
+    /// Every way at once, with and without TWAIN: `cargo test live_all_scanners -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_all_scanners() {
+        for twain in [false, true] {
+            let started = std::time::Instant::now();
+            let devices = enumerate_all(twain);
+            let entries: Vec<(String, String)> = devices.iter().map(|d| (d.name().to_string(), d.protocol_name().to_string())).collect();
+            println!("twain={twain}: {} scanner(s) in {:?}", entries.len(), started.elapsed());
+            for l in display_labels(&entries) {
+                println!("  {l}");
+            }
+        }
+    }
+
     /// Lists eSCL scanners and their URLs (no scan). Run on request.
     #[test]
     #[ignore]
@@ -797,13 +991,20 @@ fn without_windows_number(name: &str) -> Option<&str> {
 /// scanners of one model keep their numbers so they can be told apart. Every row says how it is reached.
 pub fn display_labels(entries: &[(String, String)]) -> Vec<String> {
     let base = |n: &str| without_windows_number(n).unwrap_or(n).to_string();
+    let is_wia = |p: &str| p == "WIA1" || p == "WIA2";
+    // Only worth saying which is better when the list offers a choice of ways.
+    let mixed = entries.iter().any(|(_, p)| is_wia(p)) && entries.iter().any(|(_, p)| !is_wia(p));
     entries
         .iter()
         .map(|(name, protocol)| {
             let b = base(name);
             let shared = entries.iter().filter(|(o, p)| p == protocol && base(o) == b).count() > 1;
             let shown = if shared { name.clone() } else { b };
-            format!("{shown} [{}]", interface_words(protocol))
+            if mixed && is_wia(protocol) {
+                format!("{shown} [recommended ({})]", interface_words(protocol))
+            } else {
+                format!("{shown} [{}]", interface_words(protocol))
+            }
         })
         .collect()
 }
@@ -824,6 +1025,53 @@ mod label_tests {
     fn two_scanners_of_one_model_keep_their_numbers() {
         let l = display_labels(&[e("Canon LiDE 300", "WIA1"), e("Canon LiDE 300 #2", "WIA1")]);
         assert_eq!(l, vec!["Canon LiDE 300 [Windows scanning, WIA]", "Canon LiDE 300 #2 [Windows scanning, WIA]"]);
+    }
+
+    fn spec(kind: &str, name: &str) -> DeviceSpec {
+        match kind {
+            "wia" => DeviceSpec::Wia { device_id: format!("id-{name}"), name: name.to_string(), prog_id: "WIA.DeviceManager".to_string() },
+            "escl" => DeviceSpec::Escl { name: name.to_string(), url: format!("https://x/{name}") },
+            _ => DeviceSpec::Twain { name: name.to_string() },
+        }
+    }
+
+    fn names(v: &[DeviceSpec]) -> Vec<String> {
+        v.iter().map(|d| format!("{}:{}", d.build().protocol_name(), d.name())).collect()
+    }
+
+    #[test]
+    fn the_same_model_spelled_differently_has_one_key() {
+        assert_eq!(model_key("Pantum M6550NW series[23E807]"), model_key("Pantum M6550NW series"));
+        assert_eq!(model_key("EPSON ET-2800 Series #3"), model_key("Epson ET-2800 series (WSD)"));
+        assert_ne!(model_key("Canon LiDE 300"), model_key("Canon LiDE 400"));
+    }
+
+    #[test]
+    fn a_network_copy_of_a_wia_scanner_is_listed_once_and_wia_wins() {
+        let m = merge_specs(vec![spec("wia", "Pantum M6550NW series")], vec![spec("escl", "Pantum M6550NW series[23E807]")], vec![]);
+        assert_eq!(names(&m), vec!["WIA1:Pantum M6550NW series"]);
+    }
+
+    #[test]
+    fn a_usb_scanner_is_never_hidden_and_a_second_network_one_is_kept() {
+        // One USB scanner and a network scanner of the same model: Windows lists the USB one; the network one
+        // is a second device, so after one pairing the extra eSCL entry still shows.
+        let m = merge_specs(
+            vec![spec("wia", "Canon LiDE 300")],
+            vec![spec("escl", "Canon LiDE 300[AA11]"), spec("escl", "Canon LiDE 300[BB22]")],
+            vec![],
+        );
+        assert_eq!(names(&m), vec!["WIA1:Canon LiDE 300", "eSCL:Canon LiDE 300[BB22]"]);
+        // Nothing found by WIA: the network entry is all there is, and it stays.
+        let m = merge_specs(vec![], vec![spec("escl", "HP ScanJet")], vec![spec("twain", "HP ScanJet")]);
+        assert_eq!(names(&m), vec!["eSCL:HP ScanJet", "TWAIN:HP ScanJet"]);
+    }
+
+    #[test]
+    fn the_better_route_is_marked_only_when_there_is_a_choice() {
+        let l = display_labels(&[e("Brother DS-640", "WIA1"), e("Brother DS-640", "TWAIN")]);
+        assert_eq!(l, vec!["Brother DS-640 [recommended (Windows scanning, WIA)]", "Brother DS-640 [the maker's driver, TWAIN]"]);
+        assert_eq!(display_labels(&[e("Brother DS-640", "WIA1")]), vec!["Brother DS-640 [Windows scanning, WIA]"]);
     }
 
     #[test]

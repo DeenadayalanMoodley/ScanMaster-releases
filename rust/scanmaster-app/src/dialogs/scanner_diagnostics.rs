@@ -236,7 +236,7 @@ fn lv_add_column(list: HWND, index: i32, text: &str, width: i32) {
 
 fn lv_setup_device_columns(list: HWND) {
     lv_add_column(list, 0, "Name", 180);
-    lv_add_column(list, 1, "Protocol", 80);
+    lv_add_column(list, 1, "Interface", 230);
     lv_add_column(list, 2, "Endpoint", 220);
     lv_add_column(list, 3, "Via", 70);
     lv_add_column(list, 4, "Capabilities", 160);
@@ -266,7 +266,7 @@ fn refresh_device_list(hwnd: HWND) {
             let item = LVITEMW { mask: LVIF_TEXT | LVIF_PARAM, iItem: i as i32, pszText: windows::core::PWSTR(name_wide.as_mut_ptr()), lParam: LPARAM(i as isize), ..Default::default() };
             let _ = SendMessageW(list, LVM_INSERTITEMW, Some(WPARAM(0)), Some(LPARAM(&item as *const _ as isize)));
         }
-        lv_set_subitem(list, i as i32, 1, &row.protocol);
+        lv_set_subitem(list, i as i32, 1, &format!("{} ({})", row.protocol, scanner::interface_words(&row.protocol)));
         lv_set_subitem(list, i as i32, 2, &row.endpoint);
         lv_set_subitem(list, i as i32, 3, &row.via);
         lv_set_subitem(list, i as i32, 4, &row.capabilities);

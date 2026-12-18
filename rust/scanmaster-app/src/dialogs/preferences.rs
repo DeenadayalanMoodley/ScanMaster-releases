@@ -86,6 +86,7 @@ pub(crate) const PREF_ID_SCAN_PREVIEW: i32 = 4481;
 pub(crate) const PREF_ID_SCAN_MAX_ADF: i32 = 4482;
 pub(crate) const PREF_ID_SCAN_DUPLEX: i32 = 4483;
 pub(crate) const PREF_ID_SCAN_CODES: i32 = 4484;
+pub(crate) const PREF_ID_SCAN_TWAIN: i32 = 4485;
 /// "Page clean-up" heading, then one check box per
 /// `image_processing::OPTIONS` entry (4961..=4973; 454x belong to Effect Presets).
 const PREF_ID_SCAN_CLEANUP_LABEL: i32 = 4960;
@@ -246,7 +247,7 @@ const PAGE_IDS: &[&[i32]] = &[
     // Scanning
     &[4723, 4724, PREF_ID_SCAN_DRIVER, 4725, PREF_ID_SCAN_OPERATION, 4726, PREF_ID_SCAN_DPI, 4727, PREF_ID_SCAN_COLOR,
       4728, PREF_ID_SCAN_MODE, 4729, PREF_ID_SCAN_INSERT, 4730, PREF_ID_SCAN_DEST, 4731, PREF_ID_SCAN_OCR_ENGINE,
-      4732, PREF_ID_SCAN_OCR_LANG, PREF_ID_SCAN_BACKGROUND, PREF_ID_SCAN_PREVIEW, 4733, PREF_ID_SCAN_MAX_ADF, PREF_ID_SCAN_DUPLEX, PREF_ID_SCAN_CODES,
+      4732, PREF_ID_SCAN_OCR_LANG, PREF_ID_SCAN_BACKGROUND, PREF_ID_SCAN_PREVIEW, 4733, PREF_ID_SCAN_MAX_ADF, PREF_ID_SCAN_DUPLEX, PREF_ID_SCAN_CODES, PREF_ID_SCAN_TWAIN,
       PREF_ID_SCAN_CLEANUP_LABEL, 4961, 4962, 4963, 4964, 4965, 4966, 4967, 4968, 4969, 4970, 4971, 4972, 4973],
     // Speech
     &[4734, 4735, PREF_ID_SPEECH_ENGINE, 4736, PREF_ID_SPEECH_CHUNK, 4737, PREF_ID_SPEECH_VOICE, 4738, PREF_ID_SPEECH_RATE,
@@ -555,8 +556,9 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     let y = 24i32;
     framework::control(hwnd, instance, &static_class, "Scanning", 0, x, y, 200, 18, 4723);
     framework::control(hwnd, instance, &static_class, "&Driver:", 0, x, y+30, 60, 18, 4724);
-    let scan_drv = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+28, 150, 200, PREF_ID_SCAN_DRIVER);
-    populate_combo(scan_drv, &["WIA (Default)", "WIA 1", "WIA 2", "TWAIN", "eSCL"]);
+    let scan_drv = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+28, 200, 200, PREF_ID_SCAN_DRIVER);
+    populate_combo(scan_drv, &["All scanners (recommended)", "WIA (Default)", "WIA 1", "WIA 2", "TWAIN", "eSCL"]);
+    framework::control(hwnd, instance, &button_class, "Also list TWAIN drivers (legac&y)", framework::CHECKBOX_STYLE, x+240, y+58, 230, 20, PREF_ID_SCAN_TWAIN);
     framework::control(hwnd, instance, &static_class, "&Operation:", 0, x, y+60, 60, 18, 4725);
     let scan_op = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+58, 150, 200, PREF_ID_SCAN_OPERATION);
     populate_combo(scan_op, &["Scan Only", "Scan + OCR", "OCR Only"]);
@@ -949,7 +951,8 @@ fn load_all_settings(hwnd: HWND) {
     // Cloud OCR
     set_text(hwnd, PREF_ID_MISTRAL_MODEL, &crate::ocr_cloud::normalize_mistral_ocr_model(&db.get_setting("prefs.ocr_mistral_model").unwrap_or_default()));
     // Scanning
-    set_combo_sel_by_text(hwnd, PREF_ID_SCAN_DRIVER, &db.get_setting("prefs.scan_driver").unwrap_or_else(|| "wia-default".to_string()));
+    set_combo_sel_by_text(hwnd, PREF_ID_SCAN_DRIVER, &db.get_setting("prefs.scan_driver").unwrap_or_else(|| "all scanners (recommended)".to_string()));
+    set_check(hwnd, PREF_ID_SCAN_TWAIN, db.get_setting_bool("prefs.list_twain", false));
     set_combo_sel(hwnd, PREF_ID_SCAN_OPERATION, match db.get_setting("prefs.scan_operation").as_deref() { Some("scan") => 0, Some("ocr") => 2, _ => 1 });
     set_text(hwnd, PREF_ID_SCAN_DPI, &db.get_setting_int("prefs.scan_dpi", 300).to_string());
     set_combo_sel_by_text(hwnd, PREF_ID_SCAN_COLOR, &db.get_setting("prefs.scan_color_mode").unwrap_or_else(|| "grayscale".to_string()));
@@ -1108,6 +1111,7 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting_bool("prefs.scan_background", get_check(hwnd, PREF_ID_SCAN_BACKGROUND));
     let _ = db.set_setting_bool("prefs.scan_duplex", get_check(hwnd, PREF_ID_SCAN_DUPLEX));
     let _ = db.set_setting_bool("prefs.read_codes", get_check(hwnd, PREF_ID_SCAN_CODES));
+    let _ = db.set_setting_bool("prefs.list_twain", get_check(hwnd, PREF_ID_SCAN_TWAIN));
     let _ = db.set_setting_bool("prefs.scan_preview", get_check(hwnd, PREF_ID_SCAN_PREVIEW));
     if let Ok(v) = get_text(hwnd, PREF_ID_SCAN_MAX_ADF).parse::<i32>() { let _ = db.set_setting_int("prefs.scan_max_adf_pages", v); }
     for (i, (key, _)) in crate::image_processing::OPTIONS.iter().enumerate() {
