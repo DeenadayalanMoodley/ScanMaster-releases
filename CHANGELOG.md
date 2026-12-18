@@ -5,6 +5,22 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.78.0] - 2026-12-18
+
+### Phonon brought up to the add-on's 2.0.9
+
+ScanMaster's Phonon was made from the Phonon NVDA add-on 1.0.10 (November). The project (github.com/OnjLouis/phononNVDA, GPL-2.0, by Andre Louis; the model is Gradium's, CC BY-NC 4.0) has since released 2.0.0 to 2.0.9. This release follows it:
+
+- **107 voices**: five new English voices, Reuben and Tilly (British) and Sterling, Marlowe and Brooklyn (American).
+- **Ten more languages**: Arabic, Dutch, Finnish, Hindi, Italian, Japanese, Korean, Norwegian, Polish and Swedish (58 voices), as the add-on's optional language packs. In the Plugin Manager choose Phonon, Import engine, and pick a pack file (`phonon-it.zip` and so on, about 100 MB each, from the project's "Phonon Language Packs v1" release). ScanMaster accepts only the exact published files (size and SHA-256 are checked before anything is unpacked, and only the pack's own files are taken). Packs you downloaded in NVDA are copied when you import the add-on.
+- **Volume boost** (new Phonon setting): a gain of 1.5 that bends smoothly towards -1 dBFS, so it never clips.
+- **Importing the 2.0.9 add-on** works the same way as before (the file layout did not change). Voices and engine files you already imported keep working; the new engine program is fetched by the Plugin Manager.
+- Not taken from the add-on: its tagged-language voice routing, the Smooth Say All option and its spelling prompts for single Arabic letters. Phonon's own model, library and voices are still not redistributed by ScanMaster.
+
+Not checked: with a real screen reader; GPU speech was measured on this PC only.
+
+---
+
 ## [2.77.0] - 2026-12-18
 
 ### Tested in the running program, and what that found

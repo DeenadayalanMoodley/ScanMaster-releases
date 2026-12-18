@@ -119,6 +119,7 @@ fn hex_to_bytes(hex: &str) -> Option<[u8; ADAPTER_ID_BYTES]> {
 /// The settings ScanMaster sends with `SET`; the defaults are the add-on's.
 #[derive(Debug, Clone, PartialEq)]
 struct Settings {
+    volume_boost: bool,
     gpu: bool,
     adapter: String,
     boost: bool,
@@ -128,7 +129,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { gpu: true, adapter: String::new(), boost: false, pause: PauseLength::Default, temperature: 0.3 }
+        Settings { volume_boost: false, gpu: true, adapter: String::new(), boost: false, pause: PauseLength::Default, temperature: 0.3 }
     }
 }
 
@@ -149,7 +150,7 @@ struct Phonon {
     settings: Settings,
     /// The open model, and the graphics settings it was opened with.
     handle: Handle,
-    opened_with: (bool, String),
+    opened_with: (bool, String, Option<&'static str>),
     /// The imported voice loaded into the model, if any (loading it again is not needed).
     loaded_import: Option<String>,
     adapters: Vec<(String, String)>,
@@ -184,15 +185,31 @@ impl Phonon {
                 (api.vulkan_adapters)(visit_adapter, &mut adapters as *mut _ as *mut c_void);
             }
         }
-        Ok(Phonon { _lib: lib, api, dir: dir.to_path_buf(), settings: Settings::default(), handle: std::ptr::null_mut(), opened_with: (false, String::new()), loaded_import: None, adapters })
+        Ok(Phonon { _lib: lib, api, dir: dir.to_path_buf(), settings: Settings::default(), handle: std::ptr::null_mut(), opened_with: (false, String::new(), None), loaded_import: None, adapters })
     }
 
     fn model_dir(&self) -> PathBuf {
         self.dir.join("model")
     }
 
+    /// The folder of an installed language pack (`languages/<code>`): a model of its own.
+    fn pack_dir(&self, code: &str) -> PathBuf {
+        self.dir.join("languages").join(code)
+    }
+
+    /// The model folder for the main model (`None`) or a language pack.
+    fn model_for(&self, pack: Option<&str>) -> PathBuf {
+        pack.map_or_else(|| self.model_dir(), |code| self.pack_dir(code))
+    }
+
     fn all_voices(&self) -> Vec<Voice> {
         let mut voices = phonon::stock_voices(&self.model_dir().join("voices"));
+        for (code, ..) in phonon::PACK_VOICES.iter() {
+            let dir = self.pack_dir(code);
+            if ["config.json", "tokenizer.json", "model.safetensors"].iter().all(|f| dir.join(f).is_file()) {
+                voices.extend(phonon::pack_stock_voices(code, &dir));
+            }
+        }
         voices.extend(phonon::imported_voices(&self.dir.join("imported-voices")));
         voices
     }
@@ -233,21 +250,26 @@ impl Phonon {
 
     /// The model, opened for the current graphics settings: on the graphics card when asked (checked by a real
     /// short synthesis, as the add-on does), else on the processor.
-    fn ensure_open(&mut self) -> Result<(), String> {
-        let wanted = (self.settings.gpu, self.settings.adapter.clone());
+    fn ensure_open(&mut self, pack: Option<&'static str>) -> Result<(), String> {
+        let wanted = (self.settings.gpu, self.settings.adapter.clone(), pack);
         if !self.handle.is_null() && self.opened_with == wanted {
             return Ok(());
         }
         self.close();
-        let path = CString::new(self.model_dir().to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
-        let english = CString::new("en").unwrap();
+        let path = CString::new(self.model_for(pack).to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
+        let english = CString::new(pack.unwrap_or("en")).unwrap();
+        // The word the model is tried with: a pack's own language, with its first installed voice.
+        let (first_voice, warm_up) = match pack.and_then(phonon::pack) {
+            Some(p) => (phonon::pack_stock_voices(p.0, &self.pack_dir(p.0)).first().map_or_else(|| p.3[0].to_string(), |v| v.id.clone()), p.2),
+            None => (phonon::DEFAULT_VOICE.to_string(), "A"),
+        };
         if self.settings.gpu && vulkan_present() {
             let adapter = hex_to_bytes(&self.settings.adapter);
             let pointer = adapter.as_ref().map_or(std::ptr::null(), |a| a.as_ptr());
             self.handle = unsafe { (self.api.new_vulkan)(path.as_ptr(), english.as_ptr(), pointer) };
             if !self.handle.is_null() {
-                let voice = CString::new(phonon::DEFAULT_VOICE).unwrap();
-                let primed = unsafe { (self.api.set_voice)(self.handle, voice.as_ptr()) } && self.raw_speak("A").is_ok_and(|pcm| !pcm.is_empty());
+                let voice = CString::new(first_voice).unwrap();
+                let primed = unsafe { (self.api.set_voice)(self.handle, voice.as_ptr()) } && self.raw_speak(warm_up).is_ok_and(|pcm| !pcm.is_empty());
                 if !primed {
                     self.close();
                 }
@@ -315,7 +337,7 @@ impl Engine for Phonon {
         if pieces.is_empty() {
             return Ok((Vec::new(), phonon::SAMPLE_RATE));
         }
-        self.ensure_open()?;
+        self.ensure_open(voice.pack)?;
         if !unsafe { (self.api.set_temperature)(self.handle, self.settings.temperature) } {
             return Err(format!("Phonon could not set the voice variation: {}", self.error()));
         }
@@ -335,7 +357,11 @@ impl Engine for Phonon {
         if click {
             phonon::quiet_decoder_click(&mut pcm);
         }
-        Ok((phonon::adjust_pauses(&pcm, self.settings.pause), phonon::SAMPLE_RATE))
+        let mut pcm = phonon::adjust_pauses(&pcm, self.settings.pause);
+        if self.settings.volume_boost {
+            phonon::boost_volume(&mut pcm);
+        }
+        Ok((pcm, phonon::SAMPLE_RATE))
     }
 
     fn options(&mut self) -> Vec<EngineOption> {
@@ -343,6 +369,7 @@ impl Engine for Phonon {
         adapters.extend(self.adapters.iter().map(|(id, name)| (id.as_str(), name.as_str())));
         let mut options = vec![
             EngineOption::check("rate_boost", "Rate &boost (the middle rate is twice as fast, the fastest four times)", false),
+            EngineOption::check("volume_boost", "&Volume boost (louder, without clipping)", false),
             EngineOption::choice("pause_length", "Pa&use length", &[("shorter", "Shorter"), ("default", "Default"), ("longer", "Longer")], "default"),
             EngineOption::choice("voice_variation", "Voice variatio&n", &[("less", "Less"), ("default", "Default"), ("more", "More")], "default"),
             EngineOption::check("gpu", "Use the &graphics card (Vulkan) when there is one", true),
@@ -363,6 +390,7 @@ impl Engine for Phonon {
         };
         match id {
             "rate_boost" => self.settings.boost = flag(value)?,
+            "volume_boost" => self.settings.volume_boost = flag(value)?,
             "gpu" => self.settings.gpu = flag(value)?,
             "pause_length" => self.settings.pause = PauseLength::from_value(value).ok_or_else(bad)?,
             "voice_variation" => self.settings.temperature = temperature_for(value).ok_or_else(bad)?,
@@ -412,7 +440,7 @@ mod tests {
         let mut engine = Phonon::new(&dir).expect("open");
         let voices = Engine::voices(&mut engine);
         println!("{} voices", voices.len());
-        assert!(voices.len() >= 102);
+        assert!(voices.len() >= 107);
         let samples = [
             ("Freya", "The quick brown fox jumps over the lazy dog, and then it goes home."),
             ("Zoey", "The quick brown fox jumps over the lazy dog, and then it goes home."),

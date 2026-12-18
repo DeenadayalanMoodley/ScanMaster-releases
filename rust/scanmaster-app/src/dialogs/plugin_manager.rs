@@ -382,7 +382,7 @@ fn do_engine_settings(hwnd: HWND) {
 /// Phonon: asks for the NVDA add-on (the library, the model and its voices, plus the voices imported in NVDA)
 /// or one more voice file, and brings it into ScanMaster's folder on a background thread.
 fn do_import_phonon(hwnd: HWND) {
-    let Some(file) = pick_addon_file(hwnd, "The Phonon NVDA add-on (phonon-*.nvda-addon), or a voice file (.safetensors)", "Phonon add-on or voice\0*.nvda-addon;*.safetensors\0All files\0*.*\0\0") else { return };
+    let Some(file) = pick_addon_file(hwnd, "The Phonon NVDA add-on (phonon-*.nvda-addon), a language pack (phonon-it.zip, ...) or a voice file (.safetensors)", "Phonon add-on, language pack or voice\0*.nvda-addon;*.zip;*.safetensors\0All files\0*.*\0\0") else { return };
     LAST_SELECTED.with(|c| c.set(get_list_sel(hwnd, PM_ID_ADDON_LIST)));
     let home = addon_app_base().to_string_lossy().into_owned();
     INSTALL_RUNNING.with(|c| c.set(true));
@@ -392,8 +392,17 @@ fn do_import_phonon(hwnd: HWND) {
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
         let is_voice = file.extension().is_some_and(|x| x.eq_ignore_ascii_case("safetensors"));
+        let is_pack = file.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip"));
+        let post_line = move |name: &str| {
+            *PENDING_LINE.lock().unwrap() = Some(name.to_string());
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), PM_WM_IMPORT_LINE, WPARAM(0), LPARAM(0));
+            }
+        };
         let result = if is_voice {
             crate::phonon_import::import_voice(&home, &file).map(|name| format!("Voice {name} added to Phonon."))
+        } else if is_pack {
+            crate::phonon_import::import_pack(&home, &file, post_line).map(|code| format!("Phonon language pack {code} installed. Its voices are under Speech Settings."))
         } else {
             crate::phonon_import::import_addon(&home, &file, |name| {
                 *PENDING_LINE.lock().unwrap() = Some(name.to_string());
@@ -403,7 +412,11 @@ fn do_import_phonon(hwnd: HWND) {
             })
             .map(|count| {
                 let copied = crate::phonon_import::nvda_voices_dir().map_or(0, |d| crate::phonon_import::copy_nvda_voices(&home, &d));
-                let extra = if copied > 0 { format!(" {copied} voice(s) imported in NVDA were copied too.") } else { String::new() };
+                let mut extra = if copied > 0 { format!(" {copied} voice(s) imported in NVDA were copied too.") } else { String::new() };
+                let packs = crate::phonon_import::nvda_packs_dir().map_or_else(Vec::new, |d| crate::phonon_import::copy_nvda_packs(&home, &d));
+                if !packs.is_empty() {
+                    extra.push_str(&format!(" The language packs downloaded in NVDA were copied too: {}.", packs.join(", ")));
+                }
                 format!("Phonon imported ({count} files).{extra} Choose it under Speech Settings.")
             })
         };

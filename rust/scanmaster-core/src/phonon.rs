@@ -8,16 +8,77 @@ use std::path::{Path, PathBuf};
 pub const SAMPLE_RATE: u32 = 24_000;
 /// The longest text the library takes in one request, in characters.
 pub const MAX_INPUT: usize = 4096;
-/// The languages the model speaks (`ptts_set_language`).
+/// The languages the main model speaks (`ptts_set_language`).
 pub const LANGUAGES: [&str; 5] = ["en", "fr", "de", "es", "pt"];
+
+/// The ten optional language packs (add-on 2.0): each is a model of its own, with its own voices, taken from
+/// the add-on's `language-packs-v1` release. `(language code, locale, word the model is warmed up with, voices)`.
+/// Pinned by size and SHA-256 below, so only the files the add-on publishes are accepted.
+pub const PACK_VOICES: [(&str, &str, &str, &[&str]); 10] = [
+    ("ar", "ar", "\u{646}\u{639}\u{645}", &["Asma", "Zainab", "Tala", "Ammar", "Bilal", "Suhaib"]),
+    ("fi", "fi-FI", "Hei", &["Emmi", "Aino", "Sami", "Petri", "Juha"]),
+    ("hi", "hi-IN", "\u{939}\u{901}", &["Neha", "Priya", "Shreya", "Siddharth", "Aditya", "Rahul"]),
+    ("it", "it-IT", "Ciao", &["Giulia", "Martina", "Francesca", "Luca", "Matteo", "Corrado"]),
+    ("ja", "ja-JP", "\u{306f}\u{3044}", &["Yui", "Rina", "Haruka", "Kenji", "Takumi", "Haruto"]),
+    ("ko", "ko-KR", "\u{c548}\u{b155}", &["Yerin", "Mijin", "Hyesun", "Hyunwoo", "Jinwoo", "Kyungmin"]),
+    ("nl", "nl-NL", "Hallo", &["Ingrid", "Eva", "Annemiek", "Thijs", "Rutger", "Maarten"]),
+    ("no", "nb-NO", "Hei", &["Hanne", "Marte", "Eirik", "Morten", "Kjetil"]),
+    ("pl", "pl-PL", "Tak", &["Karolina", "Marta", "Natalia", "Pawe\u{142}", "\u{141}ukasz", "Micha\u{142}"]),
+    ("sv", "sv-SE", "Hej", &["Mattias", "Gustav", "Fredrik", "Lovisa", "Maja", "Saga"]),
+];
+
+/// `(code, size, SHA-256)` of each pack's `phonon-<code>.zip`, from the add-on's `phonon-language-packs.json` (2.0.9).
+pub const PACK_FILES: [(&str, u64, &str); 10] = [
+    ("ar", 105007720, "ffa63f9eb6c6b9aeefd621bb8b0d2e3daa4c26d27fafeae54f62c798849a2ae2"),
+    ("fi", 104755239, "4e3c27dc9849b5849af4609ab0e31bc3b389d064cfac6c34b45c866ccef754d2"),
+    ("hi", 105004256, "28e2d464bd29b8da21355158048a3c16186f3f40de78b5a0cc1af94f71dcc76d"),
+    ("it", 104829570, "71f14e2eef76833c97525aa16ccf06afe7dd541e507aeb126d42768bbcd79336"),
+    ("ja", 104985227, "df8744099cdb01569e80cb9bf37afe557b934ca4ee10ca7f5d66e6443701f7d2"),
+    ("ko", 104990532, "11c3a4e13e67b3e6bb0a79849d54421eee3ebb4aa48295443b7663c34180dd0f"),
+    ("nl", 104916131, "bf954884f1149aa8a9834a888be7834e9a4a5f066b350fcedf7cf920abb46fe7"),
+    ("no", 104745431, "f4c4f50003ce893b8a3e6bcb2d226d9e5424bbdbd063873927fd897c74288940"),
+    ("pl", 104999166, "6c9638c57c7ffd0a27f4bbf9b4882170c95eddab205ba038933aea9b5255ba83"),
+    ("sv", 104998197, "e8b6f8cc672672e957573a95bffe0a0cacf673aa83dbe083c8ed5da28fdf3cd7"),
+];
+
+/// The files a language pack holds (besides `voices/<name>.safetensors` for each of its voices).
+pub const PACK_MEMBERS: [&str; 7] = ["config.json", "tokenizer.json", "model.safetensors", "default-voice.safetensors", "NOTICE.txt", "LICENSE-model.txt", "LICENSE-voices.txt"];
+
+/// The pack of a language code (`ar`, ... `sv`), if it is one.
+pub fn pack(code: &str) -> Option<&'static (&'static str, &'static str, &'static str, &'static [&'static str])> {
+    PACK_VOICES.iter().find(|p| p.0 == code)
+}
+
+/// The names of every file a pack must hold (and nothing else), relative to its folder.
+pub fn pack_members(code: &str) -> Option<Vec<String>> {
+    let p = pack(code)?;
+    Some(PACK_MEMBERS.iter().map(|m| m.to_string()).chain(p.3.iter().map(|n| format!("voices/{n}.safetensors"))).collect())
+}
+
+/// The add-on's "Volume boost": a gain of 1.5 that bends smoothly towards -1 dBFS (29204 of 32767) above 60 % of
+/// full scale, so it never clips.
+pub fn boost_volume(pcm: &mut [f32]) {
+    const KNEE: i64 = 19660;
+    const CEILING: i64 = 29204;
+    const SPAN: i64 = CEILING - KNEE;
+    for s in pcm.iter_mut() {
+        let v = (*s * 32768.0).round().clamp(-32768.0, 32767.0) as i64;
+        let mut peak = v.abs() * 3 / 2;
+        if peak > KNEE {
+            let excess = peak - KNEE;
+            peak = KNEE + SPAN * excess / (SPAN + excess);
+        }
+        *s = (if v < 0 { -peak } else { peak }) as f32 / 32768.0;
+    }
+}
 
 /// Voice names per locale, from Gradium's published catalogue as the add-on lists them (Apache-2.0). The
 /// character voices are English without a region.
 pub const CATALOGUE: [(&str, &[&str]); 8] = [
     ("en", &["Captain Silas Blackwater", "Morwenna of the Deep", "Old Mortlake", "Azgorath", "Fennick the Young Elf", "The Thing Under the Stairs", "Vyrmathrax the Ancient", "Grub the Ogre", "Master Aldric", "The Snow Queen", "Sir Bramwell", "Fairy Godmother"]),
     ("de-DE", &["Nele", "Jette", "Annika", "Jule", "Lotta", "Josefine", "Anton", "Mirko", "Mats", "Henrik", "Leon", "Mika", "Svea"]),
-    ("en-GB", &["Maeve", "Freya", "Pippa", "Elodie-Rose", "Imogen", "Lottie", "Alfie", "Hugh", "Edwin", "Spencer", "Toby", "Teddy", "Bryony"]),
-    ("en-US", &["Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia", "Easton", "Micah", "Trevor", "Russell", "Preston", "Miles"]),
+    ("en-GB", &["Maeve", "Freya", "Pippa", "Elodie-Rose", "Imogen", "Lottie", "Alfie", "Hugh", "Edwin", "Spencer", "Toby", "Teddy", "Bryony", "Reuben", "Tilly"]),
+    ("en-US", &["Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia", "Easton", "Micah", "Trevor", "Russell", "Preston", "Miles", "Sterling", "Marlowe", "Brooklyn"]),
     ("es-ES", &["Noa", "Luc\u{ed}a-Sol", "Candela", "Celia", "Alba", "Alicia", "Marcos", "Borja", "Iker", "Nuno", "Izan", "Guillermo", "Nerea"]),
     ("es-MX", &["Rebeca", "Regina", "Danae", "Azucena", "Jimena", "Ximena", "Lalo", "Aldo", "Yael", "Ulises", "Leonel", "Nico"]),
     ("fr-FR", &["No\u{e9}mie", "Coralie", "Tiphaine", "Ma\u{eb}lys", "Orianne", "Sol\u{e8}ne", "Augustin", "Arnaud", "Jules", "Baptiste", "Lucien", "Marius", "Ninon", "Lilou", "H\u{e9}l\u{e8}ne"]),
@@ -36,12 +97,17 @@ pub struct Voice {
     pub locale: String,
     /// The voice file of an imported voice.
     pub imported: Option<PathBuf>,
+    /// The language pack (`ar`, `it`, ...) whose model speaks this voice; none for the main model.
+    pub pack: Option<&'static str>,
 }
 
 /// The library's language for a locale such as `fr-FR` (English when it is not one of its five).
 pub fn language_of(locale: &str) -> &'static str {
-    let primary = locale.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
-    LANGUAGES.iter().copied().find(|l| *l == primary).unwrap_or("en")
+    let mut primary = locale.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+    if primary == "nb" {
+        primary = "no".into();
+    }
+    LANGUAGES.iter().copied().chain(PACK_VOICES.iter().map(|p| p.0)).find(|l| *l == primary).unwrap_or("en")
 }
 
 /// The catalogue voices whose files are present in `voices_dir` (`<name>.safetensors`), in catalogue order.
@@ -59,7 +125,16 @@ pub fn stock_voices(voices_dir: &Path) -> Vec<Voice> {
     CATALOGUE
         .iter()
         .flat_map(|(locale, names)| names.iter().map(move |n| (*locale, *n)))
-        .filter_map(|(locale, name)| files.get(&name.to_lowercase()).map(|stem| Voice { id: stem.clone(), name: name.to_string(), locale: locale.to_string(), imported: None }))
+        .filter_map(|(locale, name)| files.get(&name.to_lowercase()).map(|stem| Voice { id: stem.clone(), name: name.to_string(), locale: locale.to_string(), imported: None, pack: None }))
+        .collect()
+}
+
+/// The voices of an installed language pack (`<pack folder>/voices/<name>.safetensors`), in the pack's order.
+pub fn pack_stock_voices(code: &str, pack_dir: &Path) -> Vec<Voice> {
+    let Some(p) = pack(code) else { return Vec::new() };
+    p.3.iter()
+        .filter(|n| pack_dir.join("voices").join(format!("{n}.safetensors")).is_file())
+        .map(|n| Voice { id: n.to_string(), name: n.to_string(), locale: p.1.to_string(), imported: None, pack: Some(p.0) })
         .collect()
 }
 
@@ -90,7 +165,7 @@ pub fn imported_voices(dir: &Path) -> Vec<Voice> {
             let name = value["name"].as_str().unwrap_or("").trim().to_string();
             let locale = value["locale"].as_str().unwrap_or("").replace('_', "-");
             if !name.is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control) && known.contains(&locale.as_str()) && voice_file_ok(&tensor) {
-                out.push(Voice { id: file_name, name, locale, imported: Some(tensor) });
+                out.push(Voice { id: file_name, name, locale, imported: Some(tensor), pack: None });
             }
         } else if path.extension().is_some_and(|x| x == "safetensors") && voice_file_ok(&path) {
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -99,7 +174,7 @@ pub fn imported_voices(dir: &Path) -> Vec<Voice> {
                 _ => (stem.clone(), "en-GB".to_string()),
             };
             if !name.trim().is_empty() {
-                out.push(Voice { id: format!("file:{stem}"), name: name.trim().to_string(), locale, imported: Some(path) });
+                out.push(Voice { id: format!("file:{stem}"), name: name.trim().to_string(), locale, imported: Some(path), pack: None });
             }
         }
     }
@@ -282,15 +357,15 @@ mod tests {
 
     #[test]
     fn locales_give_the_librarys_language() {
-        for (locale, language) in [("en-GB", "en"), ("fr-FR", "fr"), ("de_DE", "de"), ("es-MX", "es"), ("pt-BR", "pt"), ("en", "en"), ("zu-ZA", "en")] {
+        for (locale, language) in [("en-GB", "en"), ("fr-FR", "fr"), ("de_DE", "de"), ("es-MX", "es"), ("pt-BR", "pt"), ("en", "en"), ("zu-ZA", "en"), ("nb-NO", "no"), ("it-IT", "it"), ("ja_JP", "ja"), ("ar", "ar")] {
             assert_eq!(language_of(locale), language, "{locale}");
         }
     }
 
     #[test]
-    fn the_catalogue_has_the_addons_hundred_and_two_voices() {
+    fn the_catalogue_has_the_addons_hundred_and_seven_voices() {
         let total: usize = CATALOGUE.iter().map(|(_, n)| n.len()).sum();
-        assert_eq!(total, 102);
+        assert_eq!(total, 107);
         let mut seen = std::collections::HashSet::new();
         assert!(CATALOGUE.iter().flat_map(|(_, n)| n.iter()).all(|n| seen.insert(n.to_lowercase())), "no name twice");
         assert!(CATALOGUE.iter().any(|(l, n)| *l == "en-GB" && n.contains(&DEFAULT_VOICE)));
@@ -370,6 +445,40 @@ mod tests {
         let mut loud = vec![0.4f32; 1000];
         quiet_decoder_click(&mut loud);
         assert!(loud.iter().all(|&s| s == 0.4));
+    }
+
+    #[test]
+    fn the_volume_boost_is_the_addons_curve() {
+        // Quiet samples get 1.5 times the gain; loud ones bend towards -1 dBFS and never reach full scale.
+        let mut pcm = [0.1f32, -0.1, 0.0, 1.0, -1.0, 0.6];
+        boost_volume(&mut pcm);
+        assert!((pcm[0] - 0.15).abs() < 1e-3 && (pcm[1] + 0.15).abs() < 1e-3 && pcm[2] == 0.0);
+        // Full scale comes out at 26870 of 32768; 0.6 is past the knee (19660) and is bent to about 0.75.
+        assert!((pcm[3] - 26870.0 / 32768.0).abs() < 1e-3 && pcm[4] == -pcm[3], "{} {}", pcm[3], pcm[4]);
+        assert!((pcm[5] - 0.748).abs() < 0.005, "{}", pcm[5]);
+        let mut ramp: Vec<f32> = (0..2000).map(|i| i as f32 / 2000.0).collect();
+        boost_volume(&mut ramp);
+        assert!(ramp.windows(2).all(|w| w[1] >= w[0]) && ramp.iter().all(|s| *s < 29205.0 / 32768.0));
+    }
+
+    #[test]
+    fn the_language_packs_are_the_addons_ten_languages() {
+        assert_eq!(PACK_VOICES.len(), 10);
+        assert_eq!(PACK_VOICES.iter().map(|p| p.3.len()).sum::<usize>(), 58);
+        for (code, size, sha) in PACK_FILES {
+            assert!(pack(code).is_some() && size > 100_000_000 && sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit()), "{code}");
+            let members = pack_members(code).unwrap();
+            assert!(members.contains(&"model.safetensors".to_string()) && members.iter().any(|m| m.starts_with("voices/")));
+            assert_eq!(language_of(pack(code).unwrap().1), code, "{code}");
+        }
+        assert!(pack("en").is_none() && pack_members("fr").is_none());
+        let dir = std::env::temp_dir().join(format!("sm-phonon-packvoices-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("voices")).unwrap();
+        std::fs::write(dir.join("voices").join("Giulia.safetensors"), b"x").unwrap();
+        std::fs::write(dir.join("voices").join("Luca.safetensors"), b"x").unwrap();
+        let voices = pack_stock_voices("it", &dir);
+        assert_eq!(voices.iter().map(|v| (v.id.as_str(), v.locale.as_str(), v.pack)).collect::<Vec<_>>(), vec![("Giulia", "it-IT", Some("it")), ("Luca", "it-IT", Some("it"))]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

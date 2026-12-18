@@ -568,13 +568,16 @@ mod phonon_tests {
         let started = std::time::Instant::now();
         let offered = voices(&home_s, &engine);
         println!("{} voices after {:.1?}", offered.len(), started.elapsed());
-        assert!(offered.len() >= 102);
+        assert!(offered.len() >= 107, "{} voices", offered.len());
+        for new in ["Reuben", "Tilly", "Sterling", "Marlowe", "Brooklyn"] {
+            assert!(offered.iter().any(|v| v.id == new), "{new} is a voice of add-on 2.0");
+        }
         assert!(offered.iter().any(|v| v.id == "H\u{e9}l\u{e8}ne" && v.locale == "fr-FR"), "accented names survive the import");
         let listed = options(&home_s, &engine).expect("options");
         for (o, value) in &listed {
             println!("option {} = {value:?}", o.id);
         }
-        assert!(["rate_boost", "pause_length", "voice_variation", "gpu"].iter().all(|id| listed.iter().any(|(o, _)| o.id == *id)));
+        assert!(["rate_boost", "volume_boost", "pause_length", "voice_variation", "gpu"].iter().all(|id| listed.iter().any(|(o, _)| o.id == *id)));
         assert!(handles_pitch(&home_s, &engine), "Phonon makes the pitch itself");
         let text = "Hello there. This is Phonon speaking from inside ScanMaster.";
         let mut seconds = Vec::new();
@@ -589,6 +592,49 @@ mod phonon_tests {
             seconds.push(s);
         }
         set_pitch(0);
+        // The new voices and (PHONON_PACK: a language pack, e.g. phonon-it.zip) a voice of a pack: audible, not silent.
+        let out_dir = std::env::var_os("PHONON_OUT").map(PathBuf::from);
+        let measure = |label: &str, voice: &str, text: &str| -> (f32, f32) {
+            let (pcm, sample_rate, _) = synthesize_timed(&home_s, &engine, voice, text, 0).expect(label);
+            let peak = pcm.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            let rms = (pcm.iter().map(|v| v * v).sum::<f32>() / pcm.len().max(1) as f32).sqrt();
+            println!("{label}: {voice}: {:.2} s, peak {peak:.3}, rms {rms:.4}", pcm.len() as f32 / sample_rate as f32);
+            assert!(pcm.len() as f32 / sample_rate as f32 > 0.5 && peak > 0.05 && rms > 0.005, "{label} is silent or nearly");
+            if let Some(dir) = &out_dir {
+                let mut wav = Vec::new();
+                let data: Vec<u8> = pcm.iter().flat_map(|v| ((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+                wav.extend(b"RIFF");
+                wav.extend((36 + data.len() as u32).to_le_bytes());
+                wav.extend(b"WAVEfmt ");
+                wav.extend(16u32.to_le_bytes());
+                wav.extend([1u8, 0, 1, 0]);
+                wav.extend(sample_rate.to_le_bytes());
+                wav.extend((sample_rate * 2).to_le_bytes());
+                wav.extend([2u8, 0, 16, 0]);
+                wav.extend(b"data");
+                wav.extend((data.len() as u32).to_le_bytes());
+                wav.extend(data);
+                let _ = std::fs::create_dir_all(dir);
+                std::fs::write(dir.join(format!("{label}.wav")), wav).unwrap();
+            }
+            (peak, rms)
+        };
+        let (_, plain_rms) = measure("new-voice-brooklyn", "Brooklyn", "This is Brooklyn, one of the new American voices.");
+        measure("new-voice-reuben", "Reuben", "This is Reuben, one of the new British voices.");
+        let pipe = with_host(&home_s, &engine, |h| Ok(h.pipe.clone())).unwrap();
+        send_option(&pipe, "volume_boost", "1").expect("SET volume_boost");
+        let (_, boosted_rms) = measure("volume-boost-brooklyn", "Brooklyn", "This is Brooklyn, one of the new American voices.");
+        assert!(boosted_rms > plain_rms * 1.1, "volume boost is louder: {plain_rms} -> {boosted_rms}");
+        send_option(&pipe, "volume_boost", "0").expect("SET volume_boost");
+        if let Some(pack) = std::env::var_os("PHONON_PACK").map(PathBuf::from) {
+            let code = crate::phonon_import::import_pack(&home_s, &pack, |_| {}).expect("import the language pack");
+            println!("language pack {code} imported");
+            stop_all();
+            let offered = voices(&home_s, &engine);
+            assert!(offered.len() > 107 && offered.iter().any(|v| v.id == "Giulia" && v.locale == "it-IT"), "the pack's voices are offered");
+            measure("pack-italian-giulia", "Giulia", "Buongiorno, questa \u{e8} una prova della voce italiana di Phonon.");
+            measure("pack-then-main-freya", "Freya", "And back to the main model again.");
+        }
         assert!(seconds[1] < seconds[0] * 0.6 && seconds[2] > seconds[0] * 1.5, "rate: {seconds:?}");
         // A choice sent to the running program is accepted; a bad one is refused before it is sent.
         let pipe = with_host(&home_s, &engine, |h| Ok(h.pipe.clone())).unwrap();
