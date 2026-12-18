@@ -5,6 +5,17 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.84.0] - 2026-12-19
+
+### Scanner list: every way at once, each scanner once
+
+- **Scan > Driver has a new first choice, "All scanners (recommended)", and it is the default.** It asks Windows scanning (WIA), the network (eSCL) and, if you want, TWAIN at the same time, in the background, and shows the list after at most 20 seconds even if one way is slow. A network scanner that Windows also lists as a WIA scanner (the usual case) appears once, as the Windows scanning row, marked "recommended (Windows scanning, WIA)". A Windows scanning row is never dropped, so a USB scanner is not hidden behind a network copy. You can still choose a single driver as before; if you had chosen one in Preferences it stays chosen.
+- **Preferences > Scanning > "Also list TWAIN drivers (legacy)"**, off by default, adds TWAIN scanners to that list.
+- **Scanner Diagnostics** shows an "Interface" column naming how each scanner is reached, in words.
+- Tested: unit tests for matching names across ways (serial numbers, "series", Windows' "#3"), for keeping a second network scanner of one model, and for the "recommended" mark; the real scanner on this computer, which Windows lists as WIA and as eSCL, comes out once. Not tested: a USB scanner next to a network scanner of one model (none here), a TWAIN driver (none installed here), a screen reader on the new list.
+
+---
+
 ## [2.83.0] - 2026-12-19
 
 ### Phonon is a separate add-on, not part of ScanMaster
