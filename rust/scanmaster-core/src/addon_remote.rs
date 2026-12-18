@@ -44,6 +44,37 @@ pub struct EngineHost {
     pub args: Vec<String>,
 }
 
+/// How an engine program is shown and set up, said by its catalog entry so ScanMaster names no engine itself.
+/// Every field is optional; an older ScanMaster ignores the whole thing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostUi {
+    /// The voice the engine starts with when none is chosen (when it offers it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_voice: Option<String>,
+    /// Names for groups of voices by their locale in Speech Settings (`"en"` -> "English Character Voices").
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub voice_groups: std::collections::BTreeMap<String, String>,
+    /// An Import button in the Plugin Manager: the chosen file is put in the add-on's `folder`, and the engine
+    /// program takes it in when it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<HostImport>,
+    /// Names inside the add-on's folder that removing the add-on leaves alone (the user's own voices).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostImport {
+    /// A folder name inside the add-on's folder.
+    pub folder: String,
+    /// The button's label (`&` marks its key).
+    pub button: String,
+    /// What the file chooser asks for.
+    pub title: String,
+    /// File name extensions it accepts, without the dot (`nvda-addon`).
+    pub extensions: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteFile {
     pub path: String,
@@ -76,6 +107,8 @@ pub struct RemoteAddon {
     pub requires: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineHost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_ui: Option<HostUi>,
 }
 
 /// What the catalog says about an add-on beyond what `AddonDescriptor` holds.
@@ -84,6 +117,7 @@ pub struct AddonExtras {
     pub version: Option<String>,
     pub requires: Vec<String>,
     pub engine: Option<EngineHost>,
+    pub host_ui: Option<HostUi>,
 }
 
 /// The catalog the Plugin Manager shows: the descriptors in order, and the extras by id.
@@ -131,6 +165,7 @@ pub fn export(d: &AddonDescriptor) -> RemoteAddon {
         min_app_version: None,
         requires: Vec::new(),
         engine: None,
+        host_ui: None,
     }
 }
 
@@ -212,6 +247,20 @@ pub fn problem_with(a: &RemoteAddon) -> Option<String> {
     } else if a.category == "engine-host" {
         return Some("an engine-host needs its engine description".to_string());
     }
+    if let Some(ui) = &a.host_ui {
+        let simple = |n: &str| !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) && !n.starts_with('.');
+        if a.engine.is_none() {
+            return Some("only an engine program can have host_ui".to_string());
+        }
+        if let Some(i) = &ui.import {
+            if !simple(&i.folder) || i.extensions.is_empty() || i.extensions.iter().any(|e| !simple(e)) || i.button.is_empty() || i.title.is_empty() {
+                return Some("its import description is not allowed".to_string());
+            }
+        }
+        if ui.keep.iter().any(|k| !simple(k)) {
+            return Some("its keep list is not allowed".to_string());
+        }
+    }
     None
 }
 
@@ -247,7 +296,7 @@ pub fn merge(builtin: Vec<AddonDescriptor>, remote: &RemoteCatalog, app_version:
             estimated_bytes: a.size_bytes,
             license_note: a.license.clone(),
         };
-        merged.extras.insert(a.id.clone(), AddonExtras { version: a.version.clone(), requires: a.requires.clone(), engine: a.engine.clone() });
+        merged.extras.insert(a.id.clone(), AddonExtras { version: a.version.clone(), requires: a.requires.clone(), engine: a.engine.clone(), host_ui: a.host_ui.clone() });
         match merged.addons.iter().position(|d| d.id.eq_ignore_ascii_case(&a.id)) {
             Some(i) => merged.addons[i] = descriptor,
             None => merged.addons.push(descriptor),
@@ -278,6 +327,7 @@ mod tests {
             min_app_version: None,
             requires: vec!["piper".into()],
             engine: None,
+            host_ui: None,
         }
     }
 
@@ -290,6 +340,34 @@ mod tests {
         let bytes = serde_json::to_vec_pretty(catalog).unwrap();
         let sig = sign(&seed, &bytes).unwrap();
         (bytes, sig, public)
+    }
+
+    #[test]
+    fn host_ui_is_kept_and_checked() {
+        let mut e = entry("eng");
+        e.category = "speech-engine".into();
+        e.engine = Some(EngineHost { protocol: 1, exe: "h.exe".into(), args: vec![] });
+        e.host_ui = Some(HostUi {
+            default_voice: Some("Freya".into()),
+            voice_groups: [("en".to_string(), "Characters".to_string())].into(),
+            import: Some(HostImport { folder: "import".into(), button: "Import &engine...".into(), title: "Pick it".into(), extensions: vec!["nvda-addon".into()] }),
+            keep: vec!["imported-voices".into()],
+        });
+        assert_eq!(problem_with(&e), None);
+        let catalog = RemoteCatalog { schema: SCHEMA, version: 1, addons: vec![e.clone()] };
+        let merged = merge(vec![], &catalog, "9.0.0", |_| {});
+        assert_eq!(merged.extras["eng"].host_ui.as_ref().unwrap().default_voice.as_deref(), Some("Freya"));
+        // A folder that climbs out, a program without an engine, and a bad keep name are refused.
+        let mut bad = e.clone();
+        bad.host_ui.as_mut().unwrap().import.as_mut().unwrap().folder = "../x".into();
+        assert!(problem_with(&bad).is_some());
+        let mut bad = e.clone();
+        bad.host_ui.as_mut().unwrap().keep = vec!["a/b".into()];
+        assert!(problem_with(&bad).is_some());
+        let mut bad = e;
+        bad.engine = None;
+        bad.category = "speech-voice".into();
+        assert!(problem_with(&bad).is_some());
     }
 
     #[test]

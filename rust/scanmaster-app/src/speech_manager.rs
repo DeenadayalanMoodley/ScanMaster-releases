@@ -1584,11 +1584,11 @@ pub(crate) fn speak_async(text: &str) {
 /// The voice a hosted engine speaks with: `chosen` when the engine offers it, else its first voice.
 pub(crate) fn hosted_voice(home_dir: &str, engine: &str, chosen: Option<&str>) -> Option<String> {
     let voices = crate::engine_host::voices(home_dir, engine);
-    // Without a usable choice, Phonon starts with the add-on's default voice rather than the first by name.
-    let usual = (engine == "host:phonon").then_some(scanmaster_core::phonon::DEFAULT_VOICE);
+    // Without a usable choice, an engine starts with the default voice its catalog entry names rather than the first by name.
+    let usual = crate::engine_host::default_voice(engine);
     chosen
         .filter(|c| voices.iter().any(|v| v.id == *c))
-        .or_else(|| usual.filter(|u| voices.iter().any(|v| v.id == *u)))
+        .or_else(|| usual.as_deref().filter(|u| voices.iter().any(|v| v.id == *u)))
         .map(str::to_string)
         .or_else(|| voices.first().map(|v| v.id.clone()))
 }

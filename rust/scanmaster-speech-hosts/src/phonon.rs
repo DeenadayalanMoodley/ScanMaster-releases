@@ -3,9 +3,9 @@
 //!
 //!   bin\ptts_ffi.dll, bin\libunwind.dll   the library (imported from the user's own phonon-*.nvda-addon)
 //!   model\                                config.json, tokenizer.json, model.safetensors, voices\
-//!   imported-voices\                      voices the user added (see `scanmaster_core::phonon`)
+//!   imported-voices\                      voices the user added (see `crate::phonon_logic`)
 //!
-//! What the add-on does around the library is done here the same way (`scanmaster_core::phonon`): its rate and
+//! What the add-on does around the library is done here the same way (`crate::phonon_logic`): its rate and
 //! pitch scales (applied to the whole utterance in one pass, as its Sonic stream does), rate boost, pause
 //! length, voice variation (the model's temperature), the graphics card (Vulkan, with the processor as the
 //! fallback) and the choice of graphics adapter. Volume is ScanMaster's (the same plain gain). No `WORDS` are
@@ -14,7 +14,7 @@
 use crate::server::{Args, Engine, VoiceInfo};
 use libloading::os::windows::{Library, LOAD_WITH_ALTERED_SEARCH_PATH};
 use scanmaster_core::engine_options::{EngineOption, NATIVE_PITCH};
-use scanmaster_core::phonon::{self, PauseLength, Voice};
+use crate::phonon_logic::{self as phonon, PauseLength, Voice};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 
@@ -52,7 +52,7 @@ struct Api {
 fn load_api(bin: &Path) -> Result<(Library, Api), String> {
     let dll = bin.join("ptts_ffi.dll");
     if !dll.is_file() {
-        return Err("Phonon's engine files are not imported yet. In the Plugin Manager choose Phonon, then Import, and pick the phonon-*.nvda-addon file.".into());
+        return Err("Phonon's engine files are not imported yet. In the Plugin Manager choose Phonon, then Import engine, and pick the phonon-*.nvda-addon file.".into());
     }
     // The altered search path finds libunwind.dll beside the library.
     let lib = unsafe { Library::load_with_flags(&dll, LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(|e| format!("cannot load {}: {e}", dll.display()))?;
@@ -120,6 +120,7 @@ fn hex_to_bytes(hex: &str) -> Option<[u8; ADAPTER_ID_BYTES]> {
 #[derive(Debug, Clone, PartialEq)]
 struct Settings {
     volume_boost: bool,
+    treble: f64,
     gpu: bool,
     adapter: String,
     boost: bool,
@@ -129,7 +130,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume_boost: false, gpu: true, adapter: String::new(), boost: false, pause: PauseLength::Default, temperature: 0.3 }
+        Settings { volume_boost: false, treble: 0.0, gpu: true, adapter: String::new(), boost: false, pause: PauseLength::Default, temperature: 0.3 }
     }
 }
 
@@ -172,10 +173,15 @@ impl Phonon {
         if !std::arch::is_x86_feature_detected!("avx2") {
             return Err("Phonon needs a processor with AVX2.".into());
         }
+        // Files the user handed over (the Plugin Manager's Import puts them in <folder>\import) are taken in first, so
+        // the engine can be set up with nothing but this program.
+        for line in phonon::sync_import_folder(dir) {
+            eprintln!("[phonon] {line}");
+        }
         let model = dir.join("model");
         for file in ["config.json", "tokenizer.json", "model.safetensors"] {
             if !model.join(file).is_file() {
-                return Err("Phonon's model is not imported yet. In the Plugin Manager choose Phonon, then Import, and pick the phonon-*.nvda-addon file.".into());
+                return Err("Phonon's model is not imported yet. In the Plugin Manager choose Phonon, then Import engine, and pick the phonon-*.nvda-addon file (or put the file in the import folder of the Phonon folder).".into());
             }
         }
         // Language packs need nothing from ScanMaster: those downloaded in NVDA are copied, and published pack files put
@@ -363,6 +369,8 @@ impl Engine for Phonon {
             phonon::quiet_decoder_click(&mut pcm);
         }
         let mut pcm = phonon::adjust_pauses(&pcm, self.settings.pause);
+        // The add-on's order: pitch and rate, pauses, treble, then volume boost.
+        phonon::treble_gain(&mut pcm, self.settings.treble);
         if self.settings.volume_boost {
             phonon::boost_volume(&mut pcm);
         }
@@ -374,6 +382,7 @@ impl Engine for Phonon {
         adapters.extend(self.adapters.iter().map(|(id, name)| (id.as_str(), name.as_str())));
         let mut options = vec![
             EngineOption::check("rate_boost", "Rate &boost (the middle rate is twice as fast, the fastest four times)", false),
+            EngineOption::choice("treble", "&Treble gain (every voice; the add-on keeps it per voice)", &[("0", "0 dB"), ("3", "+3 dB"), ("6", "+6 dB")], "0"),
             EngineOption::check("volume_boost", "&Volume boost (louder, without clipping)", false),
             EngineOption::choice("pause_length", "Pa&use length", &[("shorter", "Shorter"), ("default", "Default"), ("longer", "Longer")], "default"),
             EngineOption::choice("voice_variation", "Voice variatio&n", &[("less", "Less"), ("default", "Default"), ("more", "More")], "default"),
@@ -396,6 +405,12 @@ impl Engine for Phonon {
         match id {
             "rate_boost" => self.settings.boost = flag(value)?,
             "volume_boost" => self.settings.volume_boost = flag(value)?,
+            "treble" => self.settings.treble = match value {
+                "0" => 0.0,
+                "3" => 3.0,
+                "6" => 6.0,
+                _ => return Err(bad()),
+            },
             "gpu" => self.settings.gpu = flag(value)?,
             "pause_length" => self.settings.pause = PauseLength::from_value(value).ok_or_else(bad)?,
             "voice_variation" => self.settings.temperature = temperature_for(value).ok_or_else(bad)?,

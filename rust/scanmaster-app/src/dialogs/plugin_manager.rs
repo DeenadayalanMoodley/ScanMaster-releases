@@ -361,9 +361,14 @@ fn update_action_button(hwnd: HWND) {
     }
     // The import button: the voices of Neural Voices, or the helper program of LFM3 Audio.
     let id = selected_id(hwnd);
-    let label = if matches!(id.as_deref(), Some("lfm3audio") | Some("phonon")) { "Import &engine..." } else { "Import &voices..." };
-    set_text(hwnd, PM_ID_IMPORT_BTN, label);
-    let importable = matches!(id.as_deref(), Some("neuralvoices") | Some("lfm3audio") | Some("phonon"));
+    let host_import = id.as_deref().and_then(host_import_of);
+    let label = match (&host_import, id.as_deref()) {
+        (Some(i), _) => i.button.clone(),
+        (None, Some("lfm3audio")) => "Import &engine...".to_string(),
+        _ => "Import &voices...".to_string(),
+    };
+    set_text(hwnd, PM_ID_IMPORT_BTN, &label);
+    let importable = host_import.is_some() || matches!(id.as_deref(), Some("neuralvoices") | Some("lfm3audio"));
     // Engine programs from the catalog can have settings of their own.
     let has_program = id.as_deref().is_some_and(|i| crate::addon_catalog_live::extras(i).and_then(|e| e.engine).is_some());
     set_enabled(hwnd, PM_ID_SETTINGS_BTN, !INSTALL_RUNNING.with(Cell::get) && installed && has_program);
@@ -379,47 +384,47 @@ fn do_engine_settings(hwnd: HWND) {
     framework::focus_control(hwnd, PM_ID_ADDON_LIST);
 }
 
-/// Phonon: asks for the NVDA add-on (the library, the model and its voices, plus the voices imported in NVDA)
-/// or one more voice file, and brings it into ScanMaster's folder on a background thread.
-fn do_import_phonon(hwnd: HWND) {
-    let Some(file) = pick_addon_file(hwnd, "The Phonon NVDA add-on (phonon-*.nvda-addon), a language pack (phonon-it.zip, ...) or a voice file (.safetensors)", "Phonon add-on, language pack or voice\0*.nvda-addon;*.zip;*.safetensors\0All files\0*.*\0\0") else { return };
+/// An engine program whose catalog entry has an Import button (`host_ui.import`): asks for one file and puts it in
+/// the folder the entry names; the program takes it in when it starts (it is stopped now so it starts again), and
+/// what it did is read from `import-log.txt` in that folder.
+fn do_import_host(hwnd: HWND, id: &str, import: scanmaster_core::addon_remote::HostImport) {
+    let Some(addon) = crate::addon_catalog_live::find(id) else { return };
+    let base = addon_app_base();
+    if crate::addon_manager::get_status(&base, &addon) != scanmaster_core::addon_models::AddonStatus::Installed {
+        set_text(hwnd, PM_ID_DETAIL, &format!("Install or update {} first (the Install button), then import.", addon.display_name));
+        return;
+    }
+    let patterns = import.extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
+    let filter = format!("{}\0{patterns}\0All files\0*.*\0\0", addon.display_name);
+    let Some(file) = pick_addon_file(hwnd, &import.title, &filter) else { return };
+    let allowed = file.extension().is_some_and(|x| import.extensions.iter().any(|e| e.eq_ignore_ascii_case(&x.to_string_lossy())));
+    let Some(name) = file.file_name().map(|n| n.to_owned()).filter(|_| allowed) else {
+        set_text(hwnd, PM_ID_DETAIL, &format!("{} cannot import that kind of file ({}).", addon.display_name, import.extensions.join(", ")));
+        return;
+    };
     LAST_SELECTED.with(|c| c.set(get_list_sel(hwnd, PM_ID_ADDON_LIST)));
-    let home = addon_app_base().to_string_lossy().into_owned();
+    let home = base.to_string_lossy().into_owned();
     INSTALL_RUNNING.with(|c| c.set(true));
     set_enabled(hwnd, PM_ID_INSTALL_BTN, false);
     set_enabled(hwnd, PM_ID_IMPORT_BTN, false);
-    set_text(hwnd, PM_ID_DETAIL, "Importing Phonon...");
+    set_text(hwnd, PM_ID_DETAIL, &format!("Importing into {}...", addon.display_name));
     let hwnd_raw = hwnd.0 as usize;
+    let (id, root, display) = (id.to_string(), base.join(&addon.root_dir), addon.display_name.clone());
     std::thread::spawn(move || {
-        let is_voice = file.extension().is_some_and(|x| x.eq_ignore_ascii_case("safetensors"));
-        let is_pack = file.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip"));
-        let post_line = move |name: &str| {
-            *PENDING_LINE.lock().unwrap() = Some(name.to_string());
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), PM_WM_IMPORT_LINE, WPARAM(0), LPARAM(0));
+        let folder = root.join(&import.folder);
+        let result = (|| -> Result<String, String> {
+            crate::engine_host::stop_all();
+            std::fs::create_dir_all(&folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+            let _ = std::fs::remove_file(folder.join("import-log.txt"));
+            std::fs::copy(&file, folder.join(&name)).map_err(|e| format!("cannot copy {}: {e}", file.display()))?;
+            // Starting the program makes it take the file in.
+            let voices = crate::engine_host::voices(&home, &crate::engine_host::engine_id(&id));
+            let said = std::fs::read_to_string(folder.join("import-log.txt")).unwrap_or_default().replace("\r\n", " ");
+            if folder.join(&name).exists() {
+                return Err(format!("{display} did not take the file in. {said}").trim().to_string());
             }
-        };
-        let result = if is_voice {
-            crate::phonon_import::import_voice(&home, &file).map(|name| format!("Voice {name} added to Phonon."))
-        } else if is_pack {
-            crate::phonon_import::import_pack(&home, &file, post_line).map(|code| format!("Phonon language pack {code} installed. Its voices are under Speech Settings."))
-        } else {
-            crate::phonon_import::import_addon(&home, &file, |name| {
-                *PENDING_LINE.lock().unwrap() = Some(name.to_string());
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), PM_WM_IMPORT_LINE, WPARAM(0), LPARAM(0));
-                }
-            })
-            .map(|count| {
-                let copied = crate::phonon_import::nvda_voices_dir().map_or(0, |d| crate::phonon_import::copy_nvda_voices(&home, &d));
-                let mut extra = if copied > 0 { format!(" {copied} voice(s) imported in NVDA were copied too.") } else { String::new() };
-                let packs = crate::phonon_import::nvda_packs_dir().map_or_else(Vec::new, |d| crate::phonon_import::copy_nvda_packs(&home, &d));
-                if !packs.is_empty() {
-                    extra.push_str(&format!(" The language packs downloaded in NVDA were copied too: {}.", packs.join(", ")));
-                }
-                format!("Phonon imported ({count} files).{extra} Choose it under Speech Settings.")
-            })
-        };
+            Ok(format!("{display}: {} Choose its voices under Speech Settings ({} voices now).", if said.is_empty() { "imported.".to_string() } else { said }, voices.len()))
+        })();
         let message = result.unwrap_or_else(|e| format!("Import failed: {e}"));
         *PENDING_FINISH.lock().unwrap() = Some(InstallOutcome::Imported(message));
         unsafe {
@@ -509,6 +514,11 @@ fn update_detail(hwnd: HWND) {
     }
 }
 
+/// The Import button an engine program's catalog entry asks for, if it does.
+fn host_import_of(id: &str) -> Option<scanmaster_core::addon_remote::HostImport> {
+    crate::addon_catalog_live::extras(id).and_then(|e| e.host_ui).and_then(|u| u.import)
+}
+
 /// The catalog id of the selected add-on.
 fn selected_id(hwnd: HWND) -> Option<String> {
     let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
@@ -522,8 +532,8 @@ fn do_import(hwnd: HWND) {
     if selected_id(hwnd).as_deref() == Some("lfm3audio") {
         return do_import_lfm3(hwnd);
     }
-    if selected_id(hwnd).as_deref() == Some("phonon") {
-        return do_import_phonon(hwnd);
+    if let Some((id, import)) = selected_id(hwnd).and_then(|id| host_import_of(&id).map(|i| (id, i))) {
+        return do_import_host(hwnd, &id, import);
     }
     let Some(folder) = super::batch_audio::show_folder_dialog(hwnd, "Folder with the Neural Voices NVDA add-ons (the driver and the voices)") else { return };
     LAST_SELECTED.with(|c| c.set(get_list_sel(hwnd, PM_ID_ADDON_LIST)));

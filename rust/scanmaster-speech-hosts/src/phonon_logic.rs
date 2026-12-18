@@ -55,6 +55,35 @@ pub fn pack_members(code: &str) -> Option<Vec<String>> {
     Some(PACK_MEMBERS.iter().map(|m| m.to_string()).chain(p.3.iter().map(|n| format!("voices/{n}.safetensors"))).collect())
 }
 
+/// The add-on's treble gain (2.0.10): a 3.5 kHz high shelf (slope 1) of `db` (0, 3 or 6) over the whole utterance, whose peaks
+/// above 26000 of 32767 are bent smoothly towards 32000, so it never clips. Float samples in, float samples out.
+pub fn treble_gain(pcm: &mut [f32], db: f64) {
+    if db == 0.0 {
+        return;
+    }
+    const KNEE: f64 = 26000.0;
+    const SPAN: f64 = 32000.0 - KNEE;
+    let a = 10f64.powf(db / 40.0);
+    let omega = 2.0 * std::f64::consts::PI * 3500.0 / SAMPLE_RATE as f64;
+    let (cos, r) = (omega.cos(), (2.0 * a).sqrt() * omega.sin());
+    let (h, k) = (a + 1.0, a - 1.0);
+    let a0 = h - k * cos + r;
+    let b = [a * (h + k * cos + r) / a0, -2.0 * a * (k + h * cos) / a0, a * (h + k * cos - r) / a0];
+    let (a1, a2) = (2.0 * (k - h * cos) / a0, (h - k * cos - r) / a0);
+    let (mut u, mut v) = (0.0f64, 0.0f64);
+    for s in pcm.iter_mut() {
+        let x = *s as f64 * 32767.0;
+        let mut y = b[0] * x + u;
+        u = b[1] * x - a1 * y + v;
+        v = b[2] * x - a2 * y;
+        if y.abs() > KNEE {
+            let excess = y.abs() - KNEE;
+            y = y.signum() * (KNEE + SPAN * excess / (SPAN + excess));
+        }
+        *s = (y.round() / 32767.0) as f32;
+    }
+}
+
 /// The add-on's "Volume boost": a gain of 1.5 that bends smoothly towards -1 dBFS (29204 of 32767) above 60 % of
 /// full scale, so it never clips.
 pub fn boost_volume(pcm: &mut [f32]) {
@@ -336,7 +365,7 @@ pub fn import_pack_file(engine_dir: &Path, file: &Path, mut progress: impl FnMut
         return Err(format!("{} is not one of the Phonon language packs (phonon-ar.zip, phonon-it.zip, ...).", file.display()));
     }
     progress("checking the file");
-    let digest = crate::download_verify::sha256_hex_file(file)?;
+    let digest = scanmaster_core::download_verify::sha256_hex_file(file)?;
     let Some(entry) = by_size.into_iter().find(|p| p.2.eq_ignore_ascii_case(&digest)) else {
         return Err(format!("{} is not the language pack Phonon publishes (its checksum does not match).", file.display()));
     };
@@ -443,6 +472,142 @@ pub fn sync_packs(engine_dir: &Path) -> Vec<&'static str> {
         }
     }
     done
+}
+
+/// The add-on's own limit for an imported voice file.
+const VOICE_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// Where a file of the Phonon NVDA add-on goes under the engine's folder; `None` for files that are not needed.
+fn target_for(name: &str) -> Option<String> {
+    let plain = |rest: &str| !rest.is_empty() && !rest.contains('/');
+    if let Some(dll) = name.strip_prefix("synthDrivers/phononLocal/bin/").filter(|r| plain(r)) {
+        return Some(format!("bin/{dll}"));
+    }
+    if let Some(rest) = name.strip_prefix("data/phonon/").filter(|r| !r.is_empty()) {
+        return Some(format!("model/{rest}"));
+    }
+    if let Some(doc) = name.strip_prefix("doc/en/Licenses/").filter(|r| plain(r)) {
+        return Some(format!("licenses/{doc}"));
+    }
+    matches!(name, "LICENSE.txt" | "CATALOGUE-LICENSE.txt").then(|| format!("licenses/{name}"))
+}
+
+/// Unpacks the library, the model, the voices and the licences from the add-on into `engine_dir`. Returns how many
+/// files were written. Nothing outside the folder can be written (absolute paths and `..` are refused).
+pub fn import_addon_file(engine_dir: &Path, addon: &Path) -> Result<usize, String> {
+    let file = std::fs::File::open(addon).map_err(|e| format!("cannot open {}: {e}", addon.display()))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("{} is not an NVDA add-on: {e}", addon.display()))?;
+    if zip.by_name("synthDrivers/phononLocal/bin/ptts_ffi.dll").is_err() || zip.by_name("data/phonon/model.safetensors").is_err() {
+        return Err(format!("{} is not the Phonon add-on (it has no speech library and model).", addon.display()));
+    }
+    let mut count = 0;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(relative) = entry.enclosed_name() else { continue };
+        let name = relative.to_string_lossy().replace('\\', "/");
+        let Some(target) = target_for(&name) else { continue };
+        let target = target.split('/').fold(engine_dir.to_path_buf(), |p, part| p.join(part));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        let mut out = std::fs::File::create(&target).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// The folder NVDA's Phonon add-on keeps imported voices in.
+pub fn nvda_voices_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("nvda").join("phononLocalVoices"))
+}
+
+/// Copies the voices imported in NVDA beside the engine, where they travel with a portable ScanMaster. Returns how
+/// many were copied.
+pub fn copy_nvda_voices(engine_dir: &Path, nvda_voices: &Path) -> usize {
+    let target = engine_dir.join("imported-voices");
+    let Ok(entries) = std::fs::read_dir(nvda_voices) else { return 0 };
+    let mut copied = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let source = entry.path();
+        if !name.starts_with("imported-") || !source.is_dir() {
+            continue;
+        }
+        let (meta, tensor) = (source.join("voice.json"), source.join("voice.safetensors"));
+        if !meta.is_file() || !tensor.metadata().is_ok_and(|m| m.len() > 0 && m.len() <= VOICE_LIMIT) {
+            continue;
+        }
+        let destination = target.join(&name);
+        if destination.join("voice.safetensors").is_file() {
+            continue;
+        }
+        if std::fs::create_dir_all(&destination).is_ok() && std::fs::copy(&meta, destination.join("voice.json")).is_ok() && std::fs::copy(&tensor, destination.join("voice.safetensors")).is_ok() {
+            copied += 1;
+        }
+    }
+    copied
+}
+
+/// Adds one voice file (`Anna.fr_FR.safetensors`: the language comes from the name, British English without).
+pub fn import_voice_file(engine_dir: &Path, file: &Path) -> Result<String, String> {
+    if !file.extension().is_some_and(|x| x.eq_ignore_ascii_case("safetensors")) {
+        return Err("A voice file ends in .safetensors.".into());
+    }
+    let size = file.metadata().map_err(|e| format!("cannot read {}: {e}", file.display()))?.len();
+    if size == 0 || size > VOICE_LIMIT {
+        return Err("A Phonon voice file is at most 4 MB.".into());
+    }
+    let name = file.file_name().ok_or("that file has no name")?;
+    let target = engine_dir.join("imported-voices");
+    std::fs::create_dir_all(&target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
+    std::fs::copy(file, target.join(name)).map_err(|e| format!("cannot copy the voice: {e}"))?;
+    Ok(name.to_string_lossy().into_owned())
+}
+
+/// What the engine program does by itself when it starts: files the user put in `<engine_dir>/import` (the Plugin
+/// Manager's Import button puts them there) are taken in and removed from it: the Phonon NVDA add-on
+/// (`phonon-*.nvda-addon`), a language pack (`phonon-xx.zip`) or a voice (`*.safetensors`). A file that cannot be used is
+/// renamed `*.rejected` with the reason in `import-log.txt`, so a failure is explained rather than silent. Returns the lines
+/// of what was done.
+pub fn sync_import_folder(engine_dir: &Path) -> Vec<String> {
+    let folder = engine_dir.join("import");
+    let mut said = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&folder) else { return said };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if !path.is_file() {
+            continue;
+        }
+        let result: Result<String, String> = match ext.as_str() {
+            "nvda-addon" => import_addon_file(engine_dir, &path).map(|n| format!("{name}: {n} files imported")),
+            "zip" => import_pack_file(engine_dir, &path, |_| {}).map(|c| format!("{name}: language pack {c} installed")),
+            "safetensors" => import_voice_file(engine_dir, &path).map(|n| format!("{name}: voice {n} added")),
+            _ => continue,
+        };
+        match result {
+            Ok(line) => {
+                let _ = std::fs::remove_file(&path);
+                said.push(line);
+            }
+            Err(e) => {
+                let _ = std::fs::rename(&path, folder.join(format!("{name}.rejected")));
+                said.push(format!("{name}: not imported: {e}"));
+            }
+        }
+    }
+    if !said.is_empty() {
+        let _ = std::fs::write(folder.join("import-log.txt"), said.join("\r\n"));
+        if let Some(d) = nvda_voices_dir() {
+            copy_nvda_voices(engine_dir, &d);
+        }
+    }
+    said
 }
 
 #[cfg(test)]
@@ -585,6 +750,27 @@ mod tests {
     }
 
     #[test]
+    fn the_treble_gain_lifts_highs_and_leaves_lows() {
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+        let tone = |hz: f32| -> Vec<f32> { (0..24_000).map(|i| 0.1 * (i as f32 * hz * std::f32::consts::TAU / SAMPLE_RATE as f32).sin()).collect() };
+        for (db, ratio) in [(3.0f64, 1.41f32), (6.0, 1.99)] {
+            let (mut high, mut low) = (tone(9000.0), tone(100.0));
+            let (h0, l0) = (rms(&high), rms(&low));
+            treble_gain(&mut high, db);
+            treble_gain(&mut low, db);
+            assert!((rms(&high[2000..]) / h0 - ratio).abs() < 0.08, "{db} dB high: {}", rms(&high[2000..]) / h0);
+            assert!((rms(&low[2000..]) / l0 - 1.0).abs() < 0.05, "{db} dB low");
+        }
+        let mut untouched = tone(9000.0);
+        let before = untouched.clone();
+        treble_gain(&mut untouched, 0.0);
+        assert_eq!(untouched, before);
+        let mut loud: Vec<f32> = (0..2000).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        treble_gain(&mut loud, 6.0);
+        assert!(loud.iter().all(|s| s.abs() <= 32000.0 / 32767.0 + 1e-3));
+    }
+
+    #[test]
     fn the_language_packs_are_the_addons_ten_languages() {
         assert_eq!(PACK_VOICES.len(), 10);
         assert_eq!(PACK_VOICES.iter().map(|p| p.3.len()).sum::<usize>(), 58);
@@ -602,6 +788,36 @@ mod tests {
         let voices = pack_stock_voices("it", &dir);
         assert_eq!(voices.iter().map(|v| (v.id.as_str(), v.locale.as_str(), v.pack)).collect::<Vec<_>>(), vec![("Giulia", "it-IT", Some("it")), ("Luca", "it-IT", Some("it"))]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_import_folder_takes_in_what_it_can_and_explains_what_it_cannot() {
+        let dir = std::env::temp_dir().join(format!("sm-phonon-importdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("import")).unwrap();
+        std::fs::write(dir.join("import").join("Anna.fr_FR.safetensors"), b"tensor").unwrap();
+        std::fs::write(dir.join("import").join("phonon-bad.nvda-addon"), b"not a zip").unwrap();
+        std::fs::write(dir.join("import").join("phonon-it.zip"), b"too small to be a pack").unwrap();
+        std::fs::write(dir.join("import").join("notes.txt"), b"left alone").unwrap();
+        let said = sync_import_folder(&dir);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(dir.join("imported-voices").join("Anna.fr_FR.safetensors").is_file());
+        assert!(!dir.join("import").join("Anna.fr_FR.safetensors").exists(), "taken in");
+        assert!(dir.join("import").join("phonon-bad.nvda-addon.rejected").is_file() && dir.join("import").join("phonon-it.zip.rejected").is_file());
+        assert!(dir.join("import").join("notes.txt").is_file());
+        assert!(std::fs::read_to_string(dir.join("import").join("import-log.txt")).unwrap().contains("not imported"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_needed_files_of_the_addon_are_taken_and_never_outside_the_folder() {
+        assert_eq!(target_for("synthDrivers/phononLocal/bin/ptts_ffi.dll").as_deref(), Some("bin/ptts_ffi.dll"));
+        assert_eq!(target_for("data/phonon/model.safetensors").as_deref(), Some("model/model.safetensors"));
+        assert_eq!(target_for("data/phonon/voices/Freya.safetensors").as_deref(), Some("model/voices/Freya.safetensors"));
+        assert_eq!(target_for("LICENSE.txt").as_deref(), Some("licenses/LICENSE.txt"));
+        for name in ["synthDrivers/phononLocal/__init__.py", "globalPlugins/x/y.py", "manifest.ini", "data/phonon/", "synthDrivers/phononLocal/bin/sub/x.dll"] {
+            assert_eq!(target_for(name), None, "{name}");
+        }
     }
 
     #[test]

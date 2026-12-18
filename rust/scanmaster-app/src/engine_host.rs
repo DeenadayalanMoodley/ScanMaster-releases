@@ -77,7 +77,7 @@ fn spec_for(home_dir: &str, addon_id: &str) -> Result<Spec, String> {
     if let Some((_, s)) = TEST_SPECS.lock().unwrap().iter().find(|(id, _)| id == addon_id) {
         return Ok(s.clone());
     }
-    let addon = crate::addon_catalog_live::find(addon_id).ok_or_else(|| format!("{addon_id} is not in the add-on catalog."))?;
+    let addon = crate::addon_catalog_live::find(addon_id).ok_or_else(|| format!("{addon_id} is not in the add-on list. ScanMaster could not load the list from the internet; connect and open the Plugin Manager once, and it will be back."))?;
     let host = crate::addon_catalog_live::extras(addon_id).and_then(|e| e.engine).ok_or_else(|| format!("{addon_id} is not a speech engine program."))?;
     spec_from(Path::new(home_dir), &addon.root_dir, &host)
 }
@@ -93,6 +93,20 @@ fn spec_from(home_dir: &Path, root_dir: &str, host: &EngineHost) -> Result<Spec,
     }
     let dir_text = dir.to_string_lossy().into_owned();
     Ok(Spec { exe, args: host.args.iter().map(|a| a.replace("{dir}", &dir_text)).collect(), dir })
+}
+
+fn host_ui_of(engine: &str) -> Option<scanmaster_core::addon_remote::HostUi> {
+    addon_of(engine).and_then(crate::addon_catalog_live::extras).and_then(|e| e.host_ui)
+}
+
+/// The voice a program's catalog entry says it starts with.
+pub fn default_voice(engine: &str) -> Option<String> {
+    host_ui_of(engine).and_then(|u| u.default_voice)
+}
+
+/// The name its catalog entry gives the voices of one locale (`None`: the usual language name).
+pub fn voice_group_name(engine: &str, locale: &str) -> Option<String> {
+    host_ui_of(engine).and_then(|u| u.voice_groups.get(locale).cloned())
 }
 
 /// The engine id to speak through for a built-in engine (`"kokoro"`) whose catalog entry has an engine
@@ -553,9 +567,10 @@ mod phonon_tests {
         let home = std::env::temp_dir().join(format!("sm-phonon-live-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let home_s = home.to_string_lossy().into_owned();
-        let count = crate::phonon_import::import_addon(&home_s, &addon, |_| {}).expect("import");
-        println!("imported {count} files");
+        // The program takes the user's add-on in by itself: ScanMaster only puts the file in its import folder.
         let dir = home.join("speech").join("phonon");
+        std::fs::create_dir_all(dir.join("import")).unwrap();
+        std::fs::copy(&addon, dir.join("import").join("phonon-addon.nvda-addon")).unwrap();
         let mut exe = std::env::current_exe().unwrap();
         exe.pop();
         exe.pop();
@@ -568,6 +583,8 @@ mod phonon_tests {
         let started = std::time::Instant::now();
         let offered = voices(&home_s, &engine);
         println!("{} voices after {:.1?}", offered.len(), started.elapsed());
+        println!("import log: {}", std::fs::read_to_string(dir.join("import").join("import-log.txt")).unwrap_or_default());
+        assert!(!dir.join("import").join("phonon-addon.nvda-addon").exists(), "the file is taken in");
         assert!(offered.len() >= 107, "{} voices", offered.len());
         for new in ["Reuben", "Tilly", "Sterling", "Marlowe", "Brooklyn"] {
             assert!(offered.iter().any(|v| v.id == new), "{new} is a voice of add-on 2.0");
@@ -577,7 +594,7 @@ mod phonon_tests {
         for (o, value) in &listed {
             println!("option {} = {value:?}", o.id);
         }
-        assert!(["rate_boost", "volume_boost", "pause_length", "voice_variation", "gpu"].iter().all(|id| listed.iter().any(|(o, _)| o.id == *id)));
+        assert!(["rate_boost", "volume_boost", "treble", "pause_length", "voice_variation", "gpu"].iter().all(|id| listed.iter().any(|(o, _)| o.id == *id)));
         assert!(handles_pitch(&home_s, &engine), "Phonon makes the pitch itself");
         let text = "Hello there. This is Phonon speaking from inside ScanMaster.";
         let mut seconds = Vec::new();
@@ -626,6 +643,10 @@ mod phonon_tests {
         let (_, boosted_rms) = measure("volume-boost-brooklyn", "Brooklyn", "This is Brooklyn, one of the new American voices.");
         assert!(boosted_rms > plain_rms * 1.1, "volume boost is louder: {plain_rms} -> {boosted_rms}");
         send_option(&pipe, "volume_boost", "0").expect("SET volume_boost");
+        send_option(&pipe, "treble", "6").expect("SET treble");
+        let (_, treble_rms) = measure("treble-brooklyn", "Brooklyn", "This is Brooklyn, one of the new American voices.");
+        assert!(treble_rms > plain_rms * 1.002, "treble gain adds energy (the filter itself is tested on tones): {plain_rms} -> {treble_rms}");
+        send_option(&pipe, "treble", "0").expect("SET treble");
         if let Some(pack) = std::env::var_os("PHONON_PACK").map(PathBuf::from) {
             // The engine program unpacks a published pack file put in its language-packs folder by itself (no ScanMaster
             // code involved), so Phonon updates need no new ScanMaster.

@@ -73,9 +73,9 @@ pub fn remove(app_base_dir: &Path, addon: &AddonDescriptor) -> Result<(), String
     if addon.id == "lfm3audio" || addon.id == "lfm3audio-cuda" {
         crate::lfm3_audio::stop_host();
     }
-    // Phonon keeps the voices the user imported.
-    if addon.id == "phonon" {
-        return crate::phonon_import::remove_keeping_voices(&root);
+    // An engine program's catalog entry can name what the user put there that stays (imported voices).
+    if let Some(keep) = crate::addon_catalog_live::extras(&addon.id).and_then(|e| e.host_ui).map(|u| u.keep).filter(|k| !k.is_empty()) {
+        return remove_keeping(&root, &keep);
     }
     // The NVIDIA accelerator shares LFM3 Audio's folder: only its own folder goes, not the model.
     if addon.id == "lfm3audio-cuda" {
@@ -94,6 +94,22 @@ pub fn remove(app_base_dir: &Path, addon: &AddonDescriptor) -> Result<(), String
         return Ok(());
     }
     std::fs::remove_dir_all(&root).map_err(|e| format!("failed to remove {}: {e}", root.display()))
+}
+
+/// Removes everything in `root` except the entries named in `keep`, and the folder too when nothing is kept there.
+fn remove_keeping(root: &Path, keep: &[String]) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(root) else { return Ok(()) };
+    for entry in entries.flatten() {
+        if keep.iter().any(|k| entry.file_name().to_string_lossy().eq_ignore_ascii_case(k)) {
+            continue;
+        }
+        let path = entry.path();
+        let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        removed.map_err(|e| format!("failed to remove {}: {e}", path.display()))?;
+    }
+    // Only succeeds when nothing is left.
+    let _ = std::fs::remove_dir(root);
+    Ok(())
 }
 
 /// Downloads every missing file for the addon, verifying each against its

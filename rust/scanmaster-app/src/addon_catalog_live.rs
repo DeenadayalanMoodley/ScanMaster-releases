@@ -33,7 +33,7 @@ fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// The engine programs of the built-in speech engines (Kokoro, Piper, Supertonic, Phonon) are part of the program, so they
+/// The engine programs of the built-in speech engines (Kokoro, Piper, Supertonic) are part of the program, so they
 /// are known without a catalog; a catalog entry for them replaces the add-on but not this.
 fn with_builtin_extras(mut m: Merged) -> Merged {
     for addon in &m.addons {
@@ -182,6 +182,7 @@ mod tests {
             min_app_version: None,
             requires: vec![],
             engine: None,
+            host_ui: None,
         }
     }
 

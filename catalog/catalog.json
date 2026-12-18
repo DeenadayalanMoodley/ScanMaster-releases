@@ -3690,16 +3690,16 @@
       "id": "phonon",
       "name": "Phonon",
       "category": "speech-engine",
-      "description": "Offline voices from Gradium's Phonon model: 107 voices in English (British, American and character voices), French, German, Spanish and Portuguese, and ten optional language packs (Arabic, Dutch, Finnish, Hindi, Italian, Japanese, Korean, Norwegian, Polish and Swedish), on your graphics card or processor (it needs AVX2). Install, then choose Import engine and pick the phonon-*.nvda-addon file. For the other languages put the phonon-xx.zip language packs from the Phonon project in the language-packs folder inside the Phonon folder (or download them in NVDA); the program checks and unpacks them itself. The model is for non-commercial use only.",
+      "description": "Offline voices from Gradium's Phonon model: 107 voices in English (British, American and character voices), French, German, Spanish and Portuguese, and ten optional language packs (Arabic, Dutch, Finnish, Hindi, Italian, Japanese, Korean, Norwegian, Polish and Swedish), on your graphics card or processor (it needs AVX2). Phonon is a separately updated add-on. Install it, then choose Import engine and pick your phonon-*.nvda-addon file (and, for the other languages, the phonon-xx.zip language packs from the Phonon project, or a voice file); the program takes them in itself. The model is for non-commercial use only.",
       "root_dir": "speech/phonon",
       "files": [
         {
           "path": "phonon-host.exe",
-          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/phonon-host-v3/phonon-host.exe",
-          "sha256": "d0843c300ed168059d6672b17334530e4a1f2a6f5efc916c3b8f47c87d25323c"
+          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/phonon-host-v5/phonon-host.exe",
+          "sha256": "222edf14f602eb7c58d9291074e0f557dd52cf262de3363d11be3bab1006c342"
         }
       ],
-      "size_bytes": 20993536,
+      "size_bytes": 21031424,
       "license": "The Phonon model is licensed CC BY-NC 4.0 (non-commercial use only); the runtime Apache-2.0/MIT; the voice catalogue Apache-2.0. Only ScanMaster's own engine program is downloaded; the rest is taken from your add-on, with its licences.",
       "engine": {
         "protocol": 1,
@@ -3710,7 +3710,26 @@
         ]
       },
       "min_app_version": "2.60.0",
-      "version": "2.0.9-host3"
+      "version": "2.0.10-host5",
+      "host_ui": {
+        "default_voice": "Freya",
+        "voice_groups": {
+          "en": "English Character Voices"
+        },
+        "import": {
+          "folder": "import",
+          "button": "Import &engine...",
+          "title": "The Phonon NVDA add-on (phonon-*.nvda-addon), a language pack (phonon-it.zip, ...) or a voice file (.safetensors)",
+          "extensions": [
+            "nvda-addon",
+            "zip",
+            "safetensors"
+          ]
+        },
+        "keep": [
+          "imported-voices"
+        ]
+      }
     }
   ]
 }

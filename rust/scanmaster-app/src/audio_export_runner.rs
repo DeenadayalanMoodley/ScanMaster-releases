@@ -1470,17 +1470,13 @@ mod pan_tests {
     }
 
     /// Save as Audio and a DAISY book with every engine that is set up beside the test program (a `speech` folder
-    /// next to it, with the engine programs and models; see `phonon_import` for Phonon). Prints what each does.
+    /// next to it, with the engine programs and models). Prints what each does.
     ///   cargo test -p scanmaster-app live_export_every_engine -- --ignored --nocapture
     #[test]
     #[ignore = "needs the speech engines installed beside the test program"]
     fn live_export_every_engine() {
         use scanmaster_core::audio_export::{AudioExportPriority, AudioFormat, AudioSplitMode};
         let home = crate::app_paths_for_dialogs().unwrap().home_directory.to_string_lossy().into_owned();
-        if let Ok(addon) = std::env::var("SM_PHONON_ADDON") {
-            let n = crate::phonon_import::import_addon(&home, Path::new(&addon), |_| {}).unwrap();
-            println!("imported {n} Phonon files");
-        }
         let mut doc = Document::default();
         doc.metadata.title = "Export test".into();
         doc.pages.push(Default::default());

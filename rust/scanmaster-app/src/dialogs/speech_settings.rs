@@ -960,7 +960,7 @@ fn populate_voices_inner(hwnd: HWND) {
                 }
                 let mut by_language: std::collections::BTreeMap<String, Vec<&crate::engine_host::HostVoice>> = std::collections::BTreeMap::new();
                 for voice in &voices {
-                    let group = if engine == "host:phonon" && voice.locale == "en" { "English Character Voices".to_string() } else { bcp47_language_group(&voice.locale) };
+                    let group = crate::engine_host::voice_group_name(&engine, &voice.locale).unwrap_or_else(|| bcp47_language_group(&voice.locale));
                     by_language.entry(group).or_default().push(voice);
                 }
                 for (language, mut list) in by_language {
