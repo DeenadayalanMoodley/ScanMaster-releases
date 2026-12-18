@@ -5,6 +5,17 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.83.0] - 2026-12-19
+
+### Phonon is a separate add-on, not part of ScanMaster
+
+- **Phonon no longer lives in ScanMaster.** Its code, voice list and language-pack handling have moved out of the program into the Phonon engine program, which comes only through the signed add-on list (Plugin Manager). ScanMaster itself is smaller and unchanged for everything else. If you already use Phonon, nothing needs doing: it keeps working. If ScanMaster cannot load the add-on list (no internet), a Phonon voice says so and tells you to connect and open the Plugin Manager once.
+- **Phonon 2.0.10 is supported.** Plugin Manager > Phonon > "Import engine..." takes the add-on file (phonon-*.nvda-addon), a language pack (phonon-it.zip and the other nine) or a voice file; the Phonon program reads them itself, rejecting anything that is not a published file (the reason is in import-log.txt, and the file is renamed .rejected). New in Speech settings for Phonon: **Treble gain** (0, +3 or +6 dB), the add-on's 2.0.10 setting. The add-on keeps it per voice; here it applies to every voice.
+- **For add-on makers:** the add-on list can now describe an engine's import button, default voice and voice group name (`host_ui`), so an engine program can take its own files without code in ScanMaster.
+- Tested: the add-on 2.0.10 imported into a scratch copy, 107 voices spoken with the real engine on the graphics card, the Italian language pack, volume boost and treble measured on the audio, the unit tests. Not tested: the Import button in the real Plugin Manager window with a screen reader, an old installation picking up the new list, and the other nine language packs.
+
+---
+
 ## [2.82.0] - 2026-12-19
 
 ### Clearer scanner list
