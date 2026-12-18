@@ -5,6 +5,35 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.81.0] - 2026-12-19
+
+### Barcodes and QR codes, and a scan key for any program
+
+- **Barcodes and QR codes are found on every page that is read.** Offline, with nothing opened or visited. After a page is read, one sentence says how many and what each holds: "1 QR code: a web address. Alt+Enter shows it." What a code says is never spoken. Web addresses, Wi-Fi, contacts, calendar events, email, phone numbers, text messages, map places, product numbers, ISBNs, GS1 data and USPS-shaped tracking numbers are recognised.
+- **Scan > Page Information (Alt+Enter)** lists the page and one note per code, to read and copy; Copy Contents puts exactly what the code holds on the clipboard.
+- **Batch Report** gets a Barcode column when any page held a code. Preferences > Scanning has "Look for barcodes and QR codes" (on).
+- **Scan from any program (global key).** In Keyboard Manager (Scan), choose a key; none is set by default. Pressing it scans one page with your Preferences > Scanning settings and reads it in ScanMaster, even when another program is in front or ScanMaster is minimised, then says "Page 1 ready to read." With no scanner found it says so. Keys every program needs (plain letters, Ctrl+C...) are refused, and a key another program already uses is reported when you choose it and at start-up.
+- Not tested with a real scanner or a screen reader.
+
+### The scanned page beside its text
+
+- **A scanned or OCR-read document now shows each page's picture beside the text without you asking** (View > Both), and it follows you as you move through the text; a typed or Markdown file shows none. **Hide picture** on the viewer's bar, or View > Text Only, hides it and ScanMaster then keeps your choice.
+- **A divider between the text and the picture**: drag it, or Tab to it and use Left, Right and Home. The position is remembered.
+- **A page heading** ("Page 3 of 10" in large type, with the picture's size and zoom under it) above the picture. It is only drawn: not a tab stop, and a screen reader is not told about it.
+- **Zoom for the picture**: Fit page, Fit width, Zoom in, Zoom out on the bar and under View > Picture (give them keys in the Keyboard Manager); the mouse wheel moves around a zoomed picture. System colours, so High Contrast is followed; no flicker when resizing.
+- Not done: marking on the picture the line the caret is on (the OCR word positions are not kept after reading). Not tested with a screen reader.
+
+---
+
+## [2.80.0] - 2026-12-18
+
+### PaddleOCR reads Chinese and Japanese with the newer PP-OCRv6 models
+
+- **Chinese (Simplified and Traditional) and Japanese** now use PaddleOCR's PP-OCRv6 "small" models instead of PP-OCRv5. Measured on 9 rendered and scan-like pages, the new models made no more mistakes than the old ones on any page and fewer on four (Simplified noisy 5.1% to 0%, Traditional noisy 6.8% to 0%, Japanese noisy 2.5% to 0%, Japanese small print 5.1% to 1.0%), and were no slower. The files are about 31 MB, checked against a fixed fingerprint before use; if they cannot be downloaded and the older files are already on your computer, those are used. Same languages, settings and results format as before.
+- **All other PaddleOCR languages are unchanged**: PP-OCRv6 does not read Greek, Cyrillic, Korean, Arabic, the Indian scripts or Thai, and for English and Latin it was no better, so those keep their current models.
+
+---
+
 ## [2.79.0] - 2026-12-18
 
 ### Batch Report and Compare OCR Results (both under the Scan menu)
