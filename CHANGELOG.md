@@ -5,6 +5,20 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [Unreleased] - Read Only
+
+### New: Edit > Read Only
+
+- **Edit > Read Only** is a checked menu item (letter O): checked means the document is read only, unchecked means you can edit it. Each document (tab) has its own setting, and it is not stored in the file. Your screen reader says "Read only on" or "Read only off"; the title bar says "(read only)" and the status bar starts with "Read only".
+- **Protected files open read only**: a file Windows will not let ScanMaster save over (it has the read-only mark, or it is on a read-only share or folder) opens with Read Only checked, and a message says why. Before, such a file opened editable and only failed at Save with "Access is denied". Preferences > Advanced > "Open write-protected files as read only" (on) controls this; "Open files from the internet as read only" (off) does the same for files marked as downloaded or received as an attachment.
+- **Only changes are blocked**: reading, moving, searching, selecting, copying, listening and exporting still work. Typing, Delete, Backspace, Enter, paste, cut, undo, Replace and every command that inserts, formats, sorts or rewrites say "Read only" and change nothing.
+- **Saving a file that is still protected** now asks what to do instead of failing: remove the read-only mark and save, save a copy under another name (Save As), or cancel. The mark is only removed when you choose that. A save refused for another permission reason now suggests Save As.
+- Give it a shortcut in the Keyboard Manager (Edit > Read only); it has none at first.
+
+Not checked: with a real screen reader (NVDA, JAWS), with a real network share, and with Windows voice typing or other input methods that insert text without keys (they are not blocked).
+
+---
+
 ## [2.76.0] - 2026-12-10
 
 ### NIMAS books ready for the NIMAC

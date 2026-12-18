@@ -93,6 +93,8 @@ pub(crate) struct DocumentTab {
     pub(crate) revision: u64,
     /// The `revision` last copied for recovery (see `recovery`); `None` before the first copy.
     pub(crate) recovery_revision: Option<u64>,
+    /// Edit > Read Only: while set, nothing may change this document (never stored in the file).
+    pub(crate) read_only: bool,
 }
 
 static NEXT_TAB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -123,6 +125,7 @@ impl DocumentTab {
             id: NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             revision: 0,
             recovery_revision: None,
+            read_only: false,
         }
     }
 

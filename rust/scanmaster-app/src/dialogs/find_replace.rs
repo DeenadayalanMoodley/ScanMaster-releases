@@ -506,6 +506,10 @@ fn do_replace(
     whole_word: bool,
     use_regex: bool,
 ) {
+    if crate::read_only_active() {
+        crate::say_read_only_refusal();
+        return;
+    }
     if pattern.is_empty() {
         set_status_text("Type something to find.");
         return;
@@ -525,6 +529,10 @@ fn do_replace_all(
     whole_word: bool,
     use_regex: bool,
 ) {
+    if crate::read_only_active() {
+        crate::say_read_only_refusal();
+        return;
+    }
     if pattern.is_empty() {
         set_status_text("Type something to find.");
         return;

@@ -73,6 +73,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     // Edit
     ("edit.undo", "Ctrl+Z", "Undo", "Edit"),
     ("edit.redo", "Ctrl+Y", "Redo", "Edit"),
+    ("edit.read_only", "", "Read only (turn on or off)", "Edit"),
     ("edit.cut", "Ctrl+X", "Cut", "Edit"),
     ("edit.copy", "Ctrl+C", "Copy", "Edit"),
     ("edit.paste", "Ctrl+V", "Paste", "Edit"),

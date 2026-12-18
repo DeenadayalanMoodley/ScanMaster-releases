@@ -69,6 +69,7 @@ mod changelog_fetcher;
 mod chm;
 mod clip_store;
 mod document_tab;
+mod read_only;
 // The old WebView2 editor bridge is kept as a reference but no longer
 // compiled. The RichEdit bridge (richedit_bridge.rs) replaces it.
 // mod editor_bridge;
@@ -201,6 +202,8 @@ const ID_EDIT_DELETE_WORD: usize = 1121;
 const ID_EDIT_DELETE_PREV_WORD: usize = 1122;
 const ID_EDIT_FIND_NEXT: usize = 1123;
 const ID_EDIT_FIND_PREV: usize = 1124;
+/// Edit > Read Only: a checkable item (checked = the document is read only).
+const ID_EDIT_READ_ONLY: usize = 1130;
 
 /// Commands whose usual key is the editor's own (not an accelerator, so it
 /// keeps working exactly as typed, and stays inert in browse mode): the
@@ -569,6 +572,12 @@ thread_local! {
     /// checkmark never changes would be a worse placeholder than a plain
     /// item, so this one gets real state.
     static VIEW_MENU: RefCell<Option<windows::Win32::UI::WindowsAndMessaging::HMENU>> = const { RefCell::new(None) };
+    /// The Edit menu, to keep the checkmark of Edit > Read Only in step with the active document.
+    static EDIT_MENU: RefCell<Option<windows::Win32::UI::WindowsAndMessaging::HMENU>> = const { RefCell::new(None) };
+    /// Whether the active document is read only (a copy of its tab's flag the key filter can read at any time).
+    static READ_ONLY_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When a refusal was last spoken, so holding a key does not repeat it.
+    static READ_ONLY_LAST_SAID: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
     static STD_TOOLBAR_VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static STATUS_BAR_VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// View > Browse Mode - real gap closed, direct port of C#
@@ -2304,6 +2313,9 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(edit_menu, ID_EDIT_FIND_PREV, "Find Pre&vious\tCtrl+Alt+Shift+F");
         append_str(edit_menu, ID_EDIT_GOTO_PAGE, "&Go to Page\tCtrl+G");
         append_str(edit_menu, ID_EDIT_GOTO_LINE, "Go to &Line…");
+        append_sep(edit_menu);
+        append_str(edit_menu, ID_EDIT_READ_ONLY, "Read &Only");
+        EDIT_MENU.with(|cell| *cell.borrow_mut() = Some(edit_menu));
 
         let view_menu = CreatePopupMenu_checked();
         let toolbars_menu = CreatePopupMenu_checked();
@@ -2678,6 +2690,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("edit.find", ID_EDIT_FIND), ("edit.replace", ID_EDIT_REPLACE),
     ("edit.find_next", ID_EDIT_FIND_NEXT), ("edit.find_previous", ID_EDIT_FIND_PREV),
     ("edit.goto_page", ID_EDIT_GOTO_PAGE), ("edit.goto_line", ID_EDIT_GOTO_LINE),
+    ("edit.read_only", ID_EDIT_READ_ONLY),
 
     ("tools.word_count", ID_TOOLS_WORD_COUNT),
 
@@ -3590,6 +3603,20 @@ extern "system" fn qt_browse_key_filter(
                 }
                 return 1;
             }
+        }
+    }
+    // Read Only: keys that would change the text are refused, with a spoken reason; keys that only move,
+    // select, copy or read pass. (Browse mode has its own key handling.)
+    if READ_ONLY_ACTIVE.with(std::cell::Cell::get) && !BROWSE_MODE.with(std::cell::Cell::get) {
+        let in_table = CARET_IN_TABLE.load(std::sync::atomic::Ordering::Relaxed);
+        if read_only::key_changes_text(vk as u16, modifiers & 2 != 0, modifiers & 4 != 0, modifiers & 1 != 0, in_table) {
+            if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+                    let _ = PostMessageW(Some(main_hwnd), WM_APP_READ_ONLY_KEY, WPARAM(0), LPARAM(0));
+                }
+            }
+            return 1;
         }
     }
     if modifiers & (2 | 4 | 8) != 0 {
@@ -5001,6 +5028,162 @@ fn create_tab_editor_handle(parent_hwnd: HWND) -> Result<editor_backend::EditorH
 /// tab, not a single shared control with content swapped underneath it),
 /// wrap it in a `DocumentTab`, insert it into the tab strip, and switch to
 /// it. Used by File > New, File > Open, and Recent Files.
+// ---------------------------------------------------------------------------
+// Edit > Read Only
+//
+// Per document (tab), never stored in a file. A file that cannot be saved where it is (read-only attribute,
+// a read-only share) opens read only; so does a file marked as downloaded from the internet if Preferences
+// say so. The editor itself stays editable underneath, as in Browse mode: Qt's own read-only mode removes the
+// keyboard caret and stops arrow-key reading, which a screen reader user needs. So the key filter refuses the
+// keys that change text and `handle_command` refuses the commands that do.
+// ---------------------------------------------------------------------------
+
+/// Posted by the key filter when a key was refused, so the reason is spoken outside Qt's event handling.
+const WM_APP_READ_ONLY_KEY: u32 = 0x80B3;
+
+static EDITING_IDS: std::sync::OnceLock<read_only::EditingIds> = std::sync::OnceLock::new();
+
+/// Every command that changes the document (everything else - reading, finding, selecting, copying, speaking,
+/// moving about, exporting - still works in a read-only document).
+fn editing_ids() -> &'static read_only::EditingIds {
+    EDITING_IDS.get_or_init(|| read_only::EditingIds {
+        exact: vec![
+            ID_EDIT_UNDO, ID_EDIT_REDO, ID_EDIT_CUT, ID_EDIT_PASTE, ID_EDIT_PASTE_PLAIN, ID_EDIT_PASTE_SPECIAL,
+            ID_EDIT_DELETE, ID_EDIT_DELETE_PREV_CHAR, ID_EDIT_DELETE_WORD, ID_EDIT_DELETE_PREV_WORD, ID_EDIT_REPLACE,
+            ID_INSERT_PAGE_BREAK, ID_INSERT_IMAGE, ID_INSERT_TABLE, ID_INSERT_HYPERLINK, ID_INSERT_SYMBOL,
+            ID_INSERT_EQUATION, ID_INSERT_OBJECT, ID_INSERT_FOOTNOTE, ID_INSERT_ENDNOTE, ID_INSERT_HEADER_FOOTER,
+            ID_INSERT_DATETIME, ID_INSERT_TOC, ID_INSERT_BOOKMARK_INSERT, ID_INSERT_FILE,
+            ID_LINK_EDIT, ID_LINK_REMOVE, ID_LINK_CUT, ID_LINK_DELETE,
+            ID_TABLE_ROWS_ABOVE, ID_TABLE_ROWS_BELOW, ID_TABLE_COLUMNS_LEFT, ID_TABLE_COLUMNS_RIGHT,
+            ID_TABLE_CELLS_RIGHT, ID_TABLE_CELLS_DOWN, ID_TABLE_DELETE_CELLS_LEFT, ID_TABLE_DELETE_CELLS_UP,
+            ID_TABLE_DELETE_ROWS, ID_TABLE_DELETE_COLUMNS, ID_TABLE_DELETE_TABLE, ID_TABLE_MERGE, ID_TABLE_SPLIT,
+            ID_TABLE_ALIGN_FIRST, ID_TABLE_ALIGN_LAST, ID_TABLE_HEADER_ROW, ID_TABLE_TO_TEXT, ID_TABLE_FROM_TEXT,
+            ID_TABLE_SORT, ID_TABLE_MOVE_UP, ID_TABLE_MOVE_DOWN, ID_TABLE_SUM_ABOVE, ID_TABLE_SUM_LEFT,
+            ID_TABLE_PASTE_ROWS_ABOVE, ID_TABLE_PASTE_ROWS_BELOW, ID_TABLE_PASTE_COLUMNS_LEFT,
+            ID_TABLE_PASTE_COLUMNS_RIGHT, ID_TABLE_PASTE_CELLS, ID_TABLE_CUT_ROWS, ID_TABLE_CUT_COLUMNS,
+            ID_TABLE_COLUMN_WIDTH, ID_TABLE_DISTRIBUTE, ID_TABLE_AUTOFIT, ID_TABLE_ALIGN, ID_TABLE_BORDERS,
+            ID_TABLE_SHADING, ID_TABLE_PROPERTIES, ID_TABLE_SPLIT_TABLE, ID_TABLE_AVERAGE_ABOVE,
+            ID_TABLE_AVERAGE_LEFT, ID_TABLE_COUNT_ABOVE, ID_TABLE_COUNT_LEFT, ID_TABLE_MIN_ABOVE, ID_TABLE_MIN_LEFT,
+            ID_TABLE_MAX_ABOVE, ID_TABLE_MAX_LEFT, ID_TABLE_FILL_DOWN, ID_TABLE_FILL_RIGHT,
+            ID_FORMAT_BOLD, ID_FORMAT_ITALIC, ID_FORMAT_UNDERLINE, ID_FORMAT_SUPERSCRIPT, ID_FORMAT_SUBSCRIPT,
+            ID_FORMAT_STRIKETHROUGH, ID_FORMAT_TEXT_COLOR, ID_FORMAT_HIGHLIGHT, ID_FORMAT_FONT_DIALOG,
+            ID_FORMAT_PARAGRAPH_DIALOG, ID_FORMAT_BULLETS_NUMBERING, ID_FORMAT_BORDERS_SHADING, ID_FORMAT_TABS,
+            ID_FORMAT_LANGUAGE, ID_FORMAT_DESCRIBE_IMAGE, ID_FORMAT_DESCRIBE_ALL_IMAGES, ID_FORMAT_DETECT_LANGUAGES,
+            ID_FORMAT_CASE_UPPER, ID_FORMAT_CASE_LOWER, ID_FORMAT_CASE_TITLE, ID_FORMAT_CASE_SENTENCE,
+            ID_FORMAT_CASE_TOGGLE, ID_FORMAT_STYLES_APPLY, ID_FORMAT_STYLE_NORMAL, ID_FORMAT_STYLE_H1,
+            ID_FORMAT_STYLE_H2, ID_FORMAT_STYLE_H3, ID_FORMAT_STYLE_H4, ID_FORMAT_STYLE_H5, ID_FORMAT_STYLE_H6,
+            ID_FORMAT_STYLES_DIALOG, ID_FORMAT_CHAR_SPEAKER1, ID_FORMAT_CHAR_SPEAKER2, ID_FORMAT_CHAR_SPEAKER3,
+            ID_FORMAT_CHAR_SPEAKER4, ID_FORMAT_CHAR_STYLES, ID_FORMAT_CHAR_REMOVE, ID_FORMAT_CHAR_IMAGE_DESCRIPTION,
+            ID_TOOLS_SPELLING, ID_TOOLS_GRAMMAR, ID_TOOLS_THESAURUS, ID_TOOLS_SORT_LINES, ID_TOOLS_CLIPS_INSERT,
+            ID_TOOLS_AI_ASSISTANT, ID_TOOLS_DETECT_SPEAKERS,
+            ID_PAGES_INSERT_AFTER, ID_PAGES_INSERT_BEFORE, ID_PAGES_DELETE, ID_PAGES_MOVE_UP, ID_PAGES_MOVE_DOWN,
+            ID_PAGES_REORDER,
+            ID_SCAN_DOCUMENT, ID_SCAN_ONLY, ID_SCAN_AND_RECOGNIZE, ID_SCAN_BEFORE, ID_SCAN_AFTER, ID_SCAN_AT_BEGIN,
+            ID_SCAN_AT_END, ID_SCAN_CAMERA, ID_SCAN_OCR_PAGE, ID_SCAN_OCR_ALL,
+            ID_REVIEW_INSERT_COMMENT, ID_REVIEW_MANAGE_COMMENTS,
+        ],
+        ranges: Vec::new(),
+    })
+}
+
+/// True while the active document is read only (for dialogs that change text on their own).
+pub(crate) fn read_only_active() -> bool {
+    READ_ONLY_ACTIVE.with(std::cell::Cell::get)
+}
+
+/// Speaks a Read Only message, and logs it (so a test, or a person looking into a problem, can see what was said).
+fn say_read_only(text: String) {
+    scanmaster_core::logging::log_info("ReadOnly", &text);
+    announce_for_screen_reader(text);
+}
+
+/// Says why a change was refused. Not repeated within two seconds, so holding a key down is not a stream of speech.
+pub(crate) fn say_read_only_refusal() {
+    let now = std::time::Instant::now();
+    let recent = READ_ONLY_LAST_SAID.with(|c| c.get()).is_some_and(|t| now.duration_since(t).as_millis() < 2000);
+    if recent {
+        return;
+    }
+    READ_ONLY_LAST_SAID.with(|c| c.set(Some(now)));
+    say_read_only("Read only. This document can't be changed. To edit it, turn off Edit, Read Only.".to_string());
+}
+
+/// Makes the menu checkmark and the key filter agree with the active document.
+fn refresh_read_only_ui() {
+    let on = with_active_tab(|t| t.read_only).unwrap_or(false);
+    READ_ONLY_ACTIVE.with(|c| c.set(on));
+    if let Some(menu) = EDIT_MENU.with(|c| *c.borrow()) {
+        use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED};
+        let flag = if on { MF_CHECKED } else { MF_UNCHECKED };
+        unsafe { let _ = CheckMenuItem(menu, ID_EDIT_READ_ONLY as u32, (MF_BYCOMMAND | flag).0); }
+    }
+}
+
+/// Edit > Read Only: flips the flag of the active document and says what is now true.
+fn toggle_read_only() {
+    let Some(on) = with_active_tab_mut(|t| {
+        t.read_only = !t.read_only;
+        t.read_only
+    }) else { return };
+    refresh_read_only_ui();
+    update_status_bar();
+    update_window_title();
+    let mut text = if on {
+        "Read only on. This document can't be changed.".to_string()
+    } else {
+        "Read only off. You can edit this document.".to_string()
+    };
+    if !on {
+        let path = with_active_tab(|t| t.file_path.clone()).flatten();
+        if let Some(path) = path {
+            if let Some(reason) = read_only::open_reason(&path, true, false) {
+                text.push_str(&format!(" The file itself is protected because {}: when you save, you will be asked what to do, and you can use Save As to keep a copy elsewhere.", reason.describe()));
+            }
+        }
+    }
+    say_read_only(text);
+    println!("[scanmaster-app] Edit > Read Only -> {}", if on { "on" } else { "off" });
+}
+
+/// The reason a file being opened should be read only, from the two Preferences (`None`: editable).
+fn read_only_reason_for_open(path: &std::path::Path) -> Option<read_only::Reason> {
+    let (protected, internet) = preferences_db_for_dialogs()
+        .map(|db| (db.get_setting_bool("prefs.open_protected_read_only", true), db.get_setting_bool("prefs.open_internet_read_only", false)))
+        .unwrap_or((true, false));
+    read_only::open_reason(path, protected, internet)
+}
+
+/// A file with the read-only attribute cannot be replaced. Instead of failing, ask: remove the mark and save,
+/// save a copy elsewhere, or stop. The mark is only ever removed when the person chooses that. True to go on.
+fn confirm_save_over_protected_file(hwnd: HWND, path: &std::path::Path) -> bool {
+    if !path.exists() || !read_only::has_read_only_attribute(path) {
+        return true;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDNO, IDYES, MB_ICONWARNING, MB_YESNOCANCEL};
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("This file");
+    let text = format!(
+        "{name} is marked read only in Windows, so it can't be saved over.\n\nYes: remove the read-only mark from the file, then save.\nNo: save a copy under another name (Save As).\nCancel: don't save."
+    );
+    let answer = unsafe { MessageBoxW(Some(hwnd), PCWSTR(to_wide(&text).as_ptr()), PCWSTR(to_wide("Read Only File").as_ptr()), MB_YESNOCANCEL | MB_ICONWARNING) };
+    if answer == IDYES {
+        match read_only::clear_read_only_attribute(path) {
+            Ok(()) => {
+                say_read_only(format!("Removed the read-only mark from {name}."));
+                true
+            }
+            Err(e) => {
+                let _ = show_message_box(hwnd, &format!("The read-only mark could not be removed from {name}: {e}\n\nUse File > Save As to save a copy elsewhere."), "Read Only File");
+                false
+            }
+        }
+    } else if answer == IDNO {
+        do_file_save_as(hwnd);
+        false
+    } else {
+        false
+    }
+}
+
 fn open_new_tab(
     hwnd_frame: HWND,
     document: Option<scanmaster_core::Document>,
@@ -5178,6 +5361,9 @@ fn open_new_tab(
     // The document's comments (their text is marked in the editor).
     tab.comments = document.as_ref().map(comments_from_document).unwrap_or_default();
     tab.document = document;
+    // A file that cannot be saved where it is (or came from the internet, if asked) opens read only.
+    let read_only_reason = file_path.as_deref().and_then(read_only_reason_for_open);
+    tab.read_only = read_only_reason.is_some();
     tab.file_path = file_path;
 
     let new_index = TABS.with(|cell| {
@@ -5205,6 +5391,9 @@ fn open_new_tab(
     }
 
     switch_to_tab(hwnd_frame, new_index);
+    if let Some(reason) = read_only_reason {
+        say_read_only(format!("Opened read only, because {}. To edit it, turn off Edit, Read Only.", reason.describe()));
+    }
 }
 
 /// Switch the active tab to `new_index`: hide the previously-active tab's
@@ -5350,6 +5539,7 @@ fn switch_to_tab(hwnd_frame: HWND, new_index: usize) {
             let _ = SendMessageW(hwnd_tabstrip, TCM_SETCURSEL, Some(WPARAM(new_index)), Some(LPARAM(0)));
         }
     }
+    refresh_read_only_ui();
     update_status_bar();
     update_window_title();
 }
@@ -5798,6 +5988,9 @@ pub(crate) fn merge_document_metadata(doc: &mut scanmaster_core::Document, sourc
 /// Save's side data reflects this save's real content, not what was loaded
 /// at the start of the session.
 fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
+    if !confirm_save_over_protected_file(hwnd, &path) {
+        return;
+    }
     // Multi-tab Stage 5: read the ACTIVE tab's own `document` field, not
     // the global `CURRENT_DOCUMENT` compat shim - the global only gets
     // updated by `do_file_new`/`open_document_at_path`/a prior save, NOT by
@@ -5920,6 +6113,11 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
             }
             Err(e) => {
                 println!("[scanmaster-app] File > Save failed: {e}");
+                let e = if e.contains("Access is denied") || e.contains("os error 5") {
+                    format!("{e}\n\nThe file or its folder does not allow changes. Use File > Save As to save a copy somewhere else.")
+                } else {
+                    e
+                };
                 dialogs::pdf_progress::report_finished(progress_hwnd_raw, dialogs::pdf_progress::FinishOutcome::Failed(e));
             }
         }
@@ -7691,7 +7889,7 @@ fn update_status_bar_inner() {
     refresh_formatting_toolbar();
     let Some(hwnd_status) = STATUSBAR.with(|c| *c.borrow()) else { return };
     let page_part = with_active_editor(|editor| page_manager::page_status_string(editor));
-    let speech_part = speech_manager::speech_status_string();
+    let speech_part = if read_only_active() { format!("Read only   {}", speech_manager::speech_status_string()) } else { speech_manager::speech_status_string() };
     let text = match page_part {
         Some(page) => format!("{page}   {speech_part}"),
         None => speech_part,
@@ -7723,7 +7921,8 @@ fn update_window_title() {
     let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
     let title = with_active_tab(|t| {
         let dirty = t.editor().is_dirty();
-        if dirty { format!("*{} — ScanMaster", t.tab_label) } else { format!("{} — ScanMaster", t.tab_label) }
+        let ro = if t.read_only { " (read only)" } else { "" };
+        if dirty { format!("*{}{ro} — ScanMaster", t.tab_label) } else { format!("{}{ro} — ScanMaster", t.tab_label) }
     })
     .unwrap_or_else(|| "ScanMaster".to_string());
     let wide = to_wide(&title);
@@ -9577,7 +9776,12 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             return;
         }
     }
-    
+        // Read Only: a command that would change the document says so instead.
+    if READ_ONLY_ACTIVE.with(std::cell::Cell::get) && read_only::is_editing_command(id, editing_ids()) {
+        say_read_only_refusal();
+        return;
+    }
+
     if id >= ID_FILE_RECENT_BASE && id < ID_FILE_RECENT_BASE + ID_FILE_RECENT_MAX {
         let slot = id - ID_FILE_RECENT_BASE;
         let path = RECENT_FILES.with(|c| c.borrow().get(slot).cloned());
@@ -9610,6 +9814,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FILE_SAVE => do_file_save(hwnd),
         ID_FILE_SAVE_AS => do_file_save_as(hwnd),
 
+        ID_EDIT_READ_ONLY => toggle_read_only(),
         ID_EDIT_FIND => dialogs::find_replace::show_find_replace_dialog(hwnd, false),
         ID_EDIT_REPLACE => dialogs::find_replace::show_find_replace_dialog(hwnd, true),
         ID_EDIT_FIND_NEXT => dialogs::find_replace::find_again(hwnd, true),
@@ -11653,6 +11858,10 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
             }
             WM_APP_BROWSE_KEY => {
                 run_browse_navigation(wparam.0 as u16, lparam.0 != 0);
+                LRESULT(0)
+            }
+            WM_APP_READ_ONLY_KEY => {
+                say_read_only_refusal();
                 LRESULT(0)
             }
             WM_APP_AUTOCORRECT => {

@@ -205,6 +205,8 @@ pub(crate) const PREF_ID_CONFIRM_OVERWRITE: i32 = 4533;
 pub(crate) const PREF_ID_LOG_LEVEL: i32 = 4534;
 pub(crate) const PREF_ID_RECOVERY_COPIES: i32 = 4535;
 pub(crate) const PREF_ID_PDF_STRICT: i32 = 4536;
+pub(crate) const PREF_ID_OPEN_PROTECTED_RO: i32 = 4537;
+pub(crate) const PREF_ID_OPEN_INTERNET_RO: i32 = 4538;
 
 // Effect Presets page (4540 block): see `effect_presets_page`.
 const EFFECT_PRESETS_PAGE: usize = 10;
@@ -239,7 +241,7 @@ const PAGE_IDS: &[&[i32]] = &[
     &[4715, 4716, PREF_ID_OCR_ENGINE_COMBO, 4717, PREF_ID_OCR_LANG_COMBO, PREF_ID_MANAGE_LANGUAGE_PACKS],
     // Cloud OCR
     &[4718, 4719, 4890, PREF_ID_MISTRAL_MODEL, PREF_ID_MISTRAL_REFRESH,
-      4974, 4975, 4976, 4977, 4978, 4979, 4980, 4981, 4982, 4983, 4984, 4985, 4986],
+      4974, 4975, 4976, 4977, 4978, 4979, 4980, 4981, 4982, 4983, 4984, 4985, 4986, super::provider_account_section::INFO_LABEL_CLOUD],
     // Scanning
     &[4723, 4724, PREF_ID_SCAN_DRIVER, 4725, PREF_ID_SCAN_OPERATION, 4726, PREF_ID_SCAN_DPI, 4727, PREF_ID_SCAN_COLOR,
       4728, PREF_ID_SCAN_MODE, 4729, PREF_ID_SCAN_INSERT, 4730, PREF_ID_SCAN_DEST, 4731, PREF_ID_SCAN_OCR_ENGINE,
@@ -275,9 +277,9 @@ const PAGE_IDS: &[&[i32]] = &[
       super::ai_tasks_page::ID_JOB_LABEL, super::ai_tasks_page::ID_JOB, super::ai_tasks_page::ID_PROVIDER_LABEL, super::ai_tasks_page::ID_PROVIDER,
       super::ai_tasks_page::ID_MODEL_LABEL, super::ai_tasks_page::ID_MODEL, super::ai_tasks_page::ID_REFRESH, super::ai_tasks_page::ID_STATUS,
       PREF_ID_AI_PROMPT_RESET, 4913, PREF_ID_AI_PROMPT_TEXT,
-      4990, 4992, 4993, 4994, 4995, 4996, 4997, 4998, 4999, 5000, 5001, 5002],
+      4990, 4992, 4993, 4994, 4995, 4996, 4997, 4998, 4999, 5000, 5001, 5002, super::provider_account_section::INFO_LABEL_AI],
     // Advanced
-    &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, PREF_ID_RECOVERY_COPIES, PREF_ID_PDF_STRICT, PREF_ID_ACCESSIBILITY_GATE, 4754, PREF_ID_LOG_LEVEL, PREF_ID_DEBUG_CONSOLE],
+    &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, PREF_ID_RECOVERY_COPIES, PREF_ID_PDF_STRICT, PREF_ID_ACCESSIBILITY_GATE, 4754, PREF_ID_LOG_LEVEL, PREF_ID_DEBUG_CONSOLE, PREF_ID_OPEN_PROTECTED_RO, PREF_ID_OPEN_INTERNET_RO],
 ];
 
 const CATEGORIES: &[&str] = &[
@@ -727,6 +729,8 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     let log_lvl = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+190, 150, 200, PREF_ID_LOG_LEVEL);
     populate_combo(log_lvl, &["None", "Info", "Debug", "Verbose (I/O)"]);
     framework::control(hwnd, instance, &button_class, "Show the &debug output window", framework::CHECKBOX_STYLE, x, y+224, 240, 20, PREF_ID_DEBUG_CONSOLE);
+    framework::control(hwnd, instance, &button_class, "Open &write-protected files as read only", framework::CHECKBOX_STYLE, x, y+248, 330, 20, PREF_ID_OPEN_PROTECTED_RO);
+    framework::control(hwnd, instance, &button_class, "Open files from the &internet as read only", framework::CHECKBOX_STYLE, x, y+272, 330, 20, PREF_ID_OPEN_INTERNET_RO);
 
     // OK + Cancel
     framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 540, 652, 90, 24, PREF_ID_OK_BTN);
@@ -1042,6 +1046,8 @@ fn load_all_settings(hwnd: HWND) {
     // Advanced
     set_text(hwnd, PREF_ID_MAX_RECENT, &db.get_setting_int("prefs.max_recent_files", 10).to_string());
     set_check(hwnd, PREF_ID_BACKUP_ON_SAVE, db.get_setting_bool("prefs.backup_on_save", false));
+    set_check(hwnd, PREF_ID_OPEN_PROTECTED_RO, db.get_setting_bool("prefs.open_protected_read_only", true));
+    set_check(hwnd, PREF_ID_OPEN_INTERNET_RO, db.get_setting_bool("prefs.open_internet_read_only", false));
     set_check(hwnd, PREF_ID_ACCESSIBILITY_GATE, db.get_setting_bool("prefs.check_accessibility_before_save", true));
     set_check(hwnd, PREF_ID_RECOVERY_COPIES, db.get_setting_bool("prefs.recovery_copies", true));
     set_check(hwnd, PREF_ID_PDF_STRICT, db.get_setting_bool("prefs.pdf_strict_accessible", false));
@@ -1195,6 +1201,8 @@ fn save_all_settings(hwnd: HWND) {
     // Advanced
     if let Ok(v) = get_text(hwnd, PREF_ID_MAX_RECENT).parse::<i32>() { let _ = db.set_setting_int("prefs.max_recent_files", v); }
     let _ = db.set_setting_bool("prefs.backup_on_save", get_check(hwnd, PREF_ID_BACKUP_ON_SAVE));
+    let _ = db.set_setting_bool("prefs.open_protected_read_only", get_check(hwnd, PREF_ID_OPEN_PROTECTED_RO));
+    let _ = db.set_setting_bool("prefs.open_internet_read_only", get_check(hwnd, PREF_ID_OPEN_INTERNET_RO));
     let _ = db.set_setting_bool("prefs.check_accessibility_before_save", get_check(hwnd, PREF_ID_ACCESSIBILITY_GATE));
     let _ = db.set_setting_bool("prefs.pdf_strict_accessible", get_check(hwnd, PREF_ID_PDF_STRICT));
     let recovery = get_check(hwnd, PREF_ID_RECOVERY_COPIES);
