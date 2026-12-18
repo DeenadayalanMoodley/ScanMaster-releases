@@ -5,6 +5,16 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.84.1] - 2026-12-19
+
+### Compare OCR Results: choose the AI provider and model in the window
+
+- **Ask AI About These Results** had no provider or model of its own: it used only the "Comparing OCR results" job in Preferences > AI Tasks, which falls back to the AI page's default (OpenAI), so a different provider could not be chosen where you were working. The window now has **AI provider** and **Model** boxes, starting from that job's setting. What they show is exactly what the question names and what is used, and your choice is kept for the job (Preferences > AI Tasks shows the same).
+
+Not checked: with a real screen reader.
+
+---
+
 ## [2.84.0] - 2026-12-19
 
 ### Scanner list: every way at once, each scanner once
