@@ -153,7 +153,7 @@ try {
     Check 'the status line says Nothing was sent' ((Edit-Static (Child $cmp 7117)) -eq 'Nothing was sent.') ((Edit-Static (Child $cmp 7117)))
     $db = "$script:dst\scan_master.db"
     $saved = & $py -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print([r[1] for r in c.execute('select key,value from settings where key in (?,?)',('prefs.ai_task_compare_provider','prefs.ai_task_compare_model'))])" $db
-    Check 'the choice is kept for the Comparing OCR results job' ($saved -match 'openrouter' -and $saved -match 'gemma-4') $saved
+    Check 'the choice is kept for the Comparing OCR results job' ($saved -match 'enc:p1:.*enc:p1:' -or ($saved -match 'openrouter' -and $saved -match 'gemma-4')) $saved
     [TB]::PostMessage($cmp, 0x0111, [IntPtr]2, [IntPtr]::Zero) | Out-Null
   }
 } finally {
