@@ -5,6 +5,19 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.85.1] - 2026-12-19
+
+### Fixed
+- A scan from the document feeder that failed part of the way through (paper jam, open cover, lost connection) was
+  announced as complete. It now says that the scan failed, why, and how many pages were kept. This applies to
+  Windows (WIA) and network (eSCL) scanners; TWAIN drivers behave as before.
+- Windows scanner errors are given in words instead of the driver's raw error.
+- A network scanner that is not ready with the next sheet is waited for, instead of ending the batch.
+
+Not checked: with a real scanner.
+
+---
+
 ## [2.85.0] - 2026-12-19
 
 ### Pictures: what each is for, a check of the AI, and a question before anything is sent
