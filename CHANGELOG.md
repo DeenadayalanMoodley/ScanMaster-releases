@@ -5,6 +5,16 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.86.0] - 2026-12-20
+
+### Added
+- Scan > Watch Photo Folder: new pictures in a chosen folder, such as the one iCloud Photos or OneDrive copies phone
+  photos into, are added as pages at the end of the open document, cut to the page, turned upright and read. Off by
+  default; pictures already there are left alone; the reading position does not move. HEIC photos need Windows' HEIF
+  Image Extensions. Not checked: with a real phone or sync service, or a screen reader.
+
+---
+
 ## [2.85.1] - 2026-12-19
 
 ### Fixed
