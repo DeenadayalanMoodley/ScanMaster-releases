@@ -32,6 +32,7 @@ mod menu_bar_check;
 mod speaker_detect;
 mod barcodes;
 mod global_scan;
+mod photo_folder;
 mod batch_log;
 mod ocr_compare;
 mod page_source;
@@ -521,6 +522,7 @@ const ID_SCAN_COMPARE_OCR: usize = 1912;
 const ID_SCAN_BATCH_REPORT: usize = 1913;
 const ID_SCAN_PAGE_INFO: usize = 1914;
 const ID_SCAN_GLOBAL_SCAN: usize = 1915;
+const ID_SCAN_PHOTO_FOLDER: usize = 1916;
 
 // Review menu command ids.
 const ID_REVIEW_INSERT_COMMENT: usize = 2100;
@@ -2656,6 +2658,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(scan_menu, ID_SCAN_AT_END, "Scan at &End");
         append_sep(scan_menu);
         append_str(scan_menu, ID_SCAN_CAMERA, "Capture from &Camera…\tCtrl+Shift+C");
+        append_str(scan_menu, ID_SCAN_PHOTO_FOLDER, "Watch P&hoto Folder…");
         append_str(scan_menu, ID_SCAN_OCR_LANGUAGE_MANAGER, "Manage OCR &Languages…");
         append_str(scan_menu, ID_SCAN_BATCH_REPORT, "Batch Re&port…");
         append_str(scan_menu, ID_SCAN_PAGE_INFO, "Page &Information…");
@@ -2840,7 +2843,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("scan.recognize", ID_SCAN_RECOGNIZE_ONLY), ("scan.ocr_page", ID_SCAN_OCR_PAGE), ("scan.ocr_all", ID_SCAN_OCR_ALL), ("scan.before", ID_SCAN_BEFORE),
     ("scan.after", ID_SCAN_AFTER), ("scan.at_begin", ID_SCAN_AT_BEGIN),
     ("scan.at_end", ID_SCAN_AT_END), ("scan.ocr_languages", ID_SCAN_OCR_LANGUAGE_MANAGER),
-    ("scan.compare_ocr", ID_SCAN_COMPARE_OCR), ("scan.batch_report", ID_SCAN_BATCH_REPORT), ("scan.page_information", ID_SCAN_PAGE_INFO), ("scan.global_scan", ID_SCAN_GLOBAL_SCAN),
+    ("scan.compare_ocr", ID_SCAN_COMPARE_OCR), ("scan.batch_report", ID_SCAN_BATCH_REPORT), ("scan.page_information", ID_SCAN_PAGE_INFO), ("scan.global_scan", ID_SCAN_GLOBAL_SCAN), ("scan.photo_folder", ID_SCAN_PHOTO_FOLDER),
 
     ("tools.spell_check", ID_TOOLS_SPELLING), ("tools.grammar", ID_TOOLS_GRAMMAR),
     ("tools.dictionary", ID_TOOLS_DICTIONARY), ("tools.autocorrect", ID_TOOLS_AUTOCORRECT),
@@ -3532,6 +3535,7 @@ fn run_app(
                 || dialogs::cloud_tts_edit::route_cloud_tts_edit_is_dialog_message(&msg)
                 || dialogs::api_key_edit::route_api_key_edit_is_dialog_message(&msg)
                 || dialogs::image_import::route_image_import_is_dialog_message(&msg)
+                || dialogs::photo_folder::route_is_dialog_message(&msg)
                 || dialogs::library::route_library_is_dialog_message(&msg)
                 || dialogs::bug_report::route_bug_report_is_dialog_message(&msg)
                 || dialogs::batch_document_convert::route_batch_document_convert_is_dialog_message(&msg)
@@ -10386,6 +10390,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SCAN_BATCH_REPORT => dialogs::batch_report::run(hwnd),
         ID_SCAN_PAGE_INFO => dialogs::page_info::show_page_info_dialog(hwnd),
         ID_SCAN_GLOBAL_SCAN => global_scan::on_hotkey(hwnd),
+        ID_SCAN_PHOTO_FOLDER => dialogs::photo_folder::show(hwnd),
         ID_REVIEW_INSERT_COMMENT => {
             do_comment_insert(hwnd);
         }
@@ -12194,6 +12199,14 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                 global_scan::on_hotkey(hwnd);
                 LRESULT(0)
             }
+            photo_folder::WM_PHOTO_READY => {
+                photo_folder::on_ready(hwnd);
+                LRESULT(0)
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == photo_folder::TIMER_ID => {
+                photo_folder::on_ready(hwnd);
+                LRESULT(0)
+            }
             WM_APP_INSERT_TEXT => {
                 // Insert text from a background thread (OCR result)
                 if let Some(text) = PENDING_INSERT_TEXT.take() {
@@ -12960,6 +12973,7 @@ fn main() -> windows::core::Result<()> {
     let haccel = build_accelerators();
     apply_menu_shortcut_labels(hwnd);
     global_scan::sync(hwnd);
+    photo_folder::sync(hwnd);
 
     // No tokio runtime needed for the editor - RichEdit/TOM is synchronous
     // COM. tokio is still available for OCR/TTS subsystems but the main

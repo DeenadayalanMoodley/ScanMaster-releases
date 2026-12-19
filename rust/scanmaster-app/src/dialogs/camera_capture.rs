@@ -726,7 +726,7 @@ fn run_job(job: Job) {
 
 /// Puts a page's text at the caret as paragraphs, headings and tables (lines that were only broken by the
 /// width of the page are joined back into sentences); the picture alone if there is no text.
-fn put_page_content(editor: &dyn crate::editor_backend::EditorBackend, image: &[u8], text: &str) {
+pub(crate) fn put_page_content(editor: &dyn crate::editor_backend::EditorBackend, image: &[u8], text: &str) {
     if has_text(text) {
         let blocks = scanmaster_core::pdf::page_text_to_blocks(text);
         let page = scanmaster_core::dom::Page { blocks, ..Default::default() };

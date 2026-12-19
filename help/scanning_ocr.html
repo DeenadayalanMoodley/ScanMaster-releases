@@ -55,6 +55,7 @@
 <li><a href="#cloud-ocr-speed-and-cost">Cloud OCR speed and cost</a></li>
 <li><a href="#barcodes-and-qr-codes">Barcodes and QR codes</a></li>
 <li><a href="#scan-from-any-program">Scan from any program</a></li>
+<li><a href="#photos-from-your-phone">Photos from your phone</a></li>
 <li><a href="#my-scanner-is-listed-twice">My scanner is listed twice</a></li>
 <li><a href="#when-the-scanner-isn-t-found">When the scanner isn&#x27;t found</a></li>
 <li><a href="#trusting-a-network-scanner">Trusting a network scanner</a></li>
@@ -416,6 +417,24 @@ provider's page to buy credits, and set how much of the limit Scan Master may us
 <p>Choose Scan > Page Information (Alt+Enter) to read one note per code and copy it. Web addresses, Wi-Fi networks, contacts, calendar events, email addresses, phone numbers, text messages, map places, product numbers, ISBNs, GS1 data and USPS-shaped tracking numbers are named. The Batch Report has a Barcode column when a code was found.</p>
 <h2 id="scan-from-any-program">Scan from any program</h2>
 <p>In Tools > Keyboard Manager, Scan, choose a key for "Scan from any program (global key)". None is set until you do. Pressing it scans one page with your Preferences > Scanning settings and reads it in ScanMaster, even when another program is in front or ScanMaster is minimised; ScanMaster comes to the front and says "Page 1 ready to read." ScanMaster has no tray mode, so it must be running. If no scanner is found it says so and does nothing else. Keys every program needs, such as plain letters or Ctrl+C, are refused, and you are told if another program already uses the key.</p>
+<h2 id="photos-from-your-phone">Photos from your phone</h2>
+<p>ScanMaster can watch a folder and add each new picture in it as a page, so a photo taken on your phone appears
+on the computer ready to read. It is off until you turn it on.</p>
+<ol>
+  <li>Set your phone to copy its photos to this computer, for example with iCloud Photos or with OneDrive's camera
+  upload. ScanMaster does not do the copying itself.</li>
+  <li>Choose <strong>Scan &rsaquo; Watch Photo Folder…</strong>, check <strong>Watch this folder for new
+  photos</strong>, and check or choose the folder. Choose OK.</li>
+</ol>
+<p>Each new photo is added as a page at the end of the open document, and ScanMaster says "New photo added as
+page 2". Where you are reading does not move. Pictures that were already in the folder are left alone, including
+ones that arrived while ScanMaster was closed. The folder is remembered, and watched again the next time you start
+ScanMaster.</p>
+<p>Two choices in the same window: <strong>Cut each photo to the page and turn it upright</strong>, and
+<strong>Read the text in each photo</strong>, which uses the OCR engine and language in Preferences &rsaquo;
+Scanning. The page clean-up chosen there is applied too. iPhones often save photos as HEIC; Windows needs "HEIF
+Image Extensions" from the Microsoft Store to open those. A photo waits while a window such as a message is open,
+or while the document is read only.</p>
 <h2 id="my-scanner-is-listed-twice">My scanner is listed twice</h2>
 <p>Each row in the Scan window's scanner list ends with how ScanMaster reaches the scanner: Windows scanning (WIA), the maker's driver (TWAIN) or over the network (eSCL). Windows adds " #2", " #3" to a name it has seen before; ScanMaster drops that number when the model appears once, and keeps it when you really have two of the same model. With the Driver set to <strong>All scanners (recommended)</strong> every way of looking is used at the same time, and a scanner Windows already offers is listed once: when a network (eSCL) entry is the same model as a Windows scanning (WIA) entry, only the Windows scanning one is shown, and it is marked <strong>recommended (Windows scanning, WIA)</strong>. A scanner on a USB cable is never hidden by this; if you have a USB scanner and a network scanner of one model, Windows lists the USB one and the network one may be shown only as that entry, so choose the network way (Driver: eSCL) to see it. TWAIN drivers are left out of this list unless you turn on <strong>Preferences &rsaquo; Scanning &rsaquo; Also list TWAIN drivers</strong>, because they usually repeat what Windows scanning already offers. If one way of looking is slow, the list is shown after 20 seconds with what the others found; press <strong>Refresh</strong> to try again. Choosing a single Driver shows only what that way finds, so the same scanner can appear once in each. Windows scanning is the one to try first.</p>
 <h2 id="when-the-scanner-isn-t-found">When the scanner isn't found</h2>
