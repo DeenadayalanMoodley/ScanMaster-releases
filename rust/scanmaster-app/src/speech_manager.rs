@@ -596,7 +596,7 @@ pub(crate) fn with_image_blocks(
             continue;
         }
         let rel = rel as i32;
-        let Some(alt) = editor.image_at(start_from + rel).and_then(|i| i.alt_text).map(|a| a.trim().to_string()).filter(|a| !a.is_empty()) else { continue };
+        let Some(alt) = editor.image_at(start_from + rel).and_then(|i| i.alt_text).map(|a| a.trim().to_string()).filter(|a| !a.is_empty() && a != scanmaster_core::picture_purpose::DECORATIVE_LABEL) else { continue };
         let around = look.or_else(|| blocks.iter().find(|b| b.rel_start <= rel && b.rel_end > rel));
         images.push(StyledTextBlock {
             rel_start: rel,

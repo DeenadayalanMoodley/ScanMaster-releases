@@ -299,7 +299,7 @@ fn append_block(out: &mut String, b: &Block) {
             let packaged = b.image_path.as_deref().and_then(|key| PACKAGED_IMAGES.with(|m| m.borrow().get(key).cloned()));
             let alt = crate::html::image_alt_for_export(b);
             match packaged {
-                Some(path) => out.push_str(&format!("<p{la}><img src=\"{}\" alt=\"{}\"/></p>\n", esc_attr(&path), esc_attr(alt))),
+                Some(path) => out.push_str(&format!("<p{la}><img src=\"{}\" alt=\"{}\"{}/></p>\n", esc_attr(&path), esc_attr(alt), crate::html::image_purpose_attrs(b))),
                 None if !alt.trim().is_empty() => out.push_str(&format!("<p{la}>[Image: {}]</p>\n", esc(alt))),
                 None => {}
             }

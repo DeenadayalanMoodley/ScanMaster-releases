@@ -619,9 +619,19 @@ impl Checker<'_> {
 
     fn image(&mut self, b: &Block, locate: &Locate) {
         let n = self.images + 1;
+        // Marked decorative: it is meant to have no description.
+        if crate::picture_purpose::of(b) == crate::picture_purpose::Purpose::Decorative {
+            return;
+        }
         let alt = b.image_alt.as_deref().unwrap_or("").trim();
         if alt.is_empty() {
-            self.add("missing-alt", format!("Picture {n} has no alternative text."), locate.clone());
+            let kind = match crate::picture_purpose::of(b) {
+                crate::picture_purpose::Purpose::Functional => " (a functional picture: say what it does)",
+                crate::picture_purpose::Purpose::TextImage => " (a picture of text: give the words)",
+                crate::picture_purpose::Purpose::Complex => " (a complex picture: it needs a long description too)",
+                _ => "",
+            };
+            self.add("missing-alt", format!("Picture {n} has no alternative text{kind}."), locate.clone());
             return;
         }
         if generic_alt(alt) {

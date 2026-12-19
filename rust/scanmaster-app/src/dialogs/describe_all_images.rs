@@ -210,6 +210,7 @@ fn start(hwnd: HWND) {
     let mut images: Vec<(i32, Vec<u8>, bool)> = crate::with_active_editor(|editor| {
         image_positions(editor)
             .into_iter()
+            .filter(|p| editor.picture_purpose_at(*p) != scanmaster_core::picture_purpose::Purpose::Decorative)
             .filter_map(|p| editor.image_at(p).map(|i| (p, i.bytes, !i.alt_text.as_deref().unwrap_or("").trim().is_empty())))
             .collect()
     })
@@ -223,6 +224,9 @@ fn start(hwnd: HWND) {
         if images.is_empty() {
             return message(hwnd, "Every image already has alt text. Clear \"Only images without alt text\" to describe them again.");
         }
+    }
+    if !crate::send_review::confirm(hwnd, &format!("{} picture(s) from this document", images.len()), vec![crate::send_review::ai(&configured)]) {
+        return;
     }
     images.sort_by_key(|i| std::cmp::Reverse(i.0));
 

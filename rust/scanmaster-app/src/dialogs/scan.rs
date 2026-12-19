@@ -653,6 +653,12 @@ fn start_scan(hwnd: HWND) {
         _ => ScanMode::Single,
     };
     let timed_seconds: u64 = get_edit_text(hwnd, SCAN_ID_TIMED_SECONDS_EDIT).trim().parse().unwrap_or(5);
+    if get_combo_sel(hwnd, SCAN_ID_OPERATION_COMBO) == 1 {
+        let engine = ocr_engine_at(get_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO).max(0) as usize);
+        if !crate::send_review::confirm(hwnd, "the picture of each page scanned now", vec![crate::send_review::ocr_service(&engine)]) {
+            return;
+        }
+    }
     // Real gap fixed: this used to be hardcoded to 50 regardless of the
     // user-editable "Max ADF pages" field on Preferences > Scanning.
     let max_adf_pages = crate::preferences_db_for_dialogs()

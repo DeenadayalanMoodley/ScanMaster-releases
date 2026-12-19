@@ -49,6 +49,9 @@ mod hyperlinks;
 mod ai_model_caps;
 mod ai_model_probe;
 mod cli;
+mod check_ai;
+mod export_pdf;
+mod send_review;
 mod math_speech;
 mod comment_feedback;
 mod earcons;
@@ -371,6 +374,7 @@ const ID_FORMAT_TABS: usize = 1412;
 const ID_FORMAT_LANGUAGE: usize = 1413;
 const ID_FORMAT_DESCRIBE_IMAGE: usize = 1414;
 const ID_FORMAT_DESCRIBE_ALL_IMAGES: usize = 1429;
+const ID_FORMAT_PICTURE_PROPERTIES: usize = 1431;
 const ID_FORMAT_DETECT_LANGUAGES: usize = 1430;
 const ID_FORMAT_CASE_UPPER: usize = 1415;
 const ID_FORMAT_CASE_LOWER: usize = 1416;
@@ -412,6 +416,8 @@ const ID_TOOLS_KEYBOARD_MANAGER: usize = 1512;
 const ID_TOOLS_PREFERENCES: usize = 1513;
 const ID_TOOLS_AUTOCORRECT_ADD: usize = 1514;
 const ID_TOOLS_DETECT_SPEAKERS: usize = 1515;
+const ID_TOOLS_CHECK_AI: usize = 1432;
+const ID_FILE_EXPORT_PDF: usize = 1433;
 
 // Speech menu command ids.
 const ID_SPEECH_READ_ALL: usize = 1600;
@@ -2284,6 +2290,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(file_menu);
         append_str(file_menu, ID_FILE_SAVE, "&Save\tCtrl+S");
         append_str(file_menu, ID_FILE_SAVE_AS, "Save &As…\tF12");
+        append_str(file_menu, ID_FILE_EXPORT_PDF, "&Export as PDF…");
         append_str(file_menu, ID_FILE_BATCH_CONVERT, "&Batch Document Convert");
         append_str(file_menu, ID_FILE_SPLIT_CONVERT, "Sp&lit and Convert");
         append_str(file_menu, ID_FILE_UPLOAD_AI, "Upload &to AI…");
@@ -2454,6 +2461,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(format_menu, ID_FORMAT_TABS, "&Tabs…");
         append_str(format_menu, ID_FORMAT_LANGUAGE, "Lan&guage…");
         append_str(format_menu, ID_FORMAT_DETECT_LANGUAGES, "Detect Languages &with AI…");
+        append_str(format_menu, ID_FORMAT_PICTURE_PROPERTIES, "Picture Propertie&s…");
         append_str(format_menu, ID_FORMAT_DESCRIBE_IMAGE, "Describe &Image with AI…");
         append_str(format_menu, ID_FORMAT_DESCRIBE_ALL_IMAGES, "Describe All I&mages with AI…");
         append_sep(format_menu);
@@ -2492,6 +2500,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(tools_menu, ID_TOOLS_AUTOCORRECT_ADD, "Add Autocorrect &Entry for Word…");
         append_str(tools_menu, ID_TOOLS_AI_ASSISTANT, "A&I Assistant…");
         append_str(tools_menu, ID_TOOLS_DETECT_SPEAKERS, "Detect Sp&eakers with AI…");
+        append_str(tools_menu, ID_TOOLS_CHECK_AI, "C&heck AI Description…");
         append_sep(tools_menu);
         append_str(tools_menu, ID_TOOLS_SORT_LINES, "S&ort Lines…");
         append_str(tools_menu, ID_TOOLS_CLIPS_INSERT, "Insert &Clip");
@@ -2695,7 +2704,7 @@ unsafe fn CreatePopupMenu_checked() -> windows::Win32::UI::WindowsAndMessaging::
 /// registry feature is here, so every command can be given a key.
 const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("file.new", ID_FILE_NEW), ("file.open", ID_FILE_OPEN), ("file.save", ID_FILE_SAVE),
-    ("file.save_as", ID_FILE_SAVE_AS), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB),
+    ("file.save_as", ID_FILE_SAVE_AS), ("file.export_pdf", ID_FILE_EXPORT_PDF), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB),
     ("file.print", ID_FILE_PRINT), ("file.print_preview", ID_FILE_PRINT_PREVIEW),
     ("file.page_setup", ID_FILE_PAGE_SETUP), ("file.exit", ID_FILE_EXIT),
     ("file.library_browse", ID_FILE_LIBRARY_BROWSE), ("file.library_open_folder", ID_FILE_LIBRARY_OPEN_FOLDER),
@@ -2796,7 +2805,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("format.apply_style", ID_FORMAT_STYLES_APPLY), ("format.bullets", ID_FORMAT_BULLETS_NUMBERING),
     ("format.text_color", ID_FORMAT_TEXT_COLOR), ("format.highlight", ID_FORMAT_HIGHLIGHT),
     ("format.borders", ID_FORMAT_BORDERS_SHADING), ("format.tabs", ID_FORMAT_TABS),
-    ("format.language", ID_FORMAT_LANGUAGE), ("format.describe_image", ID_FORMAT_DESCRIBE_IMAGE), ("format.describe_all_images", ID_FORMAT_DESCRIBE_ALL_IMAGES), ("format.detect_languages", ID_FORMAT_DETECT_LANGUAGES),
+    ("format.language", ID_FORMAT_LANGUAGE), ("format.describe_image", ID_FORMAT_DESCRIBE_IMAGE), ("format.picture_properties", ID_FORMAT_PICTURE_PROPERTIES), ("format.describe_all_images", ID_FORMAT_DESCRIBE_ALL_IMAGES), ("format.detect_languages", ID_FORMAT_DETECT_LANGUAGES),
     ("format.case.upper", ID_FORMAT_CASE_UPPER), ("format.case.lower", ID_FORMAT_CASE_LOWER),
     ("format.case.title", ID_FORMAT_CASE_TITLE), ("format.case.sentence", ID_FORMAT_CASE_SENTENCE),
     ("format.case.toggle", ID_FORMAT_CASE_TOGGLE),
@@ -2840,7 +2849,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("tools.preferences", ID_TOOLS_PREFERENCES), ("tools.sort_lines", ID_TOOLS_SORT_LINES),
     ("tools.clips_insert", ID_TOOLS_CLIPS_INSERT), ("tools.clips_manage", ID_TOOLS_CLIPS_MANAGE),
     ("tools.ai_assistant", ID_TOOLS_AI_ASSISTANT), ("tools.plugin_manager", ID_TOOLS_PLUGIN_MANAGER),
-    ("tools.detect_speakers", ID_TOOLS_DETECT_SPEAKERS),
+    ("tools.detect_speakers", ID_TOOLS_DETECT_SPEAKERS), ("tools.check_ai_description", ID_TOOLS_CHECK_AI),
 
     ("review.comment_insert", ID_REVIEW_INSERT_COMMENT), ("review.comment_next", ID_REVIEW_NEXT_COMMENT),
     ("review.comment_prev", ID_REVIEW_PREV_COMMENT), ("review.comment_list", ID_REVIEW_MANAGE_COMMENTS),
@@ -3150,6 +3159,7 @@ fn show_editor_context_menu(hwnd: HWND) {
             append_str(menu, ID_INSERT_EXPLORE_EQUATION, "E&xplore Equation");
             append_sep(menu);
         }
+        append_str(menu, ID_FORMAT_PICTURE_PROPERTIES, "Picture Propertie&s…");
         append_str(menu, ID_FORMAT_DESCRIBE_IMAGE, "Describe &Image with AI…");
         append_str(menu, ID_FORMAT_DESCRIBE_ALL_IMAGES, "Describe All I&mages with AI…");
         append_sep(menu);
@@ -3172,6 +3182,7 @@ fn show_editor_context_menu(hwnd: HWND) {
         append_popup(menu, char_style_menu(), "Cha&racter Style");
         if !has_image {
             let _ = EnableMenuItem(menu, ID_FORMAT_DESCRIBE_IMAGE as u32, MF_BYCOMMAND | MF_GRAYED);
+            let _ = EnableMenuItem(menu, ID_FORMAT_PICTURE_PROPERTIES as u32, MF_BYCOMMAND | MF_GRAYED);
         }
         if !has_selection {
             let _ = EnableMenuItem(menu, ID_EDIT_CUT as u32, MF_BYCOMMAND | MF_GRAYED);
@@ -3511,6 +3522,7 @@ fn run_app(
                 || dialogs::borders_shading::route_borders_shading_is_dialog_message(&msg)
                 || dialogs::styles::route_styles_is_dialog_message(&msg)
                 || dialogs::describe_image::route_describe_image_is_dialog_message(&msg)
+                || dialogs::picture_properties::route_picture_properties_is_dialog_message(&msg)
                 || dialogs::scan::route_scan_is_dialog_message(&msg)
                 || dialogs::split_convert::route_split_convert_is_dialog_message(&msg)
                 || dialogs::speaker_detect::route_speaker_detect_is_dialog_message(&msg)
@@ -5115,7 +5127,7 @@ fn editing_ids() -> &'static read_only::EditingIds {
             ID_FORMAT_BOLD, ID_FORMAT_ITALIC, ID_FORMAT_UNDERLINE, ID_FORMAT_SUPERSCRIPT, ID_FORMAT_SUBSCRIPT,
             ID_FORMAT_STRIKETHROUGH, ID_FORMAT_TEXT_COLOR, ID_FORMAT_HIGHLIGHT, ID_FORMAT_FONT_DIALOG,
             ID_FORMAT_PARAGRAPH_DIALOG, ID_FORMAT_BULLETS_NUMBERING, ID_FORMAT_BORDERS_SHADING, ID_FORMAT_TABS,
-            ID_FORMAT_LANGUAGE, ID_FORMAT_DESCRIBE_IMAGE, ID_FORMAT_DESCRIBE_ALL_IMAGES, ID_FORMAT_DETECT_LANGUAGES,
+            ID_FORMAT_LANGUAGE, ID_FORMAT_DESCRIBE_IMAGE, ID_FORMAT_PICTURE_PROPERTIES, ID_FORMAT_DESCRIBE_ALL_IMAGES, ID_FORMAT_DETECT_LANGUAGES,
             ID_FORMAT_CASE_UPPER, ID_FORMAT_CASE_LOWER, ID_FORMAT_CASE_TITLE, ID_FORMAT_CASE_SENTENCE,
             ID_FORMAT_CASE_TOGGLE, ID_FORMAT_STYLES_APPLY, ID_FORMAT_STYLE_NORMAL, ID_FORMAT_STYLE_H1,
             ID_FORMAT_STYLE_H2, ID_FORMAT_STYLE_H3, ID_FORMAT_STYLE_H4, ID_FORMAT_STYLE_H5, ID_FORMAT_STYLE_H6,
@@ -7013,6 +7025,10 @@ struct SaveDone {
 /// logic can fix, but ALL formats now go through this same background path
 /// so none of them can freeze the UI regardless of document size.
 const WM_APP_SAVE_DONE: u32 = 0x800C;
+/// Check AI Description has its answer.
+pub(crate) const WM_AI_CHECK_DONE: u32 = 0x80B5;
+/// Export as PDF has finished.
+pub(crate) const WM_PDF_EXPORT_DONE: u32 = 0x80B6;
 
 /// Page OCR (Scan > OCR Current Page / All Pages) finished on its worker
 /// thread; results are in `PENDING_PAGE_OCR`.
@@ -7040,6 +7056,10 @@ pub(crate) fn ocr_page_images(hwnd: HWND, all: bool) -> bool {
         .collect();
     if jobs.is_empty() {
         return false;
+    }
+    let service = preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.ocr_engine")).and_then(|e| send_review::ocr_service(&scanner::OcrEngine::from_str(&e)));
+    if !send_review::confirm(hwnd, &format!("the picture of {} page(s)", jobs.len()), vec![service]) {
+        return true;
     }
     if PAGE_OCR_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         announce_for_screen_reader("OCR is already running.".to_string());
@@ -8678,6 +8698,10 @@ fn do_ocr_only(hwnd: HWND) {
         (scanner::OcrEngine::Windows, "en".to_string())
     };
 
+    if !send_review::confirm(hwnd, "the picture at the cursor", vec![send_review::ocr_service(&engine)]) {
+        return;
+    }
+
     // Run OCR in a background thread (blocking call)
     let image_bytes = image.bytes.clone();
     let hwnd_raw = hwnd.0 as usize;
@@ -9896,6 +9920,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FILE_OPEN => do_file_open(hwnd),
         ID_FILE_SAVE => do_file_save(hwnd),
         ID_FILE_SAVE_AS => do_file_save_as(hwnd),
+        ID_FILE_EXPORT_PDF => export_pdf::start(hwnd),
 
         ID_EDIT_READ_ONLY => toggle_read_only(),
         ID_EDIT_FIND => dialogs::find_replace::show_find_replace_dialog(hwnd, false),
@@ -9988,6 +10013,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         ID_TOOLS_WORD_COUNT => dialogs::word_count::show_word_count_dialog(hwnd),
         ID_TOOLS_SORT_LINES => dialogs::sort_lines::show_sort_lines_dialog(hwnd),
+        ID_TOOLS_CHECK_AI => check_ai::start(hwnd),
         ID_TOOLS_DETECT_SPEAKERS => dialogs::speaker_detect::show_detect_speakers_dialog(hwnd),
         ID_TOOLS_SCANNER_DIAGNOSTICS => dialogs::scanner_diagnostics::show_scanner_diagnostics_dialog(hwnd),
 
@@ -10093,6 +10119,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             announce_for_screen_reader("Character style removed".to_string());
         }
         ID_FORMAT_DESCRIBE_IMAGE => dialogs::describe_image::show_describe_image_dialog(hwnd),
+        ID_FORMAT_PICTURE_PROPERTIES => dialogs::picture_properties::show_picture_properties_dialog(hwnd),
         ID_FORMAT_DESCRIBE_ALL_IMAGES => dialogs::describe_all_images::show_describe_all_images_dialog(hwnd),
         ID_FORMAT_DETECT_LANGUAGES => dialogs::detect_language::show_detect_language_dialog(hwnd),
 
@@ -12149,6 +12176,14 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
             }
             WM_APP_INSERT_FILE_DONE => {
                 finish_insert_file(hwnd);
+                LRESULT(0)
+            }
+            WM_PDF_EXPORT_DONE => {
+                export_pdf::finished(hwnd);
+                LRESULT(0)
+            }
+            WM_AI_CHECK_DONE => {
+                check_ai::finished(hwnd);
                 LRESULT(0)
             }
             WM_APP_PAGE_OCR_DONE => {

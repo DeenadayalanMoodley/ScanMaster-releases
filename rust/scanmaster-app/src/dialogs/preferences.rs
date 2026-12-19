@@ -159,6 +159,7 @@ pub(crate) const PREF_ID_AI_PROVIDER: i32 = 4522;
 pub(crate) const PREF_ID_AI_MODEL: i32 = 4524;
 pub(crate) const PREF_ID_AI_REFRESH: i32 = 4526;
 pub(crate) const PREF_ID_AI_PROOFREAD: i32 = 4527;
+const PREF_ID_AI_CONFIRM_SEND: i32 = 4486;
 pub(crate) const PREF_ID_AI_LAYOUT: i32 = 4528;
 pub(crate) const PREF_ID_AI_DESCRIBE: i32 = 4529;
 pub(crate) const PREF_ID_AI_PROMPT_TEXT: i32 = 4517;
@@ -275,7 +276,7 @@ const PAGE_IDS: &[&[i32]] = &[
     super::api_keys_page::PAGE_IDS,
     // AI
     &[4747, PREF_ID_AI_ENABLED, 4748, PREF_ID_AI_PROVIDER, 4749, 4750, PREF_ID_AI_MODEL,
-      PREF_ID_AI_REFRESH, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE,
+      PREF_ID_AI_REFRESH, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE, PREF_ID_AI_CONFIRM_SEND,
       super::ai_tasks_page::ID_JOB_LABEL, super::ai_tasks_page::ID_JOB, super::ai_tasks_page::ID_PROVIDER_LABEL, super::ai_tasks_page::ID_PROVIDER,
       super::ai_tasks_page::ID_MODEL_LABEL, super::ai_tasks_page::ID_MODEL, super::ai_tasks_page::ID_REFRESH, super::ai_tasks_page::ID_STATUS,
       PREF_ID_AI_PROMPT_RESET, 4913, PREF_ID_AI_PROMPT_TEXT,
@@ -710,6 +711,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &button_class, "Proofread &OCR by default", framework::CHECKBOX_STYLE, x, y+194, 220, 20, PREF_ID_AI_PROOFREAD);
     framework::control(hwnd, instance, &button_class, "Preserve &layout by default", framework::CHECKBOX_STYLE, x, y+194, 220, 20, PREF_ID_AI_LAYOUT);
     framework::control(hwnd, instance, &button_class, "&Describe images by default", framework::CHECKBOX_STYLE, x, y+194, 220, 20, PREF_ID_AI_DESCRIBE);
+    framework::control(hwnd, instance, &button_class, "Ask &before sending pictures online", framework::CHECKBOX_STYLE, x+240, y+194, 230, 20, PREF_ID_AI_CONFIRM_SEND);
     // The instructions sent to the AI for the job (were only changeable by editing the settings database).
     framework::control(hwnd, instance, &static_class, "Instructions for this job (&text):", 0, x, y+220, 250, 18, 4913);
     framework::control(hwnd, instance, &button_class, "Reset to defa&ult", framework::PUSHBUTTON_STYLE, x+260, y+216, 110, 22, PREF_ID_AI_PROMPT_RESET);
@@ -1039,6 +1041,7 @@ fn load_all_settings(hwnd: HWND) {
     let saved_model = db.get_setting(&format!("prefs.ai_model_{saved_provider_key}")).filter(|m| !m.is_empty()).or_else(|| db.get_setting("prefs.ai_model"));
     set_text(hwnd, PREF_ID_AI_MODEL, &saved_model.unwrap_or_default());
     set_check(hwnd, PREF_ID_AI_PROOFREAD, db.get_setting_bool("prefs.ai_proofread_ocr_default", false));
+    set_check(hwnd, PREF_ID_AI_CONFIRM_SEND, db.get_setting_bool(crate::send_review::SETTING, true));
     set_check(hwnd, PREF_ID_AI_LAYOUT, db.get_setting_bool("prefs.ai_preserve_layout_default", false));
     set_check(hwnd, PREF_ID_AI_DESCRIBE, db.get_setting_bool("prefs.ai_describe_images_default", false));
     let prompts: Vec<String> = ai_prompts()
@@ -1197,6 +1200,7 @@ fn save_all_settings(hwnd: HWND) {
         let _ = db.set_setting(&format!("prefs.ai_model_{ai_provider_key}"), &ai_model);
     }
     let _ = db.set_setting_bool("prefs.ai_proofread_ocr_default", get_check(hwnd, PREF_ID_AI_PROOFREAD));
+    let _ = db.set_setting_bool(crate::send_review::SETTING, get_check(hwnd, PREF_ID_AI_CONFIRM_SEND));
     let _ = db.set_setting_bool("prefs.ai_preserve_layout_default", get_check(hwnd, PREF_ID_AI_LAYOUT));
     let _ = db.set_setting_bool("prefs.ai_describe_images_default", get_check(hwnd, PREF_ID_AI_DESCRIBE));
     stash_shown_prompt(hwnd);

@@ -510,6 +510,20 @@ fn do_import(hwnd: HWND) {
         }
     }
 
+    let recipients = vec![
+        match method {
+            Method::Mistral => Some("Mistral OCR".to_string()),
+            Method::Mathpix => Some("Mathpix".to_string()),
+            Method::Datalab => Some("Datalab".to_string()),
+            _ => None,
+        },
+        ai_opts.describe_images.then(|| crate::send_review::ai_for(crate::ai_tasks::AiTask::Describe)).flatten(),
+    ];
+    let what = format!("pictures of the pages of {}", path.file_name().and_then(|s| s.to_str()).unwrap_or("the PDF"));
+    if !crate::send_review::confirm(hwnd, &what, recipients) {
+        return;
+    }
+
     let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled.pdf").to_string();
     let fallback_title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
     let bytes = match read_unlocked(&path, Some(hwnd)) {

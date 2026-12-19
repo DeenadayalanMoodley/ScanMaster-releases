@@ -59,6 +59,7 @@ pub mod manage_bookmarks;
 pub mod batch_report;
 pub mod ocr_compare;
 pub mod page_info;
+pub mod picture_properties;
 pub mod ocr_language_manager;
 pub mod output_device;
 pub mod paragraph;

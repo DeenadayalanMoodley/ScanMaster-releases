@@ -287,6 +287,9 @@ pub struct Block {
     pub image_alt: Option<String>,
     pub image_width: Option<i32>,
     pub image_height: Option<i32>,
+    /// What the picture is for (`picture_purpose::Purpose::key`); `None` is informative.
+    #[serde(default)]
+    pub image_purpose: Option<String>,
 
     /// Table: rows\[row\]\[col\] = list of blocks (nested content). Matches
     /// C#'s `List<List<List<Block>>>` exactly - already correctly nested,
@@ -354,6 +357,7 @@ impl Default for Block {
             image_alt: None,
             image_width: None,
             image_height: None,
+            image_purpose: None,
             table_rows: None,
             table_header_rows: 0,
             table_cells: None,

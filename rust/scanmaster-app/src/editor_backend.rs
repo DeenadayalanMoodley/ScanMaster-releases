@@ -110,6 +110,91 @@ impl EditorHandle {
     }
 }
 
+use scanmaster_core::picture_purpose::{Purpose, DECORATIVE_LABEL};
+
+/// What a picture looks like, small: its size and a 32 by 32 copy. The editor hands a picture
+/// back re-encoded once it has drawn it, so its bytes are not the same picture to compare.
+#[derive(Clone, Debug)]
+struct Look {
+    size: (u32, u32),
+    small: Vec<u8>,
+}
+
+impl Look {
+    fn of(bytes: &[u8]) -> Look {
+        match image::load_from_memory(bytes) {
+            Ok(img) => Look {
+                size: (img.width(), img.height()),
+                small: img.resize_exact(32, 32, image::imageops::FilterType::Triangle).to_rgb8().into_raw(),
+            },
+            // A kind that can't be decoded is only ever handed back as it was.
+            Err(_) => Look { size: (0, 0), small: byte_hash(bytes).to_le_bytes().to_vec() },
+        }
+    }
+
+    /// The same picture, allowing for two decoders rounding a JPEG differently.
+    fn same(&self, other: &Look) -> bool {
+        if self.size != other.size || self.small.len() != other.small.len() {
+            return false;
+        }
+        if self.size == (0, 0) {
+            return self.small == other.small;
+        }
+        let diffs = self.small.iter().zip(&other.small).map(|(a, b)| u32::from(a.abs_diff(*b)));
+        let (total, worst) = diffs.fold((0, 0), |(t, w), d| (t + d, w.max(d)));
+        total <= self.small.len() as u32 && worst <= 12
+    }
+}
+
+fn byte_hash(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+/// Purposes of the pictures in one editor. Informative pictures are not listed.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct PurposeMap {
+    entries: Vec<(Look, Purpose)>,
+    /// `Look`s already worked out, by the hash of the bytes.
+    seen: std::collections::HashMap<u64, Look>,
+}
+
+impl PurposeMap {
+    fn look(&mut self, bytes: &[u8]) -> Look {
+        self.seen.entry(byte_hash(bytes)).or_insert_with(|| Look::of(bytes)).clone()
+    }
+    pub(crate) fn get(&mut self, bytes: &[u8]) -> Option<Purpose> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let look = self.look(bytes);
+        self.entries.iter().find(|(l, _)| l.same(&look)).map(|(_, p)| *p)
+    }
+    pub(crate) fn set(&mut self, bytes: &[u8], purpose: Purpose) {
+        let look = self.look(bytes);
+        self.entries.retain(|(l, _)| !l.same(&look));
+        if purpose != Purpose::Informative {
+            self.entries.push((look, purpose));
+        }
+    }
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.seen.clear();
+    }
+}
+
+/// The alternative text the editor holds for a picture: a decorative one has a label, so a
+/// screen reader says what it is.
+fn editor_alt(block: &scanmaster_core::Block) -> Option<&str> {
+    if scanmaster_core::picture_purpose::of(block) == Purpose::Decorative {
+        Some(DECORATIVE_LABEL)
+    } else {
+        block.image_alt.as_deref()
+    }
+}
+
 /// Trait forwarder for `Arc<QtEditor>` - lets `EditorHandle::Qt`
 /// return a Box<dyn EditorBackend> without an extra wrapper struct
 /// at every call site. Only compiled with the qt-editor feature.
@@ -156,6 +241,7 @@ impl EditorBackend for QtEditorRef {
     fn focus(&self) { self.0.focus() }
     fn is_dirty(&self) -> bool { self.0.is_dirty() }
     fn mark_dirty(&self) { self.0.mark_dirty() }
+    fn purpose_map(&self) -> Option<&std::sync::Mutex<PurposeMap>> { self.0.purpose_map() }
     fn mark_clean(&self) { self.0.mark_clean() }
     fn set_read_only(&self, on: bool) { self.0.set_read_only(on) }
     fn is_read_only(&self) -> bool { self.0.is_read_only() }
@@ -1371,6 +1457,69 @@ pub trait EditorBackend {
     fn mark_dirty(&self);
     fn mark_clean(&self);
 
+    // ---- what each picture is for (`scanmaster_core::picture_purpose`) ----
+    /// Purposes by picture fingerprint, kept beside the editor's own text (Qt only). The same
+    /// picture used twice has one purpose.
+    fn purpose_map(&self) -> Option<&std::sync::Mutex<PurposeMap>> { None }
+    fn picture_purpose_at(&self, position: i32) -> Purpose {
+        let Some(image) = self.image_at(position) else { return Purpose::Informative };
+        let kept = self.purpose_map().and_then(|m| m.lock().unwrap().get(&image.bytes));
+        match kept {
+            Some(p) => p,
+            None if image.alt_text.as_deref() == Some(DECORATIVE_LABEL) => Purpose::Decorative,
+            None => Purpose::Informative,
+        }
+    }
+    /// Sets the purpose and description of the picture at `position`; `false` if there is none
+    /// there or this editor can't keep purposes.
+    fn set_picture_purpose_at(&self, position: i32, purpose: Purpose, alt: &str) -> bool {
+        let Some(map) = self.purpose_map() else { return false };
+        let Some(image) = self.image_at(position) else { return false };
+        let alt = match purpose {
+            Purpose::Decorative => DECORATIVE_LABEL,
+            _ if alt.trim() == DECORATIVE_LABEL => "",
+            _ => alt.trim(),
+        };
+        if !self.set_image_alt_text_at(position, alt) {
+            return false;
+        }
+        map.lock().unwrap().set(&image.bytes, purpose);
+        self.mark_dirty();
+        true
+    }
+    /// Takes the purposes of the pictures in `pages`, forgetting earlier ones when `replace`.
+    fn remember_purposes(&self, pages: &[scanmaster_core::Page], image_data: Option<&std::collections::HashMap<String, Vec<u8>>>, replace: bool) {
+        let Some(map) = self.purpose_map() else { return };
+        let mut map = map.lock().unwrap();
+        if replace {
+            map.clear();
+        }
+        let Some(image_data) = image_data else { return };
+        let mut blocks: Vec<scanmaster_core::Block> = pages.iter().flat_map(|p| p.blocks.iter().cloned()).collect();
+        scanmaster_core::picture_purpose::for_each_picture(&mut blocks, &mut |b| {
+            let purpose = scanmaster_core::picture_purpose::of(b);
+            if purpose != Purpose::Informative {
+                if let Some(bytes) = b.image_path.as_ref().and_then(|k| image_data.get(k)) {
+                    map.set(bytes, purpose);
+                }
+            }
+        });
+    }
+    /// Puts the purposes back on the picture blocks of a document read from the editor.
+    fn apply_purposes(&self, doc: &mut scanmaster_core::Document, images: &std::collections::HashMap<String, Vec<u8>>) {
+        let mut kept = self.purpose_map().map(|m| m.lock().unwrap().clone()).unwrap_or_default();
+        for page in &mut doc.pages {
+            scanmaster_core::picture_purpose::for_each_picture(&mut page.blocks, &mut |b| {
+                let known = b.image_path.as_ref().and_then(|k| images.get(k)).and_then(|bytes| kept.get(bytes));
+                // A decorative picture pasted from another document brings only its label.
+                let known = known.or_else(|| (b.image_alt.as_deref() == Some(DECORATIVE_LABEL)).then_some(Purpose::Decorative));
+                if let Some(purpose) = known {
+                    scanmaster_core::picture_purpose::set(b, purpose);
+                }
+            });
+        }
+    }
+
     // ---- read-only + selected text ----
     fn set_read_only(&self, on: bool);
     fn is_read_only(&self) -> bool;
@@ -1496,7 +1645,9 @@ pub trait EditorBackend {
         // headings walk below is the fallback, and on its own it silently
         // dropped all of that on every save.
         if let Some(html) = self.structured_html() {
-            return document_from_structured_html(&html, |pos| self.image_at(pos));
+            let (mut doc, images) = document_from_structured_html(&html, |pos| self.image_at(pos));
+            self.apply_purposes(&mut doc, &images);
+            return (doc, images);
         }
         use scanmaster_core::{Block, BlockType, Document, Page, Run};
         const EMBEDDED_OBJECT: char = '\u{FFFC}';
@@ -1879,12 +2030,13 @@ pub trait EditorBackend {
         image_data: Option<&std::collections::HashMap<String, Vec<u8>>>,
     ) -> bool {
         const BLOCKS_PER_CHUNK: usize = 1500;
+        self.remember_purposes(pages, image_data, true);
         let (chunks, images) = build_html_chunks(pages, image_data, BLOCKS_PER_CHUNK);
         let load_images: Vec<LoadImage<'_>> = images
             .iter()
             .map(|(block, bytes)| LoadImage {
                 bytes: *bytes,
-                alt: block.image_alt.as_deref(),
+                alt: editor_alt(block),
                 width: block.image_width.unwrap_or(0),
                 height: block.image_height.unwrap_or(0),
             })
@@ -1907,6 +2059,7 @@ pub trait EditorBackend {
         image_data: Option<&std::collections::HashMap<String, Vec<u8>>>,
     ) {
         const IMAGE_PLACEHOLDER: char = '\u{FFFC}';
+        self.remember_purposes(pages, image_data, true);
         let (chunks, images) = build_html_chunks(pages, image_data, usize::MAX);
         let html = chunks.concat();
 
@@ -1914,7 +2067,7 @@ pub trait EditorBackend {
             .iter()
             .map(|(block, bytes)| LoadImage {
                 bytes: *bytes,
-                alt: block.image_alt.as_deref(),
+                alt: editor_alt(block),
                 width: block.image_width.unwrap_or(0),
                 height: block.image_height.unwrap_or(0),
             })
@@ -1938,7 +2091,7 @@ pub trait EditorBackend {
                         self.replace_range(SelectionRange { start: at, end: at + 1 }, "");
                         self.set_selection(SelectionRange { start: at, end: at });
                         self.insert_image_at_caret(
-                            bytes, block.image_alt.as_deref(), block.image_width, block.image_height,
+                            bytes, editor_alt(block), block.image_width, block.image_height,
                         );
                     }
                 }
@@ -2104,12 +2257,13 @@ pub trait EditorBackend {
 #[cfg(feature = "qt-editor")]
 pub struct QtEditor {
     inner: scanmaster_qt_host::Editor,
+    purposes: std::sync::Mutex<PurposeMap>,
 }
 
 #[cfg(feature = "qt-editor")]
 impl QtEditor {
     pub fn new(inner: scanmaster_qt_host::Editor) -> Self {
-        Self { inner }
+        Self { inner, purposes: Default::default() }
     }
     pub fn inner(&self) -> &scanmaster_qt_host::Editor { &self.inner }
 }
@@ -2302,13 +2456,15 @@ impl EditorBackend for QtEditor {
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
         self.inner.set_image_alt_text_at(position, alt_text)
     }
+    fn purpose_map(&self) -> Option<&std::sync::Mutex<PurposeMap>> { Some(&self.purposes) }
     fn insert_document_at_caret(&self, pages: &[scanmaster_core::Page], image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) -> bool {
+        self.remember_purposes(pages, image_data, false);
         let (chunks, images) = build_html_chunks(pages, image_data, usize::MAX);
         let imgs: Vec<scanmaster_qt_host::LoadImage<'_>> = images
             .iter()
             .map(|(block, bytes)| scanmaster_qt_host::LoadImage {
                 bytes,
-                alt: block.image_alt.as_deref(),
+                alt: editor_alt(block),
                 width: block.image_width.unwrap_or(0),
                 height: block.image_height.unwrap_or(0),
             })
@@ -2611,6 +2767,25 @@ mod html_chunk_tests {
 
     fn para(text: &str, bold: bool) -> Block {
         Block { runs: vec![Run { text: text.into(), bold, ..Default::default() }], ..Default::default() }
+    }
+
+    #[test]
+    fn a_picture_keeps_its_purpose_when_the_editor_reencodes_it() {
+        use super::{Purpose, PurposeMap};
+        let encode = |img: &image::DynamicImage, format| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, format).unwrap();
+            out.into_inner()
+        };
+        let picture = |shift: u32| image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(300, 200, |x, y| image::Rgb([((x + shift) % 256) as u8, y as u8, 90])));
+        let jpeg = encode(&picture(0), image::ImageFormat::Jpeg);
+        let png = encode(&image::load_from_memory(&jpeg).unwrap(), image::ImageFormat::Png);
+        let mut map = PurposeMap::default();
+        map.set(&jpeg, Purpose::Decorative);
+        assert_eq!(map.get(&png), Some(Purpose::Decorative));
+        assert_eq!(map.get(&encode(&picture(100), image::ImageFormat::Png)), None);
+        map.set(&png, Purpose::Informative);
+        assert_eq!(map.get(&jpeg), None);
     }
 
     #[test]

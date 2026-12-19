@@ -205,6 +205,7 @@ thread_local! {
 }
 
 pub(crate) fn show_camera_capture_dialog(hwnd_owner: HWND) {
+    AGREED.with(|a| a.borrow_mut().clear());
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     PAGES_ADDED.with(|c| c.set(0));
@@ -540,9 +541,43 @@ fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
 }
 
+thread_local! {
+    /// What was agreed to be sent since the window opened.
+    static AGREED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Asks once each time the window is opened (and again if the choices change) before photos go online.
+fn send_allowed(hwnd: HWND) -> bool {
+    if !get_checked(hwnd, CC_ID_OCR_CHECK) {
+        return true;
+    }
+    let engine = match selected_engine(hwnd) {
+        Some(Engine::Mistral) => Some("Mistral OCR".to_string()),
+        Some(Engine::Mathpix) => Some("Mathpix".to_string()),
+        Some(Engine::Datalab) => Some("Datalab".to_string()),
+        Some(Engine::Ai) => crate::send_review::ai_for(crate::ai_tasks::AiTask::Ocr),
+        _ => None,
+    };
+    let described = get_checked(hwnd, CC_ID_DESCRIBE_CHECK).then(|| crate::send_review::ai_for(crate::ai_tasks::AiTask::Describe)).flatten();
+    let key = format!("{engine:?}{described:?}");
+    if AGREED.with(|a| *a.borrow() == key) {
+        return true;
+    }
+    let yes = crate::send_review::confirm(hwnd, "each photo you take with this window", vec![engine, described]);
+    if yes {
+        AGREED.with(|a| *a.borrow_mut() = key);
+    }
+    yes
+}
+
 /// Takes the photo now, with the shutter sound, and sends it off to be cut to the page, turned upright, read and added as a page.
 fn take_picture(hwnd: HWND, automatic: bool) {
     if !ensure_session(hwnd) {
+        return;
+    }
+    if !send_allowed(hwnd) {
+        // So the automatic capture does not ask again for the same page.
+        WATCHER.with(|w| w.borrow_mut().photo_taken());
         return;
     }
     // The sound comes first, so it is heard as the picture is taken.

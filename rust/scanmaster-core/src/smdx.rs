@@ -436,6 +436,7 @@ fn write_block<W: std::io::Write>(writer: &mut Writer<W>, b: &Block) -> std::io:
         push_str_opt(&mut attrs, "image-alt", &b.image_alt);
         push_int_opt(&mut attrs, "image-width", b.image_width);
         push_int_opt(&mut attrs, "image-height", b.image_height);
+        push_str_opt(&mut attrs, "image-purpose", &b.image_purpose);
     }
 
     if b.block_kind == BlockType::Break {
@@ -826,6 +827,7 @@ fn parse_block(e: &XmlNode) -> Option<Block> {
         image_alt: e.attr("image-alt").map(str::to_string),
         image_width: attr_int_opt(e, "image-width"),
         image_height: attr_int_opt(e, "image-height"),
+        image_purpose: e.attr("image-purpose").map(str::to_string),
         table_rows,
         table_header_rows: attr_int(e, "header-rows", 0),
         table_cells,

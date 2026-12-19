@@ -330,7 +330,8 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
                     blocks.push(Block {
                         block_kind: BlockType::Image,
                         image_path: Some(key),
-                        image_alt: pic.alt,
+                        image_alt: if pic.decorative { Some(String::new()) } else { pic.alt },
+                        image_purpose: pic.decorative.then(|| "decorative".to_string()),
                         image_width: pic.size.map(|s| s.0),
                         image_height: pic.size.map(|s| s.1),
                         ..Default::default()
@@ -550,6 +551,7 @@ fn image_relationships(rels_root: &XmlNode) -> HashMap<String, String> {
 struct DocxPicture {
     rel_id: String,
     alt: Option<String>,
+    decorative: bool,
     /// Pixels (96 dpi) from the drawing's extent.
     size: Option<(i32, i32)>,
 }
@@ -579,6 +581,9 @@ fn paragraph_images(p: &XmlNode) -> Vec<DocxPicture> {
             .first()
             .and_then(|pr| pr.attr("descr").filter(|a| !a.trim().is_empty()).or(pr.attr("title").filter(|a| !a.trim().is_empty())))
             .map(|a| a.trim().to_string());
+        let mut marks = Vec::new();
+        find(d, "decorative", &mut marks);
+        let decorative = marks.iter().any(|m| matches!(m.attr("val"), Some("1" | "true")));
         let mut extents = Vec::new();
         find(d, "extent", &mut extents);
         const EMU_PER_PX: i64 = 9525;
@@ -587,7 +592,7 @@ fn paragraph_images(p: &XmlNode) -> Vec<DocxPicture> {
             let cy: i64 = e.attr("cy")?.parse().ok()?;
             (cx > 0 && cy > 0).then(|| ((cx / EMU_PER_PX) as i32, (cy / EMU_PER_PX) as i32))
         });
-        out.push(DocxPicture { rel_id: rel_id.to_string(), alt, size });
+        out.push(DocxPicture { rel_id: rel_id.to_string(), alt, size, decorative });
     }
     let mut picts = Vec::new();
     find(p, "pict", &mut picts);
@@ -596,7 +601,7 @@ fn paragraph_images(p: &XmlNode) -> Vec<DocxPicture> {
         find(pict, "imagedata", &mut data);
         if let Some(rel_id) = data.first().and_then(|d| d.attr("r:id")) {
             let alt = data.first().and_then(|d| d.attr("o:title")).filter(|a| !a.trim().is_empty()).map(str::to_string);
-            out.push(DocxPicture { rel_id: rel_id.to_string(), alt, size: None });
+            out.push(DocxPicture { rel_id: rel_id.to_string(), alt, size: None, decorative: false });
         }
     }
     out
@@ -992,8 +997,13 @@ fn write_picture<W: std::io::Write>(writer: &mut Writer<W>, block: &Block) -> st
     let (cx, cy) = (i64::from(w_px.max(1)) * 9525, i64::from(h_px.max(1)) * 9525);
     let n = WRITE_MEDIA.with(|m| m.borrow().used.iter().position(|p| p.rid == rid).unwrap_or(0) + 1);
     let alt = esc_xml(block.image_alt.as_deref().unwrap_or(""));
+    let decorative = if crate::picture_purpose::of(block) == crate::picture_purpose::Purpose::Decorative {
+        r#"<a:extLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>"#
+    } else {
+        ""
+    };
     let xml = format!(
-        r#"<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{n}" name="Picture {n}" descr="{alt}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{n}" name="image{n}" descr="{alt}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        r#"<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{n}" name="Picture {n}" descr="{alt}">{decorative}</wp:docPr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{n}" name="image{n}" descr="{alt}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
     );
     writer.get_mut().write_all(xml.as_bytes())?;
     Ok(true)
@@ -2910,6 +2920,20 @@ mod tests {
             zip.finish().unwrap();
         }
         buf.into_inner()
+    }
+
+    #[test]
+    fn a_decorative_picture_stays_decorative_in_word() {
+        let mut doc = Document::default();
+        let mut picture = Block { block_kind: BlockType::Image, image_path: Some("images/a.png".into()), ..Default::default() };
+        crate::picture_purpose::set(&mut picture, crate::picture_purpose::Purpose::Decorative);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        doc.image_data.insert("images/a.png".into(), png.into_inner());
+        doc.pages.push(crate::dom::Page { number: 1, blocks: vec![picture], ..Default::default() });
+        let back = read_docx(&write_docx(&doc).unwrap(), "t").unwrap();
+        let block = back.pages.iter().flat_map(|p| &p.blocks).find(|b| b.block_kind == BlockType::Image).unwrap();
+        assert_eq!((block.image_alt.as_deref(), block.image_purpose.as_deref()), (Some(""), Some("decorative")));
     }
 
     #[test]

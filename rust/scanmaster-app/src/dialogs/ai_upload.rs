@@ -439,6 +439,20 @@ fn do_upload(hwnd: HWND) {
         _ => None,
     };
 
+    // A PDF or a picture goes as pictures of its pages (or as the file itself).
+    if !matches!(ai_upload::file_kind(&path), ai_upload::FileKind::Other) {
+        let recipient = match &target {
+            Target::Ai { provider, model } => crate::ai_describe::Configured::for_provider(provider, model).ok().and_then(|c| crate::send_review::ai(&c)),
+            Target::MistralOcr => Some("Mistral OCR".to_string()),
+            Target::Mathpix => Some("Mathpix".to_string()),
+            Target::Datalab => Some("Datalab".to_string()),
+            Target::Docling => None,
+        };
+        let what = format!("the file {}", path.file_name().and_then(|n| n.to_str()).unwrap_or("chosen"));
+        if !crate::send_review::confirm(hwnd, &what, vec![recipient]) {
+            return;
+        }
+    }
     let owner = OWNER.with(Cell::get).unwrap_or(hwnd);
     framework::hide_dialog(hwnd);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();

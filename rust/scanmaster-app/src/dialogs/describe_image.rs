@@ -213,8 +213,15 @@ fn do_describe(hwnd: HWND) {
     let length = chosen_length(hwnd);
     save_setting("prefs.describe_image_type", &chosen_type);
     save_setting("prefs.describe_image_length", if length == Length::Long { "long" } else { "short" });
-    let extra = get_text(hwnd, DI_ID_PROMPT_BOX);
+    let purpose = crate::with_active_editor(|editor| editor.picture_purpose_at(editor.selection().start)).unwrap_or_default();
+    if purpose == scanmaster_core::picture_purpose::Purpose::Decorative {
+        return fail(hwnd, "This picture is marked as decorative, so it needs no description. Change that in Format, Picture Properties.");
+    }
+    let extra = format!("{}\n{}", purpose.prompt_hint(), get_text(hwnd, DI_ID_PROMPT_BOX)).trim().to_string();
 
+    if !crate::send_review::confirm(hwnd, "the picture at the cursor", vec![crate::send_review::ai(&configured)]) {
+        return set_status(hwnd, "Nothing was sent.");
+    }
     if DI_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return fail(hwnd, "Still waiting for the previous description.");
     }

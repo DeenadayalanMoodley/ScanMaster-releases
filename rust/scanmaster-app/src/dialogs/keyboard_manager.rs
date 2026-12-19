@@ -62,6 +62,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("file.open", "Ctrl+O", "Open document", "File"),
     ("file.save", "Ctrl+S", "Save", "File"),
     ("file.save_as", "F12", "Save As", "File"),
+    ("file.export_pdf", "", "Export as PDF", "File"),
     ("file.close_tab", "Ctrl+W", "Close tab", "File"),
     ("file.print", "Ctrl+P", "Print", "File"),
     ("file.print_preview", "", "Print preview", "File"),
@@ -258,6 +259,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("tools.thesaurus", "", "Thesaurus", "Tools"),
     ("format.describe_image", "", "Describe image with AI", "Format"),
     ("format.describe_all_images", "", "Describe all images with AI", "Format"),
+    ("format.picture_properties", "", "Picture properties", "Format"),
     ("tools.autocorrect", "", "Autocorrect settings", "Tools"),
     ("tools.autocorrect_add", "Ctrl+Space", "Add autocorrect entry for word at caret", "Tools"),
     ("tools.keyboard_manager", "Ctrl+Alt+K", "Keyboard manager", "Tools"),
@@ -265,6 +267,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("tools.preferences", "", "Preferences", "Tools"),
     ("tools.sort_lines", "", "Sort lines", "Tools"),
     ("tools.detect_speakers", "", "Detect speakers with AI", "Tools"),
+    ("tools.check_ai_description", "", "Check AI description", "Tools"),
     // Review
     ("review.comment_insert", "Ctrl+Alt+M", "Insert comment", "Review"),
     ("review.comment_next", "", "Next comment", "Review"),

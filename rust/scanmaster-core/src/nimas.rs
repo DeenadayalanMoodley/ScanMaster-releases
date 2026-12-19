@@ -174,7 +174,7 @@ pub fn warnings(doc: &Document) -> Vec<String> {
             None if !is_svg(bytes) => out.push(format!("The resolution of a picture on page {page} is not recorded; NIMAS asks for 300 dots per inch.")),
             _ => {}
         }
-        if html::image_alt_for_export(b).trim().is_empty() {
+        if html::image_alt_for_export(b).trim().is_empty() && crate::picture_purpose::of(b) != crate::picture_purpose::Purpose::Decorative {
             out.push(format!("A picture on page {page} has no alternative text."));
         }
     }

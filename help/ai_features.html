@@ -36,6 +36,9 @@
 <li><a href="#proofread-ocr-text-with-ai">Proofread OCR text with AI</a></li>
 <li><a href="#describe-an-image-with-ai">Describe an image with AI</a></li>
 <li><a href="#describe-all-images-in-a-document">Describe all images in a document</a></li>
+<li><a href="#what-a-picture-is-for-picture-properties">What a picture is for (Picture Properties)</a></li>
+<li><a href="#check-ai-description">Check AI Description</a></li>
+<li><a href="#you-are-asked-before-a-picture-is-sent">You are asked before a picture is sent</a></li>
 <li><a href="#detect-speakers-tools-detect-speakers-with-ai">Detect speakers (Tools › Detect Speakers with AI…)</a></li>
 <li><a href="#ai-assisted-dictionary-and-thesaurus">AI-assisted Dictionary and Thesaurus</a></li>
 <li><a href="#reading-scans-with-ai-and-cloud-ocr">Reading scans with AI, and cloud OCR</a></li>
@@ -185,6 +188,32 @@ page, pictures you pasted or inserted — not only scans and PDF imports.</p>
 is put in as soon as it arrives, and the status line counts them. <strong>Stop</strong> (or Escape) stops
 after the image being described and keeps the ones already done; a message says how many were described.
 You can keep working in the document meanwhile. With a local model this takes a few minutes per image.</p>
+
+<h2 id="what-a-picture-is-for-picture-properties">What a picture is for (Picture Properties)</h2>
+<p><strong>Format &rsaquo; Picture Properties…</strong> (also on the editor's right-click menu) says what the picture at the
+cursor is for, and edits its alternative text. Choose the <strong>Purpose</strong>:</p>
+<ul>
+  <li><em>Informative</em> (the usual one): the picture adds information, so describe it.</li>
+  <li><em>Decorative</em>: it adds nothing. The editor calls it "Decorative picture"; it is saved and exported with an
+      empty description (web pages, EPUB, Word, tagged PDF and DAISY skip it), the accessibility checker does not ask for
+      one, and the AI is not asked to describe it.</li>
+  <li><em>Functional</em>: it works as a button or link, so describe what it does.</li>
+  <li><em>Picture of text</em>: give the words in it.</li>
+  <li><em>Complex</em>: a chart, map or diagram, which needs a long description as well.</li>
+</ul>
+<p>The purpose is part of the AI's instructions when the picture is described. All five are kept in Scan Master and web
+page files; Word keeps the decorative mark. The same picture used twice in a document has one purpose.</p>
+
+<h2 id="check-ai-description">Check AI Description</h2>
+<p><strong>Tools &rsaquo; Check AI Description…</strong> sends a sample picture made by Scan Master (a red circle, a blue
+square and a green triangle) to the AI set for image descriptions, and says whether it passed, partly passed or failed,
+with its answer. Use it after choosing a model, to see that the model can see pictures.</p>
+
+<h2 id="you-are-asked-before-a-picture-is-sent">You are asked before a picture is sent</h2>
+<p>Before a picture or a page image goes to an online service or AI model, Scan Master says what will be sent and to whom,
+and asks. <strong>No</strong> is chosen to begin with. Models that run on your computer are not asked about. The camera asks
+once each time its window is opened. To stop the question, clear <strong>Ask before sending pictures online</strong> on
+the AI page of Preferences. Text sent to the AI Assistant and similar jobs is not part of this question.</p>
 
 <h2 id="detect-speakers-tools-detect-speakers-with-ai">Detect speakers (Tools › Detect Speakers with AI…)</h2>
 <p>For an audiobook, each character can be read in their own voice. <strong>Detect Speakers with AI</strong>

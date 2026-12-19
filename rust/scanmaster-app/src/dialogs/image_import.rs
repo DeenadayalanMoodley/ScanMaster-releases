@@ -362,6 +362,20 @@ fn do_open(hwnd: HWND) {
     };
     let label = path.file_name().and_then(|n| n.to_str()).unwrap_or("Picture").to_string();
     let title = path.file_stem().and_then(|n| n.to_str()).unwrap_or("Picture").to_string();
+    let described = ai.describe || mode == Mode::DescribeOnly || mode == Mode::Auto;
+    let recipients = vec![
+        match mode {
+            Mode::Mistral => Some("Mistral OCR".to_string()),
+            Mode::Mathpix => Some("Mathpix".to_string()),
+            Mode::Datalab => Some("Datalab".to_string()),
+            _ => None,
+        },
+        described.then(|| crate::send_review::ai_for(crate::ai_tasks::AiTask::Describe)).flatten(),
+    ];
+    let what = if mode == Mode::Auto && !ai.describe { "this picture (the AI gets it only if no text is found in it)" } else { "this picture" };
+    if !crate::send_review::confirm(hwnd, what, recipients) {
+        return;
+    }
     let owner = OWNER.with(|c| *c.borrow()).unwrap_or(hwnd);
     let owner_raw = owner.0 as usize;
     framework::hide_dialog(hwnd);

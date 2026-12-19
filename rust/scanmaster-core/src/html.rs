@@ -521,6 +521,16 @@ pub(crate) fn image_alt_for_export(b: &Block) -> &str {
     }
 }
 
+/// What a picture's purpose adds to its `<img>`: a decorative one is also marked as presentation.
+pub(crate) fn image_purpose_attrs(b: &Block) -> String {
+    use crate::picture_purpose::{of, Purpose};
+    match of(b) {
+        Purpose::Informative => String::new(),
+        Purpose::Decorative => " role=\"presentation\" data-purpose=\"decorative\"".to_string(),
+        other => format!(" data-purpose=\"{}\"", other.key()),
+    }
+}
+
 /// How many image blocks of `doc` have no description at all (decorative ones, `alt=""`, are not
 /// counted), tables included.
 pub fn count_undescribed_images(doc: &Document) -> usize {
@@ -573,7 +583,7 @@ pub(crate) fn append_block(out: &mut String, b: &Block) {
         BlockType::Image => {
             let alt = image_alt_for_export(b);
             match b.image_path.as_deref().filter(|s| !s.is_empty()) {
-                Some(src) => out.push_str(&format!("<p><img src=\"{}\" alt=\"{}\" /></p>\n", esc_attr(src), esc_attr(alt))),
+                Some(src) => out.push_str(&format!("<p><img src=\"{}\" alt=\"{}\"{} /></p>\n", esc_attr(src), esc_attr(alt), image_purpose_attrs(b))),
                 None if !alt.is_empty() => out.push_str(&format!("<p>[Image: {}]</p>\n", esc(alt))),
                 None => {}
             }
@@ -1017,6 +1027,12 @@ pub(crate) fn make_image_block(el: &HtmlNode) -> Block {
         // picture is decorative (Some("")); and the text this program writes for an undescribed
         // picture is not a description.
         image_alt: attr_of(el, "alt").filter(|a| *a != UNDESCRIBED_ALT).map(str::to_string),
+        // A plain `alt=""` is not enough: Markdown's `![](x)` has it too.
+        image_purpose: attr_of(el, "data-purpose")
+            .and_then(crate::picture_purpose::Purpose::from_key)
+            .or_else(|| matches!(attr_of(el, "role"), Some("presentation" | "none")).then_some(crate::picture_purpose::Purpose::Decorative))
+            .filter(|p| *p != crate::picture_purpose::Purpose::Informative)
+            .map(|p| p.key().to_string()),
         ..Default::default()
     }
 }
@@ -2682,6 +2698,17 @@ mod tests {
 
     /// Real gap this guards against: a picture nobody had described was written with `alt=""`,
     /// the way a decorative one is, so an informative picture was hidden from screen readers.
+    #[test]
+    fn a_picture_purpose_round_trips_through_a_web_page() {
+        let mut picture = Block { block_kind: BlockType::Image, image_path: Some("a.png".into()), ..Default::default() };
+        crate::picture_purpose::set(&mut picture, crate::picture_purpose::Purpose::Decorative);
+        let html = export_html(&doc_with_blocks(vec![picture]));
+        assert!(html.contains("alt=\"\" role=\"presentation\" data-purpose=\"decorative\""), "{html}");
+        let back = import_html(&html, "t");
+        let block = back.pages.iter().flat_map(|p| &p.blocks).find(|b| b.block_kind == BlockType::Image).unwrap();
+        assert_eq!((block.image_alt.as_deref(), block.image_purpose.as_deref()), (Some(""), Some("decorative")));
+    }
+
     #[test]
     fn an_undescribed_picture_is_not_passed_off_as_decorative() {
         let described = Block { block_kind: BlockType::Image, image_path: Some("a.png".into()), image_alt: Some("A cat".into()), ..Default::default() };
