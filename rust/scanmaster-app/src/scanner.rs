@@ -343,29 +343,6 @@ pub mod wia_consts {
 
     /// Connect timeout in milliseconds
     pub const CONNECT_TIMEOUT_MS: i32 = 20_000;
-
-    /// WIA error codes
-    pub const ERROR_GENERAL: u32 = 0x80210001;
-    pub const ERROR_PAPER_JAM: u32 = 0x80210003;
-    pub const ERROR_OFFLINE: u32 = 0x80210005;
-    pub const ERROR_BUSY: u32 = 0x80210006;
-    pub const ERROR_COVER_OPEN: u32 = 0x80210009;
-    pub const ERROR_WARMING_UP: u32 = 0x8021000C;
-    pub const ERROR_ADF_EMPTY: u32 = 0x80210016;
-}
-
-/// WIA error codes mapped to friendly messages
-pub fn wia_error_message(code: u32) -> &'static str {
-    match code {
-        wia_consts::ERROR_GENERAL => "General scanner error — power it off and on, then retry.",
-        wia_consts::ERROR_PAPER_JAM => "Paper jam detected — clear the jam and retry.",
-        wia_consts::ERROR_OFFLINE => "Device is offline — check power and network connection, then retry.",
-        wia_consts::ERROR_BUSY => "Scanner is busy — another application may be using it.",
-        wia_consts::ERROR_COVER_OPEN => "Scanner cover is open — close it and retry.",
-        wia_consts::ERROR_WARMING_UP => "Scanner is warming up — wait a moment and retry.",
-        wia_consts::ERROR_ADF_EMPTY => "ADF paper tray is empty.",
-        _ => "Unknown scanner error.",
-    }
 }
 
 // ============================================================================
@@ -619,6 +596,12 @@ pub fn enumerate_all(include_twain: bool) -> Vec<Box<dyn ScannerDevice>> {
     devices
 }
 
+/// What is said when a feeder batch fails part of the way through.
+pub(crate) fn stopped_after(count: usize, error: &str) -> String {
+    let (pages, kept) = if count == 1 { ("1 page".to_string(), "That page is kept.") } else { (format!("{count} pages"), "Those pages are kept.") };
+    format!("The scan failed after {pages}: {error} {kept}")
+}
+
 // ============================================================================
 // ScannerDevice trait
 // ============================================================================
@@ -638,10 +621,17 @@ pub trait ScannerDevice: Send + Sync {
     /// Scan a single page and return raw image bytes.
     fn scan_page(&self, options: &ScanOptions) -> Result<ScannedPage, String>;
 
+    /// Whether an error after at least one page only means the feeder has run out. A driver whose
+    /// words for that are not known (TWAIN) has every such error taken as the end.
+    fn is_feeder_end(&self, _error: &str) -> bool {
+        true
+    }
+
     /// Scans pages from the feeder until it is empty, `max_pages` are done or `cancel` is set,
     /// handing each page to `on_page`; returns how many were scanned. An error before the first
     /// page is an error; after it, the feeder running out (which a device reports as an error)
-    /// is the end. Devices that can do this in one job override it.
+    /// is the end, and anything else is a failure that says how many pages were kept.
+    /// Devices that can do this in one job override it.
     fn scan_pages(&self, options: &ScanOptions, max_pages: usize, cancel: &std::sync::atomic::AtomicBool, on_page: &mut dyn FnMut(ScannedPage)) -> Result<usize, String> {
         let mut count = 0;
         while count < max_pages && !cancel.load(std::sync::atomic::Ordering::SeqCst) {
@@ -651,7 +641,8 @@ pub trait ScannerDevice: Send + Sync {
                     count += 1;
                 }
                 Err(e) if count == 0 => return Err(e),
-                Err(_) => break,
+                Err(e) if self.is_feeder_end(&e) => break,
+                Err(e) => return Err(stopped_after(count, &e)),
             }
         }
         Ok(count)
@@ -680,6 +671,10 @@ impl WiaScanner {
 }
 
 impl ScannerDevice for WiaScanner {
+    fn is_feeder_end(&self, error: &str) -> bool {
+        error == scan_wia::FEEDER_EMPTY
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -729,8 +724,7 @@ impl ScannerDevice for WiaScanner {
             options.contrast,
             options.source == ScanSource::Feeder,
             options.duplex,
-        )
-        .map_err(|e| if e.contains("80210003") { "The document feeder is empty.".to_string() } else { e })?;
+        )?;
 
         Ok(ScannedPage {
             image_bytes: result.image_bytes,
@@ -928,6 +922,31 @@ mod live_scan_tests {
         let devices = get_devices(ScannerProtocol::WiaDefault);
         let dev = devices.first().expect("no WIA scanner found");
         println!("{}: {:?}", dev.name(), dev.get_supported_dpi());
+    }
+
+    /// Two pages and then an error: an empty WIA feeder is the end, anything else is a failure.
+    #[test]
+    fn a_batch_that_fails_part_of_the_way_is_not_called_complete() {
+        struct Feeder(std::sync::atomic::AtomicUsize, &'static str);
+        impl ScannerDevice for Feeder {
+            fn name(&self) -> &str { "test" }
+            fn protocol_name(&self) -> &str { "test" }
+            fn is_available(&self) -> bool { true }
+            fn test_connection(&self) -> Result<(bool, String), String> { Ok((true, String::new())) }
+            fn get_supported_dpi(&self) -> Result<Vec<i32>, String> { Ok(Vec::new()) }
+            fn is_feeder_end(&self, error: &str) -> bool { error == scan_wia::FEEDER_EMPTY }
+            fn scan_page(&self, _: &ScanOptions) -> Result<ScannedPage, String> {
+                if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                    Ok(ScannedPage { image_bytes: vec![1], ocr_text: String::new() })
+                } else {
+                    Err(self.1.to_string())
+                }
+            }
+        }
+        let run = |error| Feeder(Default::default(), error).scan_pages(&ScanOptions::default(), 10, &Default::default(), &mut |_| {});
+        assert_eq!(run(scan_wia::FEEDER_EMPTY), Ok(2));
+        let jam = scan_wia::error_words(0x8021_0002).unwrap();
+        assert_eq!(run(jam), Err(format!("The scan failed after 2 pages: {jam} Those pages are kept.")));
     }
 
     #[test]

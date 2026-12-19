@@ -745,6 +745,7 @@ fn run_scan_job(hwnd_raw: usize, job: ScanJob, cancel: &AtomicBool) {
             });
             match result {
                 Ok(n) => report_status(hwnd_raw, &format!("Feeder scan complete: {n} page(s).")),
+                Err(e) if count > 0 => report_status(hwnd_raw, &e),
                 Err(e) => report_status(hwnd_raw, &format!("Scan failed: {e}")),
             }
         }
@@ -957,7 +958,11 @@ fn on_scan_done(hwnd: HWND) {
         let status = LAST_STATUS.lock().unwrap().clone();
         if QUICK_SCAN.swap(false, Ordering::SeqCst) {
             let image = std::mem::take(&mut *QUICK_LAST_IMAGE.lock().unwrap());
-            let said = if page_added {
+            // A batch that failed part of the way through must not be hidden by "ready to read".
+            let failed = status.starts_with("The scan failed");
+            let said = if failed {
+                status
+            } else if page_added {
                 let number = crate::with_active_editor(|e| crate::page_manager::current_page_index(e).max(0) + 1).unwrap_or(1);
                 let codes = crate::barcodes::announcement(&image);
                 if codes.is_empty() { format!("Page {number} ready to read.") } else { format!("Page {number} ready to read. {codes}") }

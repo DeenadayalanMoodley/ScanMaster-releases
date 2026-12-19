@@ -33,8 +33,9 @@ use windows::core::{BSTR, GUID, PCWSTR};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, CLSIDFromProgID,
     COINIT_APARTMENTTHREADED, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET,
-    DISPPARAMS, IDispatch,
+    DISPPARAMS, EXCEPINFO, IDispatch,
 };
+use windows::Win32::Foundation::DISP_E_EXCEPTION;
 use windows::Win32::System::Variant::VARIANT;
 
 /// `DISPID_VALUE` - the default indexed/`Item` property WIA collections
@@ -144,7 +145,8 @@ fn invoke(
         cNamedArgs: 0,
     };
     let mut result = VARIANT::default();
-    unsafe {
+    let mut thrown = EXCEPINFO::default();
+    let outcome = unsafe {
         disp.Invoke(
             dispid,
             &GUID::zeroed(),
@@ -152,11 +154,17 @@ fn invoke(
             flags,
             &params,
             Some(&mut result),
+            Some(&mut thrown),
             None,
-            None,
-        )?;
+        )
+    };
+    match outcome {
+        Ok(()) => Ok(result),
+        // A WIA object reports its own error (paper jam, feeder empty) as an exception: the
+        // call itself only says "exception occurred", and the code is in the exception.
+        Err(e) if e.code() == DISP_E_EXCEPTION && thrown.scode != 0 => Err(windows::core::Error::from_hresult(windows::core::HRESULT(thrown.scode))),
+        Err(e) => Err(e),
     }
-    Ok(result)
 }
 
 /// Real, deliberate simplification of the general IDispatch late-binding
@@ -344,6 +352,25 @@ fn find_transfer_item(items: &IDispatch, depth: u32) -> Option<IDispatch> {
     None
 }
 
+pub const FEEDER_EMPTY: &str = "The document feeder is empty.";
+
+/// Windows' scanner error codes (WIA_ERROR_* in wiadef.h) in words.
+pub(crate) fn error_words(code: u32) -> Option<&'static str> {
+    Some(match code {
+        0x8021_0002 => "Paper is jammed in the scanner. Clear it and scan again.",
+        0x8021_0003 => FEEDER_EMPTY,
+        0x8021_0004 => "The scanner reported a paper problem. Check the feeder.",
+        0x8021_0005 => "The scanner is offline. Check its power and connection.",
+        0x8021_0006 => "The scanner is busy. Close other scanning programs and try again.",
+        0x8021_0007 => "The scanner is still warming up. Wait a moment and try again.",
+        0x8021_0008 => "The scanner needs attention. Check its own display.",
+        0x8021_000A => "The connection to the scanner was lost.",
+        0x8021_0015 => "Windows cannot find the scanner.",
+        0x8021_0016 => "The scanner cover is open.",
+        _ => return None,
+    })
+}
+
 /// WIA automation format GUID for PNG (wiaFormatPNG).
 const WIA_FORMAT_PNG: &str = "{B96B3CAF-0728-11D3-9D7B-0000F81EF32E}";
 
@@ -356,7 +383,7 @@ fn wia_transfer(item: &IDispatch) -> Result<Vec<u8>, String> {
     let transfer_id = dispid_for(item, "Transfer").map_err(|e| format!("WIA item has no Transfer method: {e}"))?;
     let mut args = [VARIANT::from(BSTR::from(WIA_FORMAT_PNG))];
     let image = invoke(item, transfer_id, DISPATCH_METHOD, &mut args)
-        .map_err(|e| format!("The scanner did not return a page (WIA Transfer failed: {e})"))?;
+        .map_err(|e| error_words(e.code().0 as u32).map(str::to_string).unwrap_or_else(|| format!("The scanner did not return a page (WIA Transfer failed: {e})")))?;
     let image = IDispatch::try_from(&image).map_err(|e| format!("WIA Transfer returned no image: {e}"))?;
 
     let path = std::env::temp_dir().join(format!(
@@ -498,6 +525,26 @@ pub fn test_connection(prog_id: &str, device_id: &str) -> Result<(bool, String),
 #[cfg(test)]
 mod live_tests {
     use super::*;
+
+    #[test]
+    fn scanner_error_codes_are_put_into_words() {
+        assert_eq!(error_words(0x8021_0003), Some(FEEDER_EMPTY));
+        assert!(error_words(0x8021_0002).unwrap().contains("jammed"));
+        assert!(error_words(0x8021_0016).unwrap().contains("cover"));
+        assert_eq!(error_words(0x8000_4005), None);
+    }
+
+    /// WIA's own exceptions must come back as their own code, not as "exception occurred".
+    /// Uses the WIA objects Windows ships with; no scanner is needed.
+    #[test]
+    fn a_wia_exception_keeps_its_own_code() {
+        ensure_com_initialized();
+        let clsid = prog_id_to_clsid("WIA.DeviceManager").expect("WIA is part of Windows");
+        let manager: IDispatch = unsafe { CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER) }.unwrap();
+        let infos = get_prop_dispatch(&manager, "DeviceInfos").unwrap();
+        let error = get_item_dispatch(&infos, 999).expect_err("there is no 999th scanner");
+        assert_ne!(error.code(), DISP_E_EXCEPTION, "{error}");
+    }
 
     /// Needs a WIA scanner: finds each one's scan item and reads its
     /// resolutions (no page is scanned). `cargo test -- --ignored live_wia`

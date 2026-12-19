@@ -322,6 +322,11 @@ fn parse_capabilities(xml: &str) -> EsclCapabilities {
 }
 
 fn parse_state(xml: &str) -> Option<String> {
+    element_text(xml, "State")
+}
+
+/// The text of the first element with this local name.
+fn element_text(xml: &str, wanted: &str) -> Option<String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut in_state = false;
@@ -331,7 +336,7 @@ fn parse_state(xml: &str) -> Option<String> {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
-                if local_name(&name) == "State" {
+                if local_name(&name) == wanted {
                     in_state = true;
                 }
             }
@@ -343,7 +348,7 @@ fn parse_state(xml: &str) -> Option<String> {
             }
             Ok(Event::End(e)) => {
                 let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
-                if local_name(&name) == "State" {
+                if local_name(&name) == wanted {
                     in_state = false;
                 }
             }
@@ -512,10 +517,13 @@ pub fn scan_page(base_url: &str, options: &EsclScanOptions) -> Result<EsclScanRe
 
 /// Scans from the feeder in ONE job: the pages come out of `NextDocument` one after another until
 /// the scanner answers 404 (no more). Stops early at `max_pages` or when `cancel` is set, and always
-/// deletes the job. An error before the first page is an error; after it, it is the end of the pages.
+/// deletes the job. An error before the first page is an error. After it, the scanner saying it has
+/// no more pages (or that the feeder is empty) is the end; a jam, an open cover or a lost
+/// connection is a failure that says how many pages were kept.
 pub fn scan_job_pages(base_url: &str, options: &EsclScanOptions, max_pages: usize, cancel: &std::sync::atomic::AtomicBool, on_page: &mut dyn FnMut(Vec<u8>)) -> Result<usize, String> {
     let job_uri = create_scan_job(base_url, options)?;
     let mut count = 0;
+    let mut busy = 0;
     let outcome = loop {
         if count >= max_pages || cancel.load(std::sync::atomic::Ordering::SeqCst) {
             break Ok(count);
@@ -524,13 +532,60 @@ pub fn scan_job_pages(base_url: &str, options: &EsclScanOptions, max_pages: usiz
             Ok((bytes, _type)) => {
                 on_page(bytes);
                 count += 1;
+                busy = 0;
             }
-            Err(e) if count == 0 => break Err(e),
-            Err(_) => break Ok(count), // the feeder is empty
+            // "Busy" from a running job means the next sheet is not ready yet.
+            Err(e) if e == PAGE_NOT_READY && busy < BUSY_WAITS_SECONDS.len() => {
+                wait_unless_cancelled(BUSY_WAITS_SECONDS[busy], cancel);
+                busy += 1;
+            }
+            Err(e) => {
+                let state = adf_state(base_url);
+                let fault = state.as_deref().ok().and_then(adf_fault);
+                if count == 0 {
+                    break Err(fault.map(str::to_string).unwrap_or(e));
+                }
+                let empty = state.is_ok_and(|s| s == "ScannerAdfEmpty");
+                break match fault {
+                    Some(words) => Err(crate::scanner::stopped_after(count, words)),
+                    None if e == NO_MORE_PAGES || empty => Ok(count),
+                    None => Err(crate::scanner::stopped_after(count, &e)),
+                };
+            }
         }
     };
     let _ = delete_scan_job(&job_uri);
     outcome
+}
+
+const NO_MORE_PAGES: &str = "The scanner has no more pages.";
+const PAGE_NOT_READY: &str = "The scanner is busy.";
+const BUSY_WAITS_SECONDS: [u64; 6] = [1, 2, 3, 3, 3, 3];
+
+fn wait_unless_cancelled(seconds: u64, cancel: &std::sync::atomic::AtomicBool) {
+    for _ in 0..seconds * 10 {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The document feeder's state from `ScannerStatus`; empty when the scanner does not give one.
+fn adf_state(base_url: &str) -> Result<String, String> {
+    let xml = http_get_text(&join_url(base_url, "ScannerStatus"))?;
+    Ok(element_text(&xml, "AdfState").unwrap_or_default())
+}
+
+/// The feeder states that mean something went wrong, in words.
+fn adf_fault(state: &str) -> Option<&'static str> {
+    Some(match state {
+        "ScannerAdfJam" => "Paper is jammed in the document feeder.",
+        "ScannerAdfMispick" => "The document feeder could not pick up a sheet.",
+        "ScannerAdfHatchOpen" | "ScannerAdfDoorOpen" => "The document feeder cover is open.",
+        "ScannerAdfMultipickDetected" | "ScannerAdfDoublepickDetected" => "The document feeder took two sheets at once.",
+        _ => return None,
+    })
 }
 
 /// Where the scanner says the new job is: the `Location` of its reply, resolved against the
@@ -606,8 +661,8 @@ fn get_scan_image(job_uri: &str) -> Result<(Vec<u8>, String), String> {
     let reply = request("GET", &image_uri, None, scanmaster_core::limits::MAX_HTTP_IMAGE_BYTES)?;
     match reply.status {
         200 => {}
-        404 => return Err("The scanner has no more pages.".to_string()),
-        503 => return Err("The scanner is busy.".to_string()),
+        404 => return Err(NO_MORE_PAGES.to_string()),
+        503 => return Err(PAGE_NOT_READY.to_string()),
         other => return Err(format!("The scanner would not give the page (HTTP {other}).")),
     }
     if reply.body.is_empty() {
@@ -745,6 +800,57 @@ mod acquisition_tests {
         assert!(build_scan_request(&options("")).contains("<pwg:InputSource>Platen</pwg:InputSource>"));
         assert!(build_scan_request(&options("Feeder")).contains("<pwg:InputSource>Feeder</pwg:InputSource>"));
         assert!(!build_scan_request(&options("Adf")).contains("Adf"));
+    }
+
+    /// A feeder that gives `pages` pages and then answers `status`, with the feeder in `adf`.
+    fn feeder(pages: usize, status: u16, adf: &'static str) -> impl Fn(&str, &str) -> (u16, String, Vec<u8>) + Send + 'static {
+        let given = std::sync::atomic::AtomicUsize::new(0);
+        move |method, path| match (method, path) {
+            ("POST", "/eSCL/ScanJobs") => (201, "Location: /eSCL/ScanJobs/f\r\n".into(), Vec::new()),
+            ("GET", "/eSCL/ScanJobs/f/NextDocument") => {
+                if given.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < pages {
+                    (200, "Content-Type: image/png\r\n".into(), vec![0x89, b'P', b'N', b'G'])
+                } else {
+                    (status, String::new(), Vec::new())
+                }
+            }
+            ("GET", "/eSCL/ScannerStatus") => (200, String::new(), format!("<scan:ScannerStatus xmlns:scan=\"s\" xmlns:pwg=\"p\"><pwg:State>Idle</pwg:State><scan:AdfState>{adf}</scan:AdfState></scan:ScannerStatus>").into_bytes()),
+            _ => (200, String::new(), Vec::new()),
+        }
+    }
+
+    fn run_feeder(pages: usize, status: u16, adf: &'static str) -> Result<usize, String> {
+        let (base, _seen, _server) = fake_scanner(feeder(pages, status, adf));
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        scan_job_pages(&base, &options("Feeder"), 50, &cancel, &mut |_| {})
+    }
+
+    #[test]
+    fn a_feeder_that_runs_out_is_the_end_but_a_fault_is_reported() {
+        assert_eq!(run_feeder(2, 404, "ScannerAdfEmpty"), Ok(2));
+        assert_eq!(run_feeder(2, 404, ""), Ok(2));
+        assert_eq!(run_feeder(2, 500, "ScannerAdfEmpty"), Ok(2));
+        let jam = run_feeder(2, 404, "ScannerAdfJam").unwrap_err();
+        assert!(jam.contains("failed after 2 pages") && jam.contains("jammed") && jam.contains("Those pages are kept"), "{jam}");
+        let broken = run_feeder(1, 500, "ScannerAdfLoaded").unwrap_err();
+        assert!(broken.contains("failed after 1 page:") && broken.contains("HTTP 500"), "{broken}");
+        assert!(run_feeder(0, 409, "ScannerAdfJam").unwrap_err().contains("jammed"));
+    }
+
+    #[test]
+    fn a_page_that_is_not_ready_is_asked_for_again() {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let (base, _seen, _server) = fake_scanner(move |method, path| match (method, path) {
+            ("POST", "/eSCL/ScanJobs") => (201, "Location: /eSCL/ScanJobs/b\r\n".into(), Vec::new()),
+            ("GET", "/eSCL/ScanJobs/b/NextDocument") => match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 | 2 => (200, "Content-Type: image/png\r\n".into(), vec![0x89, b'P', b'N', b'G']),
+                1 => (503, String::new(), Vec::new()),
+                _ => (404, String::new(), Vec::new()),
+            },
+            _ => (200, String::new(), Vec::new()),
+        });
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        assert_eq!(scan_job_pages(&base, &options("Feeder"), 50, &cancel, &mut |_| {}), Ok(2));
     }
 
     #[test]
