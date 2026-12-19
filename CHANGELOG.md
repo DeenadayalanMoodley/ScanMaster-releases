@@ -5,6 +5,19 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.85.0] - 2026-12-19
+
+### Pictures: what each is for, a check of the AI, and a question before anything is sent
+
+- **Format > Picture Properties** (also on the right-click menu): a picture can be informative, decorative, functional, a picture of text or complex, and its alternative text edited there. A decorative picture is exported as decorative (HTML, EPUB, DOCX, tagged PDF, DAISY), is not reported by the accessibility checker as missing a description, and is left alone by Describe All Images. The purpose is given to the AI that describes the picture. Kept in Scan Master and HTML files; DOCX keeps the decorative mark.
+- **Tools > Check AI Description** sends a sample picture (red circle, blue square, green triangle) to the description model and reports passed, partly or failed.
+- **Before a picture or page image is sent to an online service or AI model, you are told what goes and to whom**, with No as the default. Preferences > AI has a box to turn the question off.
+- **File > Export as PDF**: a searchable (tagged) PDF, or only the scanned page pictures, one page each at paper size, with JPEG scans not compressed again. The choice is remembered.
+
+Not checked: with a real screen reader, and with real online AI services.
+
+---
+
 ## [2.84.1] - 2026-12-19
 
 ### Compare OCR Results: choose the AI provider and model in the window
