@@ -284,7 +284,7 @@ is not listed page by page. The report is of the last batch only and is not kept
   <li><strong>Tesseract</strong> — supports 100+ languages; manage language packs from
       <strong>Preferences &rsaquo; OCR &rsaquo; Manage Language Packs…</strong> or
       <strong>Scan &rsaquo; Manage OCR Languages</strong>.</li>
-  <li><strong>PaddleOCR</strong> — optional neural engine. Its models download the first time you use a language (about 5 to 17 MB each, checked against a fixed fingerprint). It offers English, Arabic, Cyrillic, Devanagari, East Slavic, Greek, Korean, Latin, Tamil, Telugu, Thai, Chinese (Simplified and Traditional), Japanese and Kannada.
+  <li><strong>PaddleOCR</strong> — optional neural engine. Its models download the first time you use a language (about 5 to 17 MB each, checked against a fixed fingerprint). It offers English, Arabic, Cyrillic, Devanagari, East Slavic, Greek, Korean, Latin, Tamil, Telugu, Thai, Chinese (Simplified and Traditional), Japanese and Kannada. A page printed in columns of running text is read one column at a time; tables are read row by row.
       Which engine reads better, measured on test pages in this program (rendered text, and a noisy, blurred, slightly tilted copy that looks like a poor scan; four lines per language, so treat it as a guide, not a guarantee):
       <ul>
         <li><strong>Chinese, Simplified:</strong> both read the clean page without errors; on the noisy page PaddleOCR made none and Tesseract about 4 in 100 characters wrong.</li>

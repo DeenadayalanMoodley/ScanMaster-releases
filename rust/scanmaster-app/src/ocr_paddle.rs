@@ -379,7 +379,10 @@ pub fn recognize(image_bytes: &[u8], language: &str) -> Result<OcrResult, String
 
     let mut words = Vec::new();
     let mut text = String::new();
-    for region in &result.text_regions {
+    // The detector lists lines from the top down, which reads straight across columns.
+    let quads: Vec<_> = result.text_regions.iter().map(|r| r.bounding_box.points.iter().map(|p| (p.x, p.y)).collect()).collect();
+    for i in scanmaster_core::reading_order::column_order(&quads, is_rtl) {
+        let region = &result.text_regions[i];
         let mut region_text = region.text.as_ref().map(|t| t.to_string()).unwrap_or_default();
         if is_rtl {
             region_text = region_text.chars().rev().collect();

@@ -21,6 +21,7 @@ pub mod batch_report;
 pub mod ocr_compare;
 pub mod sapi_xml;
 pub mod pronunciation;
+pub mod reading_order;
 pub mod addon_catalog;
 mod piper_voice_table;
 pub mod addon_models;

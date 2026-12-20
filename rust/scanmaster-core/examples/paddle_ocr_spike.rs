@@ -53,7 +53,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = results.first().ok_or("no result returned")?;
     println!("[spike] {} text region(s) detected:", result.text_regions.len());
     let mut all_text = String::new();
-    for (i, region) in result.text_regions.iter().enumerate() {
+    let quads: Vec<_> = result.text_regions.iter().map(|r| r.bounding_box.points.iter().map(|p| (p.x, p.y)).collect()).collect();
+    for (i, index) in scanmaster_core::reading_order::column_order(&quads, false).into_iter().enumerate() {
+        let region = &result.text_regions[index];
         let text = region.text.as_ref().map(|t| t.to_string()).unwrap_or_default();
         let score = region.confidence.unwrap_or(0.0) * 100.0;
         println!("  [{}] \"{text}\" ({score:.1}%)", i + 1);
