@@ -5,6 +5,15 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.86.1] - 2026-12-20
+
+### Fixed
+- PaddleOCR read a page printed in columns straight across them, mixing the sentences. It now reads one column at a
+  time, keeping a heading or footer that spans the columns in its place. Tables, invoices and forms are read as before.
+  Columns of fewer than four lines are not treated as columns. Tried on drawn pages, not on real scans.
+
+---
+
 ## [2.86.0] - 2026-12-20
 
 ### Added
