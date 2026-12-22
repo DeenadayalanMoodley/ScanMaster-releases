@@ -322,6 +322,23 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_paragraph_style_ranges(
     return rc;
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_get_paragraph_languages(
+    smqh_editor_t* editor,
+    int32_t* out_starts, int32_t* out_ends, int32_t capacity,
+    wchar_t* out_tags_utf16, int32_t tags_capacity,
+    int32_t* out_tags_wchars_needed)
+{
+    if (!editor) {
+        if (out_tags_wchars_needed) *out_tags_wchars_needed = 0;
+        return 0;
+    }
+    int needed = 0;
+    const int rc = reinterpret_cast<SmqhEditor*>(editor)->getParagraphLanguages(
+        out_starts, out_ends, capacity, out_tags_utf16, tags_capacity, &needed);
+    if (out_tags_wchars_needed) *out_tags_wchars_needed = needed;
+    return rc;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_image_at_caret(
     smqh_editor_t* editor,
     const uint8_t* bytes, int32_t byte_count,

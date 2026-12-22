@@ -146,6 +146,14 @@ type FnGetParaRanges = unsafe extern "system" fn(
     *mut u16, i32,                // names_utf16, names_capacity
     *mut i32,                     // out_names_bytes_needed
 ) -> i32;
+// Newer than the first shims: the paragraphs that carry a language tag (starts, ends, capacity, tags, tags
+// capacity, tags wchars needed). A shim without it is still usable; reading just does not switch voices by language.
+type FnGetParaLangs = unsafe extern "system" fn(
+    *mut SmqhEditor,
+    *mut i32, *mut i32, i32,
+    *mut u16, i32,
+    *mut i32,
+) -> i32;
 type FnVoidOp       = unsafe extern "system" fn(*mut SmqhEditor);
 type FnBoolQuery    = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
 
@@ -220,6 +228,7 @@ struct RawFns {
     get_image_at: FnGetImageAt,
     set_image_alt_text_at: FnSetImageAlt,
     get_paragraph_style_ranges: FnGetParaRanges,
+    get_paragraph_languages: Option<FnGetParaLangs>,
     set_paragraph_style_name: FnSetStr,
     set_list_type: FnHeadingLevel,
     set_left_indent: FnHeadingLevel,
@@ -389,6 +398,9 @@ impl QtHost {
         let get_image_at = sym!(FnGetImageAt, "smqh_editor_get_image_at");
         let set_image_alt_text_at = sym!(FnSetImageAlt, "smqh_editor_set_image_alt_text_at");
         let get_paragraph_style_ranges = sym!(FnGetParaRanges, "smqh_editor_get_paragraph_style_ranges");
+        // Optional: an older shim DLL does not have it.
+        let get_paragraph_languages: Option<FnGetParaLangs> =
+            unsafe { lib.get::<FnGetParaLangs>(b"smqh_editor_get_paragraph_languages") }.ok().map(|s| *s);
         let set_paragraph_style_name = sym!(FnSetStr, "smqh_editor_set_paragraph_style_name");
         let set_list_type   = sym!(FnHeadingLevel, "smqh_editor_set_list_type");
         let set_left_indent  = sym!(FnHeadingLevel, "smqh_editor_set_left_indent_twips");
@@ -485,6 +497,7 @@ impl QtHost {
                 insert_image_at_caret,
                 get_image_at, set_image_alt_text_at,
                 get_paragraph_style_ranges,
+                get_paragraph_languages,
                 set_paragraph_style_name,
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
@@ -1039,6 +1052,39 @@ impl Editor {
             off += end_nul + 1;
         }
         out
+    }
+
+    /// The paragraphs that carry a language tag, as `(start, end, tag)` (e.g. `"fr-FR"`). Empty when none do, and
+    /// when the shim is an older one without the function (`has_paragraph_languages` says which).
+    pub fn paragraph_languages(&self) -> Vec<(i32, i32, String)> {
+        let Some(get) = self.host.fns.get_paragraph_languages else { return Vec::new() };
+        let mut needed = 0i32;
+        let count = unsafe { get(self.raw, std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, &mut needed) };
+        if count <= 0 {
+            return Vec::new();
+        }
+        let mut starts = vec![0i32; count as usize];
+        let mut ends = vec![0i32; count as usize];
+        let cap = needed.max(1) as usize;
+        let mut tags: Vec<u16> = vec![0; cap];
+        let mut needed_2 = 0i32;
+        let written = unsafe { get(self.raw, starts.as_mut_ptr(), ends.as_mut_ptr(), count, tags.as_mut_ptr(), cap as i32, &mut needed_2) };
+        if written != count {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(count as usize);
+        let mut at = 0usize;
+        for i in 0..count as usize {
+            let len = tags[at..].iter().position(|&c| c == 0).unwrap_or(0);
+            out.push((starts[i], ends[i], String::from_utf16_lossy(&tags[at..at + len])));
+            at += len + 1;
+        }
+        out
+    }
+
+    /// Whether the loaded shim can report paragraph languages.
+    pub fn has_paragraph_languages(&self) -> bool {
+        self.host.fns.get_paragraph_languages.is_some()
     }
 
     /// Named style ("Body Text", "Quote", etc.). Empty string clears.

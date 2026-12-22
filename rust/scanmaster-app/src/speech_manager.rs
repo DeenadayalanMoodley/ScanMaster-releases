@@ -2600,6 +2600,108 @@ pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
     }
 }
 
+/// Whether paragraphs tagged with another language are read with a voice of that language
+/// (Speech Settings > "Switch voice by paragraph language"; on unless turned off).
+pub(crate) fn language_voices_enabled() -> bool {
+    crate::preferences_db_for_dialogs().is_none_or(|db| db.get_setting_bool("prefs.speech_language_voices", true))
+}
+
+/// `(voice id, language tag)` of the engine's voices, for the engines whose voices say what language they speak:
+/// SAPI 5 voices (their language id) and engine programs from the add-on list (their locale). Empty for the others,
+/// so nothing is switched there.
+pub(crate) fn voice_languages(engine: &str) -> Vec<(String, String)> {
+    match engine {
+        "sapi5" => crate::sapi5::list_voices()
+            .map(|voices| {
+                voices
+                    .into_iter()
+                    .filter_map(|v| {
+                        // The language attribute is hexadecimal language ids, e.g. "409" or "409;9".
+                        let lcid = i32::from_str_radix(v.language.split(';').next()?.trim(), 16).ok()?;
+                        let tag = crate::editor_backend::lcid_to_tag(lcid);
+                        (!tag.is_empty()).then_some((v.id, tag))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        e if crate::engine_host::is_host_engine(e) => {
+            let Ok(app_paths) = crate::app_paths_for_dialogs() else { return Vec::new() };
+            crate::engine_host::voices(&app_paths.home_directory.to_string_lossy(), e).into_iter().map(|v| (v.id, v.locale)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The reading's `blocks` with a voice of the paragraph's own language for each paragraph tagged with a language the
+/// voice in use does not speak (`ranges`: the editor's `(start, end, tag)`, `voices`: `voice_languages`, `current`:
+/// the voice reading now). A paragraph a style already gives a voice keeps that voice.
+pub(crate) fn apply_language_voices(
+    mut blocks: Vec<StyledTextBlock>,
+    ranges: &[(i32, i32, String)],
+    start_from: i32,
+    voices: &[(String, String)],
+    current: Option<&str>,
+) -> Vec<StyledTextBlock> {
+    let mut picks: std::collections::HashMap<&str, Option<String>> = std::collections::HashMap::new();
+    let mut added = Vec::new();
+    for (start, end, tag) in ranges {
+        if *end <= start_from {
+            continue;
+        }
+        let rel_start = (*start).max(start_from) - start_from;
+        let rel_end = *end - start_from;
+        if rel_end <= rel_start {
+            continue;
+        }
+        let Some(voice) = picks.entry(tag.as_str()).or_insert_with(|| scanmaster_core::voice_language::voice_for(voices, current, tag)).clone() else { continue };
+        let mut covered = false;
+        for block in blocks.iter_mut().filter(|b| b.rel_start < rel_end && b.rel_end > rel_start) {
+            covered = true;
+            if block.voice_id.is_none() {
+                block.voice_id = Some(voice.clone());
+            }
+        }
+        if !covered {
+            added.push(StyledTextBlock { rel_start, rel_end, voice_id: Some(voice), ..Default::default() });
+        }
+    }
+    blocks.extend(added);
+    blocks.sort_by_key(|b| b.rel_start);
+    blocks
+}
+
+/// `apply_language_voices` for the paragraph languages the editor holds, on the engine in use.
+pub(crate) fn with_language_voices(editor: &dyn EditorBackend, start_from: i32, engine: &str, blocks: Vec<StyledTextBlock>) -> Vec<StyledTextBlock> {
+    if !language_voices_enabled() {
+        return blocks;
+    }
+    let ranges = editor.paragraph_languages();
+    if ranges.is_empty() {
+        return blocks;
+    }
+    let voices = voice_languages(engine);
+    if voices.is_empty() {
+        return blocks;
+    }
+    let chosen = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice")).filter(|v| !v.is_empty());
+    // No voice chosen: the engine reads with its default voice, taken to speak the language of the system.
+    let mut voices = voices;
+    let current = chosen.or_else(|| {
+        let mut buf = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+        let n = unsafe { windows::Win32::Globalization::GetUserDefaultLocaleName(&mut buf) };
+        (n > 1).then(|| {
+            voices.push((String::new(), String::from_utf16_lossy(&buf[..(n - 1) as usize])));
+            String::new()
+        })
+    });
+    let blocks = apply_language_voices(blocks, &ranges, start_from, &voices, current.as_deref());
+    let mut used: Vec<&str> = blocks.iter().filter_map(|b| b.voice_id.as_deref()).collect();
+    used.sort_unstable();
+    used.dedup();
+    scanmaster_core::logging::log_info("Speech", &format!("{engine}: {} paragraph language tag(s) in the text, read with {}", ranges.len(), if used.is_empty() { "the chosen voice".to_string() } else { format!("voice(s) {}", used.join(", ")) }));
+    blocks
+}
+
 /// The engines a picker should offer, in a fixed, stable order - real
 /// engines only (never an unavailable/not-downloaded one), matching
 /// `engine_is_ready`'s own "is this genuinely usable right now" check.
@@ -3197,5 +3299,43 @@ mod word_timing_tests {
         assert!(words.last().unwrap().0 < pcm.len());
         drop(model);
         let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod language_voice_tests {
+    use super::*;
+
+    fn voices() -> Vec<(String, String)> {
+        [("Maeve", "en-GB"), ("Coralie", "fr-FR"), ("Nele", "de-DE")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn a_tagged_paragraph_gets_a_voice_of_its_language_and_the_rest_keeps_the_reading_voice() {
+        let ranges = vec![(0, 10, "en".to_string()), (11, 30, "fr".to_string()), (31, 50, "xx".to_string())];
+        let blocks = apply_language_voices(Vec::new(), &ranges, 0, &voices(), Some("Maeve"));
+        assert_eq!(blocks.len(), 1);
+        assert_eq!((blocks[0].rel_start, blocks[0].rel_end, blocks[0].voice_id.as_deref()), (11, 30, Some("Coralie")));
+    }
+
+    #[test]
+    fn reading_from_the_middle_clips_and_skips_what_is_behind() {
+        let ranges = vec![(0, 10, "de".to_string()), (11, 30, "de".to_string())];
+        let blocks = apply_language_voices(Vec::new(), &ranges, 20, &voices(), Some("Maeve"));
+        assert_eq!(blocks.len(), 1);
+        assert_eq!((blocks[0].rel_start, blocks[0].rel_end), (0, 10));
+    }
+
+    #[test]
+    fn a_style_with_its_own_voice_wins_and_a_style_without_one_gets_the_language_voice() {
+        let ranges = vec![(0, 10, "fr".to_string()), (11, 20, "de".to_string())];
+        let styled = vec![
+            StyledTextBlock { rel_start: 0, rel_end: 10, voice_id: Some("Maeve".into()), ..Default::default() },
+            StyledTextBlock { rel_start: 11, rel_end: 20, rate: Some(5), ..Default::default() },
+        ];
+        let blocks = apply_language_voices(styled, &ranges, 0, &voices(), Some("Maeve"));
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].voice_id.as_deref(), Some("Maeve"));
+        assert_eq!((blocks[1].voice_id.as_deref(), blocks[1].rate), (Some("Nele"), Some(5)));
     }
 }

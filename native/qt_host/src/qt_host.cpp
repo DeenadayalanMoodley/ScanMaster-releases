@@ -1694,6 +1694,45 @@ int SmqhEditor::getParagraphStyleRanges(int* out_starts, int* out_ends, int capa
     return range_count;
 }
 
+int SmqhEditor::getParagraphLanguages(int* out_starts, int* out_ends, int capacity,
+                                      wchar_t* out_tags_utf16, int tags_capacity,
+                                      int* out_tags_wchars_needed) const
+{
+    if (!m_edit || !m_edit->document()) {
+        if (out_tags_wchars_needed) *out_tags_wchars_needed = 0;
+        return 0;
+    }
+    QTextDocument* doc = m_edit->document();
+    int range_count = 0;
+    int wchars_needed = 0;
+    for (QTextBlock b = doc->begin(); b != doc->end(); b = b.next()) {
+        const QString lang = b.blockFormat().property(kLanguageProperty).toString();
+        if (lang.isEmpty()) continue;
+        range_count++;
+        wchars_needed += lang.size() + 1;
+    }
+    wchars_needed += 1; // final trailing NUL
+    if (out_tags_wchars_needed) *out_tags_wchars_needed = wchars_needed;
+    if (capacity < range_count || tags_capacity < wchars_needed
+        || !out_starts || !out_ends || !out_tags_utf16) {
+        return range_count; // sizing query
+    }
+    int i = 0;
+    int offset = 0;
+    for (QTextBlock b = doc->begin(); b != doc->end(); b = b.next()) {
+        const QString lang = b.blockFormat().property(kLanguageProperty).toString();
+        if (lang.isEmpty()) continue;
+        out_starts[i] = b.position();
+        out_ends[i] = b.position() + b.length() - 1;
+        lang.toWCharArray(out_tags_utf16 + offset);
+        out_tags_utf16[offset + lang.size()] = L'\0';
+        offset += lang.size() + 1;
+        ++i;
+    }
+    out_tags_utf16[offset] = L'\0';
+    return range_count;
+}
+
 void SmqhEditor::setParagraphStyleName(const wchar_t* name)
 {
     if (!m_edit) return;

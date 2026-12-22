@@ -116,6 +116,11 @@ public:
                                  wchar_t* out_names_utf16, int names_capacity,
                                  int* out_names_bytes_needed) const;
     void setParagraphStyleName(const wchar_t* name);
+    // Reading-only: the paragraphs that carry a language tag (Format > Language), as ranges
+    // with the tag; same buffer convention as getParagraphStyleRanges. Paragraphs with no tag are left out.
+    int  getParagraphLanguages(int* out_starts, int* out_ends, int capacity,
+                               wchar_t* out_tags_utf16, int tags_capacity,
+                               int* out_tags_wchars_needed) const;
     void setListType(int list_type);
     void setLeftIndentTwips(int twips);
     void setSpaceBeforeTwips(int twips);

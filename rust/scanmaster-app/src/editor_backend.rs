@@ -252,6 +252,7 @@ impl EditorBackend for QtEditorRef {
         self.0.set_whole_document_font_and_color(family, points, fore_rgb)
     }
     fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)> { self.0.paragraph_style_ranges() }
+    fn paragraph_languages(&self) -> Vec<(i32, i32, String)> { self.0.paragraph_languages() }
     fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>, width: Option<i32>, height: Option<i32>) {
         self.0.insert_image_at_caret(bytes, alt_text, width, height)
     }
@@ -1543,6 +1544,12 @@ pub trait EditorBackend {
     // ---- document walkers ----
     fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)>;
 
+    /// The paragraphs that carry a language tag (Format > Language), as `(start, end, tag)`; none is listed when no
+    /// paragraph has one, or when the editor cannot say (an older shim DLL).
+    fn paragraph_languages(&self) -> Vec<(i32, i32, String)> {
+        Vec::new()
+    }
+
     /// Paragraph-style scan that additionally considers the caller's
     /// custom-style catalog. Default impl calls
     /// `paragraph_style_ranges()` (fine on Qt, where custom styles
@@ -2413,6 +2420,9 @@ impl EditorBackend for QtEditor {
     }
     fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)> {
         self.inner.paragraph_style_ranges()
+    }
+    fn paragraph_languages(&self) -> Vec<(i32, i32, String)> {
+        self.inner.paragraph_languages()
     }
     // extract_document uses the default trait impl (synthesis from
     // paragraph_style_ranges + text_range + image_at, all of which

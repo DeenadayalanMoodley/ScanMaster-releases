@@ -7815,6 +7815,8 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
     } else {
         blocks
     };
+    // A paragraph tagged with another language (Format > Language) is read with a voice of that language.
+    let blocks = speech_manager::with_language_voices(editor, base_offset, &engine, blocks);
     // Equations are read as MathCAT speaks them.
     let blocks = speech_manager::with_math_blocks(editor, base_offset, blocks);
     // Pictures are read as their descriptions.

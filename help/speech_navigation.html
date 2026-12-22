@@ -132,6 +132,14 @@ have Increase, Decrease, Reset and Set Absolute… (type an exact value):</p>
       kept in these units (-50 to +50), so the rate can be set to 1 % of the way between the slowest and the fastest. SAPI 5 voices take
       whole steps of 5 %, so they are given the nearest. The shortcut keys for the rate, pitch and volume still move them by their
       usual steps.</li>
+  <li><strong>Switch voice by paragraph language</strong> (on unless you clear it): a paragraph marked with a language
+      (<strong>Format &rsaquo; Language</strong>, or <strong>Format &rsaquo; Detect Languages with AI</strong>) is read with a voice of that
+      language, from the same speech engine you are using, when the voice you chose does not speak it. A French paragraph in an
+      English book is read by a French voice of the engine, and the reading goes back to your voice afterwards. A voice of the same
+      region is preferred (<em>fr-CA</em> before <em>fr-FR</em> for a paragraph marked Canadian French). Nothing changes when the engine
+      has no voice for the language, when you gave the paragraph's style a voice of its own (that one is kept), or on engines whose
+      voices do not say what language they speak. This works with SAPI 5 voices and with speech engines added in the Plugin
+      Manager; the other built-in engines read everything with the voice you chose.</li>
   <li>Click <strong>OK</strong> to apply.</li>
 </ol>
 

@@ -308,6 +308,16 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_paragraph_style_ranges(
     wchar_t* out_names_utf16, int32_t names_utf16_capacity,
     int32_t* out_names_bytes_needed);
 
+// Read-only. The paragraphs that carry a language tag (Format > Language, e.g. "fr-FR"), same two-pass
+// convention as smqh_editor_get_paragraph_style_ranges: `out_tags_utf16` holds the concatenated
+// null-terminated tags (one per range) and one extra trailing NUL. Paragraphs without a tag are not listed.
+// Returns the range count (or the required count when the buffers are too small).
+SMQH_API int32_t SMQH_CALL smqh_editor_get_paragraph_languages(
+    smqh_editor_t* editor,
+    int32_t* out_starts, int32_t* out_ends, int32_t capacity,
+    wchar_t* out_tags_utf16, int32_t tags_capacity,
+    int32_t* out_tags_wchars_needed);
+
 // Set the current block's named-style property. The Qt shim stores
 // this as a QTextFormat::UserProperty on the QTextBlockFormat, and
 // our patched qwindows.dll reads it back through

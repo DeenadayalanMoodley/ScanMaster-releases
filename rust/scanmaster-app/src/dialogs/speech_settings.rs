@@ -103,6 +103,8 @@ pub(crate) const SS_ID_ELEM_PREV_SPEAKER_BTN: i32 = 4246;
 /// "Hear changes as I make them": on each tab, and the same setting (`prefs.speech_live_preview`).
 pub(crate) const SS_ID_LIVE_CHECK: i32 = 4247;
 pub(crate) const SS_ID_ELEM_LIVE_CHECK: i32 = 4248;
+/// "Switch voice by paragraph language" (`prefs.speech_language_voices`, on by default).
+pub(crate) const SS_ID_LANGUAGE_VOICES_CHECK: i32 = 4249;
 /// How long the sliders must be still before the sample is spoken again, and the timer that waits for it.
 const PREVIEW_TIMER: usize = 0x5E01;
 const PREVIEW_DELAY_MS: u32 = 350;
@@ -212,6 +214,11 @@ pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
     // inside it overwrites the sliders again).
     load_profiles(hwnd);
     set_live_checks(hwnd, crate::preferences_db_for_dialogs().is_none_or(|db| db.get_setting_bool("prefs.speech_live_preview", true)));
+    unsafe {
+        if let Ok(c) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_LANGUAGE_VOICES_CHECK) {
+            framework::set_checked(c, crate::speech_manager::language_voices_enabled());
+        }
+    }
     scanmaster_core::logging::log_info("SpeechSettings", &format!(
         "opened in {:.2}s: window {:.2}s, voices {:.2}s, settings {:.2}s, profiles {:.2}s",
         started.elapsed().as_secs_f32(), created.as_secs_f32(), (voices - created).as_secs_f32(), (settings - voices).as_secs_f32(), (started.elapsed() - settings).as_secs_f32()));
@@ -406,6 +413,9 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     voice_group.push(pan_slider);
     voice_group.push(framework::control(hwnd, instance, &static_class, "Centre", 0, 572, 354, 100, 18, SS_ID_PAN_LABEL));
     set_pan_range(pan_slider);
+
+    // A paragraph tagged with another language (Format > Language) is read with a voice of that language.
+    voice_group.push(framework::control(hwnd, instance, &button_class, "&Switch voice by paragraph language", framework::CHECKBOX_STYLE, 366, 388, 330, 20, SS_ID_LANGUAGE_VOICES_CHECK));
 
     // ── Pronunciation tab ────────────────────────────────────────────
     pron_group.push(framework::control(hwnd, instance, &static_class, "&Scope:", 0, 24, 40, 60, 18, 0));
@@ -2082,6 +2092,12 @@ unsafe extern "system" fn speech_wndproc(
                     set_live_checks(hwnd, on);
                     if let Some(db) = crate::preferences_db_for_dialogs() {
                         let _ = db.set_setting_bool("prefs.speech_live_preview", on);
+                    }
+                }
+                SS_ID_LANGUAGE_VOICES_CHECK => {
+                    let on = framework::is_checked(unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), id).unwrap_or_default() });
+                    if let Some(db) = crate::preferences_db_for_dialogs() {
+                        let _ = db.set_setting_bool("prefs.speech_language_voices", on);
                     }
                 }
                 SS_ID_TEST_BTN => preview_voice_tab(hwnd),
