@@ -2627,6 +2627,22 @@ pub(crate) fn stepped_voice(voices: &[(String, String)], current: Option<&str>, 
     voices.get(next as usize).cloned()
 }
 
+/// Whether a step went round the end of the list: `Some(true)` from the last voice to the first (forward),
+/// `Some(false)` from the first to the last (back), `None` for an ordinary step.
+pub(crate) fn wrapped_round(from: Option<usize>, to: Option<usize>, delta: i32, count: usize) -> Option<bool> {
+    let (from, to) = (from?, to?);
+    if count < 2 {
+        return None;
+    }
+    if delta > 0 && from == count - 1 && to == 0 {
+        Some(true)
+    } else if delta < 0 && from == 0 && to == count - 1 {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Speech > Next Voice / Previous Voice: the next (`1`) or previous (`-1`) voice of the engine in use, in the order of
 /// the voice list in Speech Settings, remembered as if it had been chosen there and said by the screen reader. A
 /// reading in progress (or paused) carries on from where it is in the new voice. A paragraph whose voice a style or a
@@ -2641,12 +2657,19 @@ pub(crate) fn step_voice(delta: i32) {
         1 => format!("Only one voice: {}", voices[0].0),
         _ => {
             let Some((name, id)) = stepped_voice(&voices, current.as_deref(), delta) else { return };
+            let from = current.as_deref().and_then(|c| voices.iter().position(|(_, v)| v == c));
+            let to = voices.iter().position(|(_, v)| *v == id);
+            let wrapped = wrapped_round(from, to, delta, voices.len());
             let _ = db.set_setting("prefs.speech_voice", &id);
             preload_neural_voice(&engine, &id);
             crate::apply_saved_speech_voice_to_live_instance(&id);
             scanmaster_core::logging::log_info("Speech", &format!("Voice changed to {name} ({engine}, {} of {})", voices.iter().position(|(_, v)| *v == id).map_or(0, |i| i + 1), voices.len()));
             crate::speech_voice_changed();
-            name
+            match wrapped {
+                Some(true) => format!("{name}, back at the first voice"),
+                Some(false) => format!("{name}, the last voice"),
+                None => name,
+            }
         }
     };
     crate::announce_for_screen_reader(message);
@@ -3430,6 +3453,38 @@ mod voice_step_tests {
         assert!(stepped_voice(&[], None, 1).is_none());
         let one = vec![("Only".to_string(), "id-1".to_string())];
         assert_eq!(stepped_voice(&one, Some("id-1"), 1).unwrap().1, "id-1");
+    }
+
+    fn many_voices(n: usize) -> Vec<(String, String)> {
+        (0..n).map(|i| (format!("V{i}"), format!("id-{i}"))).collect()
+    }
+
+    #[test]
+    fn a_long_list_goes_round_in_both_directions_and_every_voice_is_reached() {
+        let list = many_voices(102);
+        let mut current = Some("id-0".to_string());
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..102 {
+            current = stepped_voice(&list, current.as_deref(), 1).map(|v| v.1);
+            seen.insert(current.clone().unwrap());
+        }
+        assert_eq!(current.as_deref(), Some("id-0")); // a whole round ends where it began
+        assert_eq!(seen.len(), 102);
+        for _ in 0..102 {
+            current = stepped_voice(&list, current.as_deref(), -1).map(|v| v.1);
+        }
+        assert_eq!(current.as_deref(), Some("id-0"));
+        assert_eq!(stepped_voice(&list, Some("id-101"), 1).unwrap().1, "id-0");
+        assert_eq!(stepped_voice(&list, Some("id-0"), -1).unwrap().1, "id-101");
+    }
+
+    #[test]
+    fn going_round_the_end_is_noticed_so_it_can_be_said() {
+        assert_eq!(wrapped_round(Some(101), Some(0), 1, 102), Some(true));
+        assert_eq!(wrapped_round(Some(0), Some(101), -1, 102), Some(false));
+        assert_eq!(wrapped_round(Some(5), Some(6), 1, 102), None);
+        assert_eq!(wrapped_round(None, Some(0), 1, 102), None);
+        assert_eq!(wrapped_round(Some(0), Some(0), 1, 1), None);
     }
 
     #[test]

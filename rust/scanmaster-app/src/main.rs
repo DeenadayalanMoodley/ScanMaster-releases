@@ -7474,6 +7474,13 @@ pub(crate) fn install_speech_cancel_flag() -> std::sync::Arc<std::sync::atomic::
     }
     speech_manager::stop_speech();
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // A reading's end is posted to the window as this flag's ADDRESS, and the window compares it with the
+    // current reading's. Once a finished reading let go of its flag, the next reading's flag could be given the
+    // same address, and the old reading's end - still waiting in the message queue - then passed for the new
+    // reading's: the reading was marked as over while it played on, so Stop (F4) found nothing to stop and a
+    // voice change no longer restarted it. One reference is kept for good (a few bytes per reading), so an address
+    // is never given out twice.
+    std::mem::forget(flag.clone());
     *slot = Some(flag.clone());
     flag
 }
@@ -7921,6 +7928,11 @@ fn do_speech_stop() {
     }
     speech_manager::stop_speech();
     SPEECH_READING.with(|c| c.set(false));
+    // Stop wins over a restart that is waiting (a rate, volume, pitch or voice change a moment ago).
+    VOICE_CHANGED.store(false, std::sync::atomic::Ordering::Relaxed);
+    if let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+        unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), LEVELS_TIMER_ID); }
+    }
     println!("[scanmaster-app] Speech > Stop");
 }
 
@@ -13379,6 +13391,37 @@ mod table_menu_tests {
         check_menu(table_menu(), "Table", &mut ids);
         for (feature, id) in FEATURE_COMMAND_MAP.iter().filter(|(f, _)| f.starts_with("table.")) {
             assert!(ids.contains(id), "{feature} is not in the Table menu");
+        }
+    }
+}
+
+#[cfg(test)]
+mod stop_race_tests {
+    use super::*;
+
+    /// The end of a reading is posted to the window as its flag's address; two readings must never share one, or a
+    /// reading that ended long ago (a slow engine takes seconds to let go) is taken for the one now playing.
+    #[test]
+    fn no_two_readings_ever_share_a_flag_address() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..5000 {
+            let flag = install_speech_cancel_flag();
+            let address = std::sync::Arc::as_ptr(&flag) as usize;
+            assert!(seen.insert(address), "a flag address was handed out twice");
+            drop(flag); // the reading thread lets go of its flag
+        }
+    }
+
+    /// A slow engine: the old reading's thread lets go of its flag, the user restarts several times, and only then
+    /// does the old reading's end arrive. It must not match the current reading.
+    #[test]
+    fn a_late_end_of_an_old_reading_never_matches_the_current_one() {
+        let old = install_speech_cancel_flag();
+        let old_address = std::sync::Arc::as_ptr(&old) as usize;
+        drop(old);
+        for _ in 0..50 {
+            let current = install_speech_cancel_flag();
+            assert_ne!(std::sync::Arc::as_ptr(&current) as usize, old_address);
         }
     }
 }
