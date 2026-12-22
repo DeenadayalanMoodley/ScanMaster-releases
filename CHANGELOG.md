@@ -5,6 +5,21 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.90.0] - 2026-12-23
+
+### Fixed
+- A very large web page or text file used about twice the memory it needed. A web page of 500,500 paragraphs (7.5 MB)
+  took 2,174 MB of memory once open and now takes 1,229 MB (measured in the running program with
+  `scripts\memory-large-page.ps1`). Two causes: each paragraph's list of text parts kept room for four parts where
+  one is usual (the document in memory went from 949 MB to 401 MB), and every opened document was also copied into a
+  second place that nothing read.
+
+### Notes
+- What is left is the document (401 MB) and the editor's own copy of the text (Qt's, which this does not touch).
+  Not heard with a screen reader; the editing behaviour is unchanged.
+
+---
+
 ## [2.89.0] - 2026-12-23
 
 ### Added
