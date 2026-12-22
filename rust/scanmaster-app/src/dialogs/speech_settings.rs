@@ -105,6 +105,8 @@ pub(crate) const SS_ID_LIVE_CHECK: i32 = 4247;
 pub(crate) const SS_ID_ELEM_LIVE_CHECK: i32 = 4248;
 /// "Switch voice by paragraph language" (`prefs.speech_language_voices`, on by default).
 pub(crate) const SS_ID_LANGUAGE_VOICES_CHECK: i32 = 4249;
+/// "Even out the loudness" (`prefs.speech_level_loudness`, off by default).
+pub(crate) const SS_ID_LEVEL_CHECK: i32 = 4250;
 /// How long the sliders must be still before the sample is spoken again, and the timer that waits for it.
 const PREVIEW_TIMER: usize = 0x5E01;
 const PREVIEW_DELAY_MS: u32 = 350;
@@ -217,6 +219,9 @@ pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
     unsafe {
         if let Ok(c) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_LANGUAGE_VOICES_CHECK) {
             framework::set_checked(c, crate::speech_manager::language_voices_enabled());
+        }
+        if let Ok(c) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_LEVEL_CHECK) {
+            framework::set_checked(c, crate::speech_manager::loudness_levelling_enabled());
         }
     }
     scanmaster_core::logging::log_info("SpeechSettings", &format!(
@@ -416,6 +421,8 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
 
     // A paragraph tagged with another language (Format > Language) is read with a voice of that language.
     voice_group.push(framework::control(hwnd, instance, &button_class, "&Switch voice by paragraph language", framework::CHECKBOX_STYLE, 366, 388, 330, 20, SS_ID_LANGUAGE_VOICES_CHECK));
+    // Each piece of speech is brought to the same loudness (reading aloud and saving as audio).
+    voice_group.push(framework::control(hwnd, instance, &button_class, "Even out the &loudness", framework::CHECKBOX_STYLE, 366, 412, 330, 20, SS_ID_LEVEL_CHECK));
 
     // ── Pronunciation tab ────────────────────────────────────────────
     pron_group.push(framework::control(hwnd, instance, &static_class, "&Scope:", 0, 24, 40, 60, 18, 0));
@@ -2098,6 +2105,12 @@ unsafe extern "system" fn speech_wndproc(
                     let on = framework::is_checked(unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), id).unwrap_or_default() });
                     if let Some(db) = crate::preferences_db_for_dialogs() {
                         let _ = db.set_setting_bool("prefs.speech_language_voices", on);
+                    }
+                }
+                SS_ID_LEVEL_CHECK => {
+                    let on = framework::is_checked(unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), id).unwrap_or_default() });
+                    if let Some(db) = crate::preferences_db_for_dialogs() {
+                        let _ = db.set_setting_bool("prefs.speech_level_loudness", on);
                     }
                 }
                 SS_ID_TEST_BTN => preview_voice_tab(hwnd),

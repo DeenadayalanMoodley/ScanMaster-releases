@@ -177,6 +177,8 @@ struct RenderContext {
     part_keys: Mutex<Vec<String>>,
     /// How many pieces came from an earlier export that stopped.
     reused: AtomicUsize,
+    /// Speech Settings > "Even out the loudness": each piece is brought to the same loudness before its volume.
+    level: bool,
 }
 
 /// Raised when a change to ScanMaster makes pieces kept by an earlier version
@@ -253,15 +255,16 @@ impl RenderContext {
         let mut pronunciations: Vec<String> = db.as_ref().and_then(|db| db.all_pronunciation_entries().ok()).unwrap_or_default().iter().map(|e| format!("{e:?}")).collect();
         pronunciations.sort();
         let sorted_styles: std::collections::BTreeMap<_, _> = styles.iter().collect();
+        let level = crate::speech_manager::loudness_levelling_enabled();
         let sound = format!(
-            "{PART_FORMAT}|{}|{:?}|{}|{}|{}|{profile_effects:?}|{pause_sentence_ms}|{pause_paragraph_ms}|{profile_pan}|{stereo}|{sorted_styles:?}|{pronunciations:?}|{cloud:?}",
+            "{PART_FORMAT}|{}|{:?}|{}|{}|{}|{profile_effects:?}|{pause_sentence_ms}|{pause_paragraph_ms}|{profile_pan}|{stereo}|{sorted_styles:?}|{pronunciations:?}|{cloud:?}|{level}",
             settings.engine, settings.voice_id, settings.rate, settings.volume, settings.profile_id.is_some(),
         );
         PARTS_KEPT.store(0, Ordering::Relaxed);
         Self {
             parts, sound, part_keys: Default::default(), reused: Default::default(),
             settings, home_dir, neural: Mutex::new(Default::default()), profile_id, styles, engine_voices,
-            profile_effects, pause_sentence_ms, pause_paragraph_ms, profile_pan, stereo, cloud,
+            profile_effects, pause_sentence_ms, pause_paragraph_ms, profile_pan, stereo, cloud, level,
         }
     }
 
@@ -428,7 +431,9 @@ impl RenderContext {
             // does not have (which failed with an error that told nothing).
             other if other != "sapi5" && !other.is_empty() => return Err(format!("Save as Audio cannot use the speech engine \"{other}\". Choose another engine.")),
             _ => {
-                // SAPI applies the volume itself.
+                // SAPI applies the volume itself (at full volume when the loudness is levelled: the caller then
+                // levels the piece and gives it its volume).
+                let volume = if self.level { 100 } else { volume };
                 let wav = if tagged {
                     let (xml, _, _) = scanmaster_core::sapi_xml::to_sapi_xml(text, open_tags);
                     with_online_retries(|| crate::synthesize_sapi5_to_wav_with_voice(&xml, rate, volume, voice_id, true))?
@@ -439,7 +444,7 @@ impl RenderContext {
                 return Ok((audio.samples, audio.sample_rate));
             }
         };
-        if volume < 100 {
+        if volume < 100 && !self.level {
             let gain = volume.max(0) as f32 / 100.0;
             pcm.iter_mut().for_each(|s| *s *= gain);
         }
@@ -458,6 +463,8 @@ impl RenderContext {
         let mut pans: Vec<(usize, usize, f32)> = Vec::new();
         let mut sample_rate = 24000u32;
         let mut got_any = false;
+        // One levelling for the chapter: a piece's gain follows the one before it.
+        let mut leveler = scanmaster_core::loudness::Leveler::new();
         // SAPI speech tags still open (a tag can span pieces).
         let mut open_tags: Vec<String> = Vec::new();
 
@@ -513,7 +520,15 @@ impl RenderContext {
                         crate::lfm3_audio::set_pitch(seg_style.pitch);
                     }
                     crate::engine_host::set_pitch(seg_style.pitch);
-                    let (piece_pcm, sr) = self.render_text(piece, seg_style.voice_id.as_deref(), seg_style.rate, volume, &tags_before)?;
+                    let (mut piece_pcm, sr) = self.render_text(piece, seg_style.voice_id.as_deref(), seg_style.rate, volume, &tags_before)?;
+                    if self.level {
+                        // Levelled first, then given its volume (render_text left the piece at full volume).
+                        leveler.level(&mut piece_pcm, sr);
+                        if volume < 100 {
+                            let gain = volume.max(0) as f32 / 100.0;
+                            piece_pcm.iter_mut().for_each(|s| *s *= gain);
+                        }
+                    }
                     sample_rate = sr;
                     seg_pcm.extend(piece_pcm);
                     if i + 1 < pieces.len() {
@@ -1637,6 +1652,30 @@ mod pan_tests {
         let (l2, r2) = energy(&samples, 2 * frames / 3..frames);
         assert!(l1 > 10.0 * r1.max(0.001), "the first speaker is on the left: left {l1}, right {r1}");
         assert!(r2 > 10.0 * l2.max(0.001), "the second speaker is on the right: left {l2}, right {r2}");
+    }
+
+    /// With the real Windows voice: the loudness is levelled to the target when asked, and the volume still counts.
+    #[test]
+    #[ignore = "speaks with the Windows voice"]
+    fn an_export_with_levelling_is_at_the_target_loudness_and_keeps_the_volume() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let chapter = AudioChapter { title: "T".into(), blocks: vec![block("Levelling brings every sentence to the same loudness, whatever the voice.", "Speaker 1")] };
+        let loudness = |level: bool, volume: i32| {
+            let mut ctx = context(&[]);
+            ctx.level = level;
+            ctx.settings.volume = volume;
+            ctx.styles.clear();
+            let (samples, rate, _) = ctx.render_chapter(&chapter, &AtomicBool::new(false)).unwrap();
+            scanmaster_core::loudness::measure(&samples, rate).unwrap().speech_db
+        };
+        let plain = loudness(false, 100);
+        let levelled = loudness(true, 100);
+        let half = loudness(true, 50);
+        println!("plain {plain:.1} dB, levelled {levelled:.1} dB, levelled at volume 50 {half:.1} dB");
+        assert!((levelled - scanmaster_core::loudness::TARGET_DB).abs() < 1.0, "{levelled}");
+        assert!((levelled - half - 6.0).abs() < 1.0, "volume 50 is 6 dB under: {levelled} {half}");
     }
 
     #[test]

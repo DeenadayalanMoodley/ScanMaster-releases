@@ -1072,6 +1072,12 @@ fn render_chunks(
     let mut sapi_voices: std::collections::HashMap<Option<String>, (crate::sapi5::SapiRenderer, i32)> = std::collections::HashMap::new();
     let mut neural: Option<LoadedNeural> = None;
     let mut neural_voice = voice_id.clone();
+    // Speech Settings > "Even out the loudness": each piece is brought to the same loudness (before the volume,
+    // style volume and effects, which then work on the levelled piece).
+    let mut leveler = loudness_levelling_enabled().then(scanmaster_core::loudness::Leveler::new);
+    if leveler.is_some() {
+        scanmaster_core::logging::log_info("Speech", "Loudness levelling is on: each piece is brought to the same loudness");
+    }
     let cloud = crate::cloud_tts::provider_for_engine(engine);
     // SAPI speech tags still open (a tag can span pieces).
     let mut open_tags: Vec<String> = Vec::new();
@@ -1272,6 +1278,9 @@ fn render_chunks(
         };
         let words = if is_equation { Vec::new() } else { words };
         let (mut pcm, mut words) = trim_silence(pcm, sample_rate, words);
+        if let (Some(leveler), false) = (leveler.as_mut(), is_equation) {
+            leveler.level(&mut pcm, sample_rate);
+        }
         if lead_ms > 0 {
             let lead = (sample_rate as usize * lead_ms as usize) / 1000;
             pcm.splice(0..0, std::iter::repeat_n(0.0f32, lead));
@@ -2598,6 +2607,12 @@ pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
         }
         _ => Vec::new(),
     }
+}
+
+/// Whether speech is brought to the same loudness piece by piece (Speech Settings > "Even out the loudness";
+/// off unless turned on). Used by reading aloud and by saving as audio.
+pub(crate) fn loudness_levelling_enabled() -> bool {
+    crate::preferences_db_for_dialogs().is_some_and(|db| db.get_setting_bool("prefs.speech_level_loudness", false))
 }
 
 /// Whether paragraphs tagged with another language are read with a voice of that language

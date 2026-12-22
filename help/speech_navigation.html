@@ -140,6 +140,14 @@ have Increase, Decrease, Reset and Set Absolute… (type an exact value):</p>
       has no voice for the language, when you gave the paragraph's style a voice of its own (that one is kept), or on engines whose
       voices do not say what language they speak. This works with SAPI 5 voices and with speech engines added in the Plugin
       Manager; the other built-in engines read everything with the voice you chose.</li>
+  <li><strong>Even out the loudness</strong> (off unless you turn it on): each piece of speech, a sentence or a paragraph,
+      is brought to the same loudness before it is played or saved, so a reading does not swell and fade from one sentence to
+      the next. Only the speech counts in the measuring, not the silence between words, and a single word or letter is changed
+      little or not at all. The change is never more than 9 dB down or 6 dB up, differs by at most 3 dB from the piece before
+      it, and is reached over a few hundredths of a second, so the level never jumps. Nothing is made to clip. It works with
+      every speech engine, in reading aloud and in <strong>Save as Audio</strong> and the talking books, and the volume you set
+      (the reading volume and a style's volume) still applies afterwards. It evens the loudness only: it does not change the
+      tone or the pitch of the voice.</li>
   <li>Click <strong>OK</strong> to apply.</li>
 </ol>
 

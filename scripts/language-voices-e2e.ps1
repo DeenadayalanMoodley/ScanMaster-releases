@@ -25,7 +25,7 @@ $p = Open-App $html
 try {
   Check 'document opened' ((Editor-Text) -like '*Il fait beau*') (Editor-Text)
   Run-Command 1600 4000                                  # Speech > Read All
-  Run-Command 1600 1500                                  # stop
+  Run-Command 1603 1500                                  # Speech > Stop
   $log = Said
   $m = [regex]::Match($log, 'sapi5: (\d+) paragraph language tag\(s\) in the text, read with ([^\r\n]+)')
   Check 'reading found the two language tags' ($m.Success -and $m.Groups[1].Value -eq '2') $log
@@ -41,7 +41,7 @@ try {
     Check 'clicking it clears it' (([TB]::SendMessage($box, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()) -eq 0) }
   [TB]::PostMessage($dlg, 0x0111, [IntPtr]1, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 2
   $before = ([regex]::Matches((Said), 'paragraph language tag')).Count
-  Run-Command 1600 4000; Run-Command 1600 1500
+  Run-Command 1600 4000; Run-Command 1603 1500
   $after = ([regex]::Matches((Said), 'paragraph language tag')).Count
   Check 'with the box cleared the reading does not switch voices' ($after -eq $before) "before $before after $after"
 } finally { Stop-App }
