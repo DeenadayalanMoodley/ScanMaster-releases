@@ -19,12 +19,28 @@ pub(crate) fn show_help_dialog(hwnd_owner: HWND) {
 /// Opens help page `topic` (its file name without ".html", such as
 /// "keyboard_shortcuts"), or the first page, in the default browser.
 pub(crate) fn show_help_topic(hwnd_owner: HWND, topic: Option<&str>) {
+    show_help_section(hwnd_owner, topic, "");
+}
+
+/// Opens help page `topic` at the section with id `section` ("" for the page).
+pub(crate) fn show_help_section(hwnd_owner: HWND, topic: Option<&str>, section: &str) {
     let page = format!("{}.html", topic.unwrap_or("index"));
     let Some(path) = find_help_dir().map(|dir| dir.join(&page)).filter(|p| p.is_file()) else {
         let _ = crate::show_message_box(hwnd_owner, &format!("The help page {page} is missing: the help folder should be next to Scan Master's program folder."), "Help");
         return;
     };
-    let file = framework::to_wide(&path.to_string_lossy());
+    let target = super::help_map::target_for(&path, section);
+    // Test hook: write the address to a file instead of opening a browser.
+    if let Ok(log) = std::env::var("SCANMASTER_TEST_HELP_LOG") {
+        if !log.is_empty() {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+                let _ = writeln!(f, "{target}");
+            }
+            return;
+        }
+    }
+    let file = framework::to_wide(&target);
     let verb = framework::to_wide("open");
     let result = unsafe {
         windows::Win32::UI::Shell::ShellExecuteW(
@@ -40,6 +56,57 @@ pub(crate) fn show_help_topic(hwnd_owner: HWND, topic: Option<&str>) {
     if result.0 as isize <= 32 {
         let _ = crate::show_message_box(hwnd_owner, &format!("The help couldn't be opened in a web browser. The page is {}", path.display()), "Help");
     }
+}
+
+/// F1 in a dialog opens that dialog's help section. A hook on this thread's
+/// message queue sees the key whichever loop is running (the main one or a
+/// dialog's own), and swallows it when the window it is for has an entry in
+/// the help map. The main window keeps its own F1 (the User Manual).
+pub(crate) fn install_f1_hook() {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, WH_GETMESSAGE};
+    unsafe {
+        let thread = windows::Win32::System::Threading::GetCurrentThreadId();
+        let _ = SetWindowsHookExW(WH_GETMESSAGE, Some(f1_hook), None, thread);
+    }
+}
+
+/// The class name of window `hwnd`.
+fn class_of(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let n = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n.min(buf.len())])
+}
+
+unsafe extern "system" fn f1_hook(code: i32, wparam: windows::Win32::Foundation::WPARAM, lparam: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F1, VK_MENU, VK_SHIFT};
+    use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, GetAncestor, GA_ROOT, MSG, PM_REMOVE, WM_KEYDOWN, WM_NULL};
+    // Only a message being taken off the queue (PM_REMOVE), not one peeked at.
+    if code >= 0 && wparam.0 as u32 == PM_REMOVE.0 && lparam.0 != 0 {
+        let msg = &mut *(lparam.0 as *mut MSG);
+        if msg.message == WM_KEYDOWN && msg.wParam.0 == VK_F1.0 as usize {
+            let down = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| GetKeyState(vk.0 as i32) < 0;
+            if !down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU) {
+                let root = GetAncestor(msg.hwnd, GA_ROOT);
+                if !root.0.is_null() {
+                    let class = class_of(root);
+                    // Pressing F1 to assign it as a shortcut must reach the capture window.
+                    if class != "ScanMasterKeyCaptureClass" {
+                        if let Some((page, section)) = super::help_map::help_for_class(&class) {
+                            let section = if class == "ScanMasterPreferencesDialogClass" {
+                                super::preferences::current_category(root).map(super::help_map::preferences_section).unwrap_or_default()
+                            } else {
+                                section.to_string()
+                            };
+                            msg.message = WM_NULL;
+                            show_help_section(root, Some(page), &section);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
 }
 
 /// The help folder: next to the program's folder (`help` beside `app`), in

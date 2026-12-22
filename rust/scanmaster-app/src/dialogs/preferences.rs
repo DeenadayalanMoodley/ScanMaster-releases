@@ -285,6 +285,15 @@ const PAGE_IDS: &[&[i32]] = &[
     &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, PREF_ID_RECOVERY_COPIES, PREF_ID_PDF_STRICT, PREF_ID_ACCESSIBILITY_GATE, 4754, PREF_ID_LOG_LEVEL, PREF_ID_DEBUG_CONSOLE, PREF_ID_OPEN_PROTECTED_RO, PREF_ID_OPEN_INTERNET_RO],
 ];
 
+/// The categories, in the order of the list (for the help map's test).
+pub(crate) fn category_names() -> &'static [&'static str] { CATEGORIES }
+
+/// The category showing in the open Preferences dialog `hwnd`, by name.
+pub(crate) fn current_category(hwnd: HWND) -> Option<&'static str> {
+    let sel = get_list_sel(hwnd, PREF_ID_CATEGORY_LIST);
+    if sel < 0 { None } else { CATEGORIES.get(sel as usize).copied() }
+}
+
 const CATEGORIES: &[&str] = &[
     "General", "Appearance", "Languages", "Spelling", "Grammar",
     "OCR", "Cloud OCR", "Scanning", "Speech", "Cloud TTS", "Effect Presets", "Earcons",

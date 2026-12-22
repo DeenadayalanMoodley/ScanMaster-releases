@@ -3466,6 +3466,7 @@ fn run_app(
     // navigation was silently broken since this file switched to the
     // RichEdit/synchronous-pump architecture. Fixed by moving the same
     // per-dialog routing chain into the pump that's actually running.
+    dialogs::help::install_f1_hook();
     let mut msg = MSG::default();
     loop {
         let result = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, None, 0, 0) };
