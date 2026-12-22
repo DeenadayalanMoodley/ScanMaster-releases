@@ -76,6 +76,13 @@ Get-PnpDevice -Class Image -Status OK -ErrorAction SilentlyContinue |
 "#;
 
 pub fn discover_devices() -> Result<Vec<EsclDeviceInfo>, String> {
+    // Test hook (scripts\scan-busy-e2e.ps1): the one scanner at this address, a fake on this computer,
+    // instead of asking Windows what is on the network.
+    if let Ok(url) = std::env::var("SCANMASTER_TEST_ESCL_URL") {
+        if !url.trim().is_empty() {
+            return Ok(vec![EsclDeviceInfo { name: "Fake test scanner".to_string(), url: url.trim().to_string() }]);
+        }
+    }
     // PowerShell's `-EncodedCommand` requires UTF-16LE bytes, base64-encoded
     // - matches the C# original's `Encoding.Unicode.GetBytes` exactly (.NET
     // `Encoding.Unicode` is UTF-16LE), not guessed.
@@ -559,7 +566,9 @@ pub fn scan_job_pages(base_url: &str, options: &EsclScanOptions, max_pages: usiz
 }
 
 const NO_MORE_PAGES: &str = "The scanner has no more pages.";
-const PAGE_NOT_READY: &str = "The scanner is busy.";
+// Not the "busy" of a scanner that is in use (that one is waited for before a scan starts): this is
+// a running job whose next sheet is not ready, waited for here.
+const PAGE_NOT_READY: &str = "The scanner did not have the next page ready.";
 const BUSY_WAITS_SECONDS: [u64; 6] = [1, 2, 3, 3, 3, 3];
 
 fn wait_unless_cancelled(seconds: u64, cancel: &std::sync::atomic::AtomicBool) {
@@ -777,6 +786,28 @@ mod acquisition_tests {
             ("DELETE", "/eSCL/ScanJobs/abc-123") => (200, String::new(), Vec::new()),
             _ => (404, String::new(), Vec::new()),
         }
+    }
+
+    /// A scanner that is in use answers the new job with 503 ("busy"); asked again a moment later it
+    /// takes the job. Run the way the Scan window does, with the wait shortened for the test.
+    #[test]
+    fn a_busy_network_scanner_is_asked_again_and_then_scans() {
+        let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = posts.clone();
+        let normal = job_server();
+        let (base, seen, _server) = fake_scanner(move |method, path| {
+            if method == "POST" && counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                return (503, String::new(), Vec::new());
+            }
+            normal(method, path)
+        });
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut told = 0;
+        let result = crate::scanner::retry_while_busy(&cancel, Duration::from_secs(5), Duration::from_millis(100), &mut |_, _| told += 1, &mut || scan_page(&base, &options("Platen")));
+        assert_eq!(result.unwrap().image_bytes, vec![0x89, b'P', b'N', b'G', 1, 2, 3]);
+        assert_eq!(told, 2);
+        let posts_seen = seen.lock().unwrap().iter().filter(|(m, _, _)| m == "POST").count();
+        assert_eq!(posts_seen, 3, "the job was asked for three times");
     }
 
     /// Real bug this guards against: the job's address was never read from the scanner's reply; it

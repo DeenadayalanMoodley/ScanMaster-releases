@@ -47,6 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::framework;
+use crate::driver_call;
 use crate::scanner::{self, ColorMode, InsertPosition, ScanMode, ScanOperation, ScannedPage, ScannerProtocol};
 
 pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterScanDialogClass";
@@ -94,6 +95,9 @@ static PENDING_DPI: Mutex<Option<Vec<i32>>> = Mutex::new(None);
 static PENDING_TEST: Mutex<Option<String>> = Mutex::new(None);
 static PENDING_PAGES: Mutex<Vec<ScannedPage>> = Mutex::new(Vec::new());
 static SCAN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+/// Something the scan thread wants heard, not only shown: said by the window's thread when it next
+/// shows the status (the status line is not read out by a screen reader).
+static PENDING_SPEECH: Mutex<Option<String>> = Mutex::new(None);
 static WORKER_RUNNING: Mutex<bool> = Mutex::new(false);
 /// Preferences > Scanning > "Scan in background": the dialog closes while
 /// the scan runs and the result is announced.
@@ -733,18 +737,23 @@ fn run_scan_job(hwnd_raw: usize, job: ScanJob, cancel: &AtomicBool) {
     match job.mode {
         ScanMode::Single | ScanMode::Manual => {
             report_status(hwnd_raw, &format!("Scanning with {} at {} DPI...", device.name(), job.dpi));
-            scan_one_page(hwnd_raw, device.as_ref(), &options);
+            scan_one_page(hwnd_raw, device.as_ref(), &options, cancel);
         }
         ScanMode::Adf => {
             report_status(hwnd_raw, "Scanning from the document feeder...");
             let mut count = 0usize;
-            let result = device.scan_pages(&options, job.max_adf_pages.max(1) as usize, cancel, &mut |page| {
+            let mut on_page = |page: ScannedPage| {
                 count += 1;
                 report_status(hwnd_raw, &format!("Scanned page {count} (feeder)..."));
                 report_page(hwnd_raw, page);
-            });
+            };
+            let max_pages = job.max_adf_pages.max(1) as usize;
+            // A busy scanner is waited for before the first page; later errors are not "busy".
+            let result = while_busy(hwnd_raw, cancel, &mut || device.scan_pages(&options, max_pages, cancel, &mut on_page));
             match result {
+                Ok(n) if cancel.load(Ordering::SeqCst) => report_status(hwnd_raw, &format!("{} {n} page(s) kept.", cancelled_words())),
                 Ok(n) => report_status(hwnd_raw, &format!("Feeder scan complete: {n} page(s).")),
+                Err(e) if e == scanner::CANCELLED => report_status(hwnd_raw, &cancelled_words()),
                 Err(e) if count > 0 => report_status(hwnd_raw, &e),
                 Err(e) => report_status(hwnd_raw, &format!("Scan failed: {e}")),
             }
@@ -760,10 +769,14 @@ fn run_scan_job(hwnd_raw: usize, job: ScanJob, cancel: &AtomicBool) {
                 }
                 if cancel.load(Ordering::SeqCst) { break; }
                 report_status(hwnd_raw, &format!("Scanning page {}...", count + 1));
-                match device.scan_page(&options) {
+                match while_busy(hwnd_raw, cancel, &mut || device.scan_page_cancellable(&options, cancel)) {
                     Ok(page) => {
                         report_page(hwnd_raw, page);
                         count += 1;
+                    }
+                    Err(e) if e == scanner::CANCELLED => {
+                        report_status(hwnd_raw, &format!("{} {count} page(s) kept.", cancelled_words()));
+                        return;
                     }
                     Err(e) => {
                         report_status(hwnd_raw, &format!("Timed scan stopped: {e}"));
@@ -776,15 +789,48 @@ fn run_scan_job(hwnd_raw: usize, job: ScanJob, cancel: &AtomicBool) {
     }
 }
 
-fn scan_one_page(hwnd_raw: usize, device: &dyn scanner::ScannerDevice, options: &scanner::ScanOptions) {
-    match device.scan_page(options) {
+fn scan_one_page(hwnd_raw: usize, device: &dyn scanner::ScannerDevice, options: &scanner::ScanOptions, cancel: &AtomicBool) {
+    match while_busy(hwnd_raw, cancel, &mut || device.scan_page_cancellable(options, cancel)) {
         Ok(page) => {
             let bytes = page.image_bytes.len();
             report_page(hwnd_raw, page);
             report_status(hwnd_raw, &format!("Scan complete: {bytes} bytes."));
         }
+        Err(e) if e == scanner::CANCELLED => report_status(hwnd_raw, &cancelled_words()),
         Err(e) => report_status(hwnd_raw, &format!("Scan failed: {e}")),
     }
+}
+
+/// What is said when Cancel ended a scan.
+fn cancelled_words() -> String {
+    if driver_call::abandoned_calls() > 0 {
+        "Scan cancelled. The scanner's driver may still be finishing the page; if the scanner says it is busy, wait a moment.".to_string()
+    } else {
+        "Scan cancelled.".to_string()
+    }
+}
+
+/// Runs `attempt` again while the scanner says it is busy, up to 15 seconds, saying so (and speaking
+/// it the first time) and stopping at Cancel. See `scanner::retry_while_busy`.
+fn while_busy<T>(hwnd_raw: usize, cancel: &AtomicBool, attempt: &mut dyn FnMut() -> Result<T, String>) -> Result<T, String> {
+    scanner::retry_while_busy(cancel, scanner::BUSY_WAIT, scanner::BUSY_STEP, &mut |left, first| {
+        let seconds = left.as_secs_f32().round() as u64;
+        if first {
+            let mut say = format!("The scanner is busy. Waiting up to {seconds} seconds for it. Choose Cancel to stop waiting.");
+            if driver_call::abandoned_calls() > 0 {
+                say.push_str(" A page you cancelled earlier may still be finishing in the scanner's driver.");
+            }
+            report_spoken(hwnd_raw, &say);
+        } else {
+            report_status(hwnd_raw, &format!("The scanner is busy. Waiting for it, {seconds} seconds left. Choose Cancel to stop."));
+        }
+    }, attempt)
+}
+
+/// Shown like `report_status`, and also spoken.
+fn report_spoken(hwnd_raw: usize, text: &str) {
+    *PENDING_SPEECH.lock().unwrap() = Some(text.to_string());
+    report_status(hwnd_raw, text);
 }
 
 fn report_status(hwnd_raw: usize, text: &str) {
@@ -841,6 +887,9 @@ fn report_one_page(hwnd_raw: usize, mut page: ScannedPage) {
 fn on_status(hwnd: HWND) {
     if let Some(text) = PENDING_STATUS.lock().unwrap().take() {
         set_status(hwnd, &text);
+        if let Some(say) = PENDING_SPEECH.lock().unwrap().take() {
+            crate::announce_for_screen_reader(say);
+        }
         // A scan that failed on an untrusted certificate: offer to trust it.
         if crate::escl_trust::offer_trust(hwnd) {
             set_status(hwnd, "Scanner trusted. Scan again.");

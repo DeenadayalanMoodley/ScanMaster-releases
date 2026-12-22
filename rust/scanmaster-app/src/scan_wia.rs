@@ -31,7 +31,7 @@
 
 use windows::core::{BSTR, GUID, PCWSTR};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, CLSIDFromProgID,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, CLSIDFromProgID,
     COINIT_APARTMENTTHREADED, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET,
     DISPPARAMS, EXCEPINFO, IDispatch,
 };
@@ -62,6 +62,18 @@ pub fn ensure_com_initialized() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok();
     }
+}
+
+/// Runs `work` in a COM apartment of its own, for a thread made just for one call into the scanner
+/// driver (`driver_call`): the WIA objects are made, used and dropped inside `work`, never shared
+/// with another thread. The apartment is left when `work` returns, if it was entered here.
+pub fn in_apartment<T>(work: impl FnOnce() -> T) -> T {
+    let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let result = work();
+    if entered {
+        unsafe { CoUninitialize() };
+    }
+    result
 }
 
 /// Enumerate WIA scanner devices via the given automation ProgID
@@ -309,7 +321,7 @@ fn wia_connect(prog_id: &str, device_id: &str) -> Result<IDispatch, String> {
     // Call Connect() on the device info - this returns the root item
     let id = dispid_for(&device, "Connect").map_err(|e| format!("Connect not found: {e}"))?;
     let result = invoke(&device, id, DISPATCH_METHOD, &mut [])
-        .map_err(|e| format!("Connect failed: {e}"))?;
+        .map_err(|e| error_words(e.code().0 as u32).map(str::to_string).unwrap_or_else(|| format!("Connect failed: {e}")))?;
     IDispatch::try_from(&result)
         .map_err(|e| format!("Connect did not return IDispatch: {e}"))
 }
@@ -410,6 +422,8 @@ pub fn scan_page(
     contrast: i32,
     feeder: bool,
     duplex: bool,
+    // Called just before the page is transferred: from there on the call may take minutes.
+    before_transfer: &dyn Fn(),
 ) -> Result<WiaTransferResult, String> {
     // Connect to the device
     let root = wia_connect(prog_id, device_id)?;
@@ -441,6 +455,7 @@ pub fn scan_page(
     }
 
     // Transfer the image
+    before_transfer();
     let image_bytes = wia_transfer(&item)?;
 
     Ok(WiaTransferResult {
@@ -525,6 +540,19 @@ pub fn test_connection(prog_id: &str, device_id: &str) -> Result<(bool, String),
 #[cfg(test)]
 mod live_tests {
     use super::*;
+
+    #[test]
+    fn a_busy_scanner_is_known_by_its_words() {
+        assert!(crate::scanner::is_busy(error_words(0x8021_0006).unwrap()));
+        assert!(!crate::scanner::is_busy(error_words(0x8021_0002).unwrap()));
+    }
+
+    /// The WIA objects made on a thread of its own, as `driver_call` runs them (no scanner needed).
+    #[test]
+    fn wia_works_in_an_apartment_of_its_own() {
+        let found = std::thread::spawn(|| in_apartment(|| get_devices("WIA.DeviceManager").map(|d| d.len()))).join().unwrap();
+        assert!(found.is_ok(), "{found:?}");
+    }
 
     #[test]
     fn scanner_error_codes_are_put_into_words() {

@@ -6,7 +6,7 @@
 //!
 //! Threading: all COM operations run on dedicated STA threads to match C# behavior.
 
-use crate::{scan_escl, scan_twain, scan_wia};
+use crate::{driver_call, scan_escl, scan_twain, scan_wia};
 
 // ============================================================================
 // Public types
@@ -596,6 +596,59 @@ pub fn enumerate_all(include_twain: bool) -> Vec<Box<dyn ScannerDevice>> {
     devices
 }
 
+/// What a scan that was stopped with Cancel returns instead of a page.
+pub(crate) const CANCELLED: &str = "The scan was cancelled.";
+
+/// How every busy scanner begins its error, whatever it is reached by (Windows: "The scanner is busy.
+/// Close other scanning programs..."; network: "The scanner is busy. Wait for it to finish...").
+pub(crate) const BUSY: &str = "The scanner is busy.";
+
+/// How long a scanner that says it is busy is waited for, and how often it is asked again.
+pub(crate) const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+pub(crate) const BUSY_STEP: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub(crate) fn is_busy(error: &str) -> bool {
+    error.starts_with(BUSY)
+}
+
+/// Runs `attempt` again while the scanner says it is busy (another program, a page that was given up
+/// on and is still being finished, or a printer that is printing), up to `total`, `step` apart.
+/// `on_wait` is told how long is left, and whether this is the first wait. Cancel ends the wait with
+/// [`CANCELLED`]. Any other error, and success, end it at once; a scanner still busy at the end is
+/// the busy error, with how long it was waited for.
+pub(crate) fn retry_while_busy<T>(
+    cancel: &std::sync::atomic::AtomicBool,
+    total: std::time::Duration,
+    step: std::time::Duration,
+    on_wait: &mut dyn FnMut(std::time::Duration, bool),
+    attempt: &mut dyn FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let started = std::time::Instant::now();
+    let mut first = true;
+    loop {
+        let error = match attempt() {
+            Err(e) if is_busy(&e) => e,
+            other => return other,
+        };
+        let waited = started.elapsed();
+        if waited + step > total {
+            return Err(format!("{error} It was still busy after {} seconds.", total.as_secs()));
+        }
+        on_wait(total - waited, first);
+        first = false;
+        let until = std::time::Instant::now() + step;
+        while std::time::Instant::now() < until {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(CANCELLED.to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(CANCELLED.to_string());
+        }
+    }
+}
+
 /// What is said when a feeder batch fails part of the way through.
 pub(crate) fn stopped_after(count: usize, error: &str) -> String {
     let (pages, kept) = if count == 1 { ("1 page".to_string(), "That page is kept.") } else { (format!("{count} pages"), "Those pages are kept.") };
@@ -621,6 +674,13 @@ pub trait ScannerDevice: Send + Sync {
     /// Scan a single page and return raw image bytes.
     fn scan_page(&self, options: &ScanOptions) -> Result<ScannedPage, String>;
 
+    /// Like `scan_page`, but a scanner whose driver can be waited on in a way that ends (Windows
+    /// scanners: see `driver_call`) stops waiting when `cancel` is set, with [`CANCELLED`]. Others
+    /// scan the page as usual.
+    fn scan_page_cancellable(&self, options: &ScanOptions, _cancel: &std::sync::atomic::AtomicBool) -> Result<ScannedPage, String> {
+        self.scan_page(options)
+    }
+
     /// Whether an error after at least one page only means the feeder has run out. A driver whose
     /// words for that are not known (TWAIN) has every such error taken as the end.
     fn is_feeder_end(&self, _error: &str) -> bool {
@@ -635,11 +695,13 @@ pub trait ScannerDevice: Send + Sync {
     fn scan_pages(&self, options: &ScanOptions, max_pages: usize, cancel: &std::sync::atomic::AtomicBool, on_page: &mut dyn FnMut(ScannedPage)) -> Result<usize, String> {
         let mut count = 0;
         while count < max_pages && !cancel.load(std::sync::atomic::Ordering::SeqCst) {
-            match self.scan_page(options) {
+            match self.scan_page_cancellable(options, cancel) {
                 Ok(page) => {
                     on_page(page);
                     count += 1;
                 }
+                // Cancel during a page: what was scanned is kept.
+                Err(e) if e == CANCELLED => break,
                 Err(e) if count == 0 => return Err(e),
                 Err(e) if self.is_feeder_end(&e) => break,
                 Err(e) => return Err(stopped_after(count, &e)),
@@ -692,45 +754,75 @@ impl ScannerDevice for WiaScanner {
     }
 
     fn test_connection(&self) -> Result<(bool, String), String> {
-        // Real Connect()-based test - `scan_wia::test_connection` already
-        // existed and did the real COM `Connect()` call, it just wasn't
-        // wired to this trait method (a real, found-not-guessed gap: the
-        // stub below claimed "not yet fully implemented" while the real
-        // implementation sat unused one file over).
-        scan_wia::test_connection(&self.prog_id, &self.device_id)
+        // Real Connect()-based test, on a call that can be given up on: a hung driver must not leave
+        // the Scan window "testing" for ever.
+        let (prog_id, device_id) = (self.prog_id.clone(), self.device_id.clone());
+        match driver_call::run_limited(&NEVER, WIA_LIMITS, move |_| scan_wia::in_apartment(|| scan_wia::test_connection(&prog_id, &device_id))) {
+            driver_call::Outcome::Done(result) => result,
+            driver_call::Outcome::Cancelled => Err(CANCELLED.to_string()),
+            driver_call::Outcome::TimedOut(limit) => Err(driver_stuck(limit)),
+        }
     }
 
     fn get_supported_dpi(&self) -> Result<Vec<i32>, String> {
         // The scanner's own list/range (WIA_IPS_XRES); the usual values if
-        // it can't be asked (busy, offline, a driver without the property).
-        scan_wia::ensure_com_initialized();
-        match scan_wia::supported_dpi(&self.prog_id, &self.device_id) {
-            Ok(dpis) => Ok(dpis),
-            Err(e) => {
+        // it can't be asked (busy, offline, hung, a driver without the property).
+        let (prog_id, device_id) = (self.prog_id.clone(), self.device_id.clone());
+        match driver_call::run_limited(&NEVER, WIA_LIMITS, move |_| scan_wia::in_apartment(|| scan_wia::supported_dpi(&prog_id, &device_id))) {
+            driver_call::Outcome::Done(Ok(dpis)) => Ok(dpis),
+            driver_call::Outcome::Done(Err(e)) => {
                 scanmaster_core::logging::log_warn("Scan", &format!("WIA resolution query failed, using defaults: {e}"));
+                Ok(wia_consts::FALLBACK_DPI.to_vec())
+            }
+            driver_call::Outcome::Cancelled | driver_call::Outcome::TimedOut(_) => {
+                scanmaster_core::logging::log_warn("Scan", "WIA resolution query did not finish, using defaults");
                 Ok(wia_consts::FALLBACK_DPI.to_vec())
             }
         }
     }
 
     fn scan_page(&self, options: &ScanOptions) -> Result<ScannedPage, String> {
-        // Use WIA scan via COM interop
-        let result = scan_wia::scan_page(
-            &self.prog_id,
-            &self.device_id,
-            options.dpi,
-            options.wia_data_type(),
-            options.brightness,
-            options.contrast,
-            options.source == ScanSource::Feeder,
-            options.duplex,
-        )?;
-
-        Ok(ScannedPage {
-            image_bytes: result.image_bytes,
-            ocr_text: String::new(), // OCR done separately if needed
-        })
+        self.scan_page_cancellable(options, &NEVER)
     }
+
+    /// The scan is one call into Windows' scanner driver, which has nothing to cancel it by and may
+    /// never return: it runs on a thread of its own, waited on in small steps (see `driver_call`).
+    fn scan_page_cancellable(&self, options: &ScanOptions, cancel: &std::sync::atomic::AtomicBool) -> Result<ScannedPage, String> {
+        let (prog_id, device_id) = (self.prog_id.clone(), self.device_id.clone());
+        let (dpi, data_type, brightness, contrast) = (options.dpi, options.wia_data_type(), options.brightness, options.contrast);
+        let (feeder, duplex) = (options.source == ScanSource::Feeder, options.duplex);
+        let outcome = driver_call::run_limited(cancel, WIA_LIMITS, move |phase| {
+            scan_wia::in_apartment(|| scan_wia::scan_page(&prog_id, &device_id, dpi, data_type, brightness, contrast, feeder, duplex, &|| phase.transfer_started()))
+        });
+        match outcome {
+            driver_call::Outcome::Done(result) => Ok(ScannedPage {
+                image_bytes: result?.image_bytes,
+                ocr_text: String::new(), // OCR done separately if needed
+            }),
+            driver_call::Outcome::Cancelled => Err(CANCELLED.to_string()),
+            driver_call::Outcome::TimedOut(limit) => Err(driver_stuck(limit)),
+        }
+    }
+}
+
+/// Never set: the flag for calls nobody can cancel.
+static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How long Windows' scanner driver may take before it is given up on: to answer at all, and then to
+/// deliver a page (a slow scanner at a high resolution takes minutes).
+const WIA_LIMITS: driver_call::Limits = driver_call::Limits {
+    // A network scanner that is switched off takes Windows 35 to 55 seconds to call it offline, and a
+    // scan started behind a page that was given up on waits for that one first.
+    setup: std::time::Duration::from_secs(120),
+    transfer: std::time::Duration::from_secs(10 * 60),
+};
+
+/// What is said when the driver did not answer in time.
+pub(crate) fn driver_stuck(limit: std::time::Duration) -> String {
+    let secs = limit.as_secs();
+    let how_long = if secs >= 120 { format!("{} minutes", secs / 60) } else { format!("{secs} seconds") };
+    let earlier = if driver_call::abandoned_calls() > 0 { " A page you cancelled earlier may still be held by the driver." } else { "" };
+    format!("The scanner did not answer within {how_long}. Its driver may be stuck. Turn the scanner off and on, then scan again.{earlier}")
 }
 
 // ============================================================================
@@ -914,6 +1006,66 @@ mod live_scan_tests {
         std::fs::write(std::env::temp_dir().join("scanmaster_live_wia.png"), &page.image_bytes).unwrap();
     }
 
+    /// The same page as `live_wia_scan` but with the WIA call made straight on this thread, with no
+    /// time limit, and timed: tells a slow scanner from a hang in the thread around the call.
+    #[test]
+    #[ignore]
+    fn live_wia_direct() {
+        let devices = scan_wia::get_devices("WIA.DeviceManager").expect("enumerate");
+        let info = devices.first().expect("no WIA scanner found");
+        let at = std::time::Instant::now();
+        let result = scan_wia::in_apartment(|| scan_wia::scan_page(&info.prog_id, &info.device_id, 150, 1, 0, 0, false, false, &|| println!("   transfer starts at {:?}", at.elapsed())));
+        println!("direct: {:?} after {:?}", result.map(|r| r.image_bytes.len()), at.elapsed());
+    }
+
+    /// What a real Windows scanner does when a page is cancelled and when it is asked twice at once.
+    /// Scans real pages from the glass (150 dpi, grey). Run on request:
+    /// `cargo test --release live_wia_cancel_and_busy -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_wia_cancel_and_busy() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        let devices = get_devices(ScannerProtocol::WiaDefault);
+        let dev = devices.first().expect("no WIA scanner found");
+        let options = ScanOptions { dpi: 150, color_mode: ColorMode::Grayscale, ..Default::default() };
+        let at = Instant::now();
+        let page = dev.scan_page_cancellable(&options, &AtomicBool::new(false));
+        println!("1. a normal page: {:?} after {:?}", page.as_ref().map(|p| p.image_bytes.len()), at.elapsed());
+        assert!(page.is_ok());
+
+        // Cancel 2 s into a page.
+        let cancel = AtomicBool::new(false);
+        let at = Instant::now();
+        let result = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_secs(2));
+                cancel.store(true, Ordering::SeqCst);
+            });
+            dev.scan_page_cancellable(&options, &cancel)
+        });
+        println!("2. cancelled at 2 s: {:?} after {:?}; calls the driver still holds: {}", result.as_ref().map(|p| p.image_bytes.len()), at.elapsed(), crate::driver_call::abandoned_calls());
+
+        // A new page straight away, waiting while the scanner says it is busy.
+        let at = Instant::now();
+        let mut waits = 0;
+        let next = retry_while_busy(&AtomicBool::new(false), BUSY_WAIT, BUSY_STEP, &mut |left, first| {
+            waits += 1;
+            println!("   busy, waiting ({left:?} left, first={first}) at {:?}", at.elapsed());
+        }, &mut || dev.scan_page_cancellable(&options, &AtomicBool::new(false)));
+        println!("3. the next page: {:?} after {:?}, {waits} wait(s); calls the driver still holds: {}", next.as_ref().map(|p| p.image_bytes.len()), at.elapsed(), crate::driver_call::abandoned_calls());
+
+        // Two at once: the second is held off by the scanner itself.
+        let at = Instant::now();
+        let (first, second) = std::thread::scope(|s| {
+            let a = s.spawn(|| dev.scan_page_cancellable(&options, &AtomicBool::new(false)));
+            std::thread::sleep(Duration::from_millis(1500));
+            let b = s.spawn(|| retry_while_busy(&AtomicBool::new(false), BUSY_WAIT, BUSY_STEP, &mut |left, first| println!("   busy, waiting ({left:?} left, first={first}) at {:?}", at.elapsed()), &mut || dev.scan_page_cancellable(&options, &AtomicBool::new(false))));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        println!("4. two at once: first {:?}, second {:?} after {:?}", first.map(|p| p.image_bytes.len()), second.map(|p| p.image_bytes.len()), at.elapsed());
+    }
+
     /// The first WIA scanner's resolutions: `cargo test --release live_wia_dpi -- --ignored --nocapture`.
     #[test]
     #[ignore]
@@ -947,6 +1099,96 @@ mod live_scan_tests {
         assert_eq!(run(scan_wia::FEEDER_EMPTY), Ok(2));
         let jam = scan_wia::error_words(0x8021_0002).unwrap();
         assert_eq!(run(jam), Err(format!("The scan failed after 2 pages: {jam} Those pages are kept.")));
+    }
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    const BUSY_NETWORK: &str = "The scanner is busy. Wait for it to finish and try again.";
+
+    /// A scanner that is busy for the first attempts, then gives a page.
+    #[test]
+    fn a_busy_scanner_is_waited_for_and_then_scanned() {
+        let attempts = AtomicUsize::new(0);
+        let mut waits = Vec::new();
+        let result = retry_while_busy(&AtomicBool::new(false), Duration::from_secs(2), Duration::from_millis(100), &mut |_, first| waits.push(first), &mut || {
+            if attempts.fetch_add(1, Ordering::SeqCst) < 2 { Err(BUSY_NETWORK.to_string()) } else { Ok("page") }
+        });
+        assert_eq!(result, Ok("page"));
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        assert_eq!(waits, vec![true, false], "told at the first wait, then quietly");
+    }
+
+    #[test]
+    fn a_scanner_that_stays_busy_is_given_up_on_and_says_how_long_it_waited() {
+        let attempts = AtomicUsize::new(0);
+        let started = std::time::Instant::now();
+        let result: Result<(), String> = retry_while_busy(&AtomicBool::new(false), Duration::from_millis(500), Duration::from_millis(100), &mut |_, _| {}, &mut || {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Err(scan_wia::error_words(0x8021_0006).unwrap().to_string())
+        });
+        let error = result.unwrap_err();
+        assert!(error.starts_with("The scanner is busy.") && error.ends_with("It was still busy after 0 seconds."), "{error}");
+        assert!(attempts.load(Ordering::SeqCst) >= 4);
+        assert!(started.elapsed() < Duration::from_millis(900));
+    }
+
+    #[test]
+    fn cancel_ends_the_wait_for_a_busy_scanner() {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let setter = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            setter.store(true, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let result: Result<(), String> = retry_while_busy(&cancel, Duration::from_secs(15), Duration::from_secs(2), &mut |_, _| {}, &mut || Err(BUSY_NETWORK.to_string()));
+        assert_eq!(result, Err(CANCELLED.to_string()));
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    }
+
+    /// Only "busy" is waited for: a jam, an empty feeder or a lost connection is told at once.
+    #[test]
+    fn other_errors_are_not_retried() {
+        for error in [scan_wia::error_words(0x8021_0002).unwrap(), scan_wia::FEEDER_EMPTY, "The scanner is not ready (it may be in use, out of paper, or have its cover open)."] {
+            let attempts = AtomicUsize::new(0);
+            let result: Result<(), String> = retry_while_busy(&AtomicBool::new(false), Duration::from_secs(2), Duration::from_millis(100), &mut |_, _| {}, &mut || {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                Err(error.to_string())
+            });
+            assert_eq!(result, Err(error.to_string()));
+            assert_eq!(attempts.load(Ordering::SeqCst), 1, "{error}");
+        }
+    }
+
+    /// Cancel during a page ends a batch with the pages already scanned, not with an error.
+    #[test]
+    fn cancel_during_a_page_keeps_the_pages_so_far() {
+        struct Cancelling(AtomicUsize);
+        impl ScannerDevice for Cancelling {
+            fn name(&self) -> &str { "test" }
+            fn protocol_name(&self) -> &str { "test" }
+            fn is_available(&self) -> bool { true }
+            fn test_connection(&self) -> Result<(bool, String), String> { Ok((true, String::new())) }
+            fn get_supported_dpi(&self) -> Result<Vec<i32>, String> { Ok(Vec::new()) }
+            fn scan_page(&self, _: &ScanOptions) -> Result<ScannedPage, String> { Err("not used".into()) }
+            fn scan_page_cancellable(&self, _: &ScanOptions, _: &AtomicBool) -> Result<ScannedPage, String> {
+                if self.0.fetch_add(1, Ordering::SeqCst) < 2 { Ok(ScannedPage { image_bytes: vec![1], ocr_text: String::new() }) } else { Err(CANCELLED.to_string()) }
+            }
+        }
+        let mut pages = 0;
+        let result = Cancelling(Default::default()).scan_pages(&ScanOptions::default(), 10, &AtomicBool::new(false), &mut |_| pages += 1);
+        assert_eq!(result, Ok(2));
+        assert_eq!(pages, 2);
+        let first = Cancelling(AtomicUsize::new(2)).scan_pages(&ScanOptions::default(), 10, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(first, Ok(0), "cancelled before any page: nothing, and no error");
+    }
+
+    #[test]
+    fn a_stuck_driver_is_told_in_words() {
+        assert!(driver_stuck(Duration::from_secs(60)).starts_with("The scanner did not answer within 60 seconds."));
+        assert!(driver_stuck(Duration::from_secs(120)).contains("within 2 minutes."));
+        assert!(driver_stuck(Duration::from_secs(600)).contains("within 10 minutes."));
     }
 
     #[test]
