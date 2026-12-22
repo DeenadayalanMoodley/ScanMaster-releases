@@ -471,6 +471,8 @@ const ID_SPEECH_FIND_PREV_QUOTED: usize = 1645;
 const ID_SPEECH_SAVE_AS_AUDIO: usize = 1646;
 const ID_SPEECH_BATCH_AUDIO: usize = 1647;
 const ID_SPEECH_SETTINGS: usize = 1648;
+const ID_SPEECH_NEXT_VOICE: usize = 1649;
+const ID_SPEECH_PREV_VOICE: usize = 1650;
 
 // Help menu command ids.
 const ID_HELP_USER_MANUAL: usize = 1700;
@@ -2570,6 +2572,8 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(pitch_menu);
         append_str(pitch_menu, ID_SPEECH_PITCH_SET, "Set Absolute &Pitch…");
         append_popup(speech_menu, pitch_menu, "P&itch");
+        append_str(speech_menu, ID_SPEECH_NEXT_VOICE, "Ne&xt Voice\tCtrl+F9");
+        append_str(speech_menu, ID_SPEECH_PREV_VOICE, "Pre&vious Voice\tCtrl+Shift+F9");
         append_sep(speech_menu);
         let sapi_menu = CreatePopupMenu_checked();
         append_str(sapi_menu, ID_SPEECH_SAPI_VOICE, "&Voice…");
@@ -2856,6 +2860,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("review.accessibility_check", ID_REVIEW_CHECK_ACCESSIBILITY),
     ("tools.thesaurus", ID_TOOLS_THESAURUS), ("tools.autocorrect_add", ID_TOOLS_AUTOCORRECT_ADD),
     ("speech.rate_set", ID_SPEECH_RATE_SET), ("speech.volume_set", ID_SPEECH_VOLUME_SET),
+    ("speech.next_voice", ID_SPEECH_NEXT_VOICE), ("speech.prev_voice", ID_SPEECH_PREV_VOICE),
     ("speech.pitch_set", ID_SPEECH_PITCH_SET), ("speech.sapi_voice", ID_SPEECH_SAPI_VOICE),
     ("speech.sapi_rate", ID_SPEECH_SAPI_RATE), ("speech.sapi_volume", ID_SPEECH_SAPI_VOLUME),
     ("speech.sapi_pitch", ID_SPEECH_SAPI_PITCH), ("speech.sapi_silence", ID_SPEECH_SAPI_SILENCE),
@@ -7715,6 +7720,7 @@ fn start_speech_from_cursor(backend: &dyn crate::editor_backend::EditorBackend, 
     }
     start_tracked_speech(backend, text, end);
     println!("[scanmaster-app] Speech > {label} (from offset {end})");
+    scanmaster_core::logging::log_info("Speech", &format!("{label}: from offset {end}"));
 }
 
 /// Shared by Read All (`base_offset = 0`) and Read From Cursor
@@ -7866,12 +7872,33 @@ pub(crate) fn speech_levels_changed() {
     }
 }
 
+/// Set when the voice was changed (Speech > Next Voice / Previous Voice), so the restart also happens while paused.
+static VOICE_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The voice was changed while a document may be being read (or paused): the reading carries on in the new voice
+/// from the word being read. A short wait first, so a run of presses ends on the last voice with one restart.
+pub(crate) fn speech_voice_changed() {
+    if !SPEECH_READING.with(|c| c.get()) {
+        return;
+    }
+    VOICE_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), LEVELS_TIMER_ID, 120, None);
+        }
+    }
+}
+
 fn restart_reading_with_new_levels(hwnd: HWND) {
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), LEVELS_TIMER_ID);
     }
-    if !SPEECH_READING.with(|c| c.get()) || speech_manager::is_paused() {
+    let voice_changed = VOICE_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed);
+    if !SPEECH_READING.with(|c| c.get()) || (speech_manager::is_paused() && !voice_changed) {
         return;
+    }
+    if voice_changed {
+        scanmaster_core::logging::log_info("Speech", "The voice was changed while reading: carrying on from the current position in the new voice");
     }
     do_speech_stop();
     with_active_editor(|editor| start_speech_from_cursor(editor, "Read from Cursor"));
@@ -10598,6 +10625,8 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SPEECH_NAV_PAGE_NEXT => speech_nav(SpeakUnit::Page, NavDirection::Next),
 
         // Rate controls — direct port of C# AdjustSpeechRate
+        ID_SPEECH_NEXT_VOICE => speech_manager::step_voice(1),
+        ID_SPEECH_PREV_VOICE => speech_manager::step_voice(-1),
         ID_SPEECH_RATE_UP => { speech_manager::adjust_rate(1); update_speech_status_bar(); }
         ID_SPEECH_RATE_DOWN => { speech_manager::adjust_rate(-1); update_speech_status_bar(); }
         ID_SPEECH_RATE_RESET => { speech_manager::reset_rate(); update_speech_status_bar(); }

@@ -380,6 +380,8 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("speech.rate_set", "", "Set absolute rate", "Speech"),
     ("speech.volume_set", "", "Set absolute volume", "Speech"),
     ("speech.pitch_set", "", "Set absolute pitch", "Speech"),
+    ("speech.next_voice", "Ctrl+F9", "Next voice", "Speech"),
+    ("speech.prev_voice", "Ctrl+Shift+F9", "Previous voice", "Speech"),
     ("speech.sapi_voice", "", "SAPI tag: voice", "Speech"),
     ("speech.sapi_rate", "", "SAPI tag: rate", "Speech"),
     ("speech.sapi_volume", "", "SAPI tag: volume", "Speech"),

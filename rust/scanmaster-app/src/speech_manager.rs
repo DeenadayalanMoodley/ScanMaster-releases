@@ -1074,6 +1074,7 @@ fn render_chunks(
     let mut neural_voice = voice_id.clone();
     // Speech Settings > "Even out the loudness": each piece is brought to the same loudness (before the volume,
     // style volume and effects, which then work on the levelled piece).
+    scanmaster_core::logging::log_info("Speech", &format!("Reading started: {engine}, voice {}", voice_id.as_deref().unwrap_or("(default)")));
     let mut leveler = loudness_levelling_enabled().then(scanmaster_core::loudness::Leveler::new);
     if leveler.is_some() {
         scanmaster_core::logging::log_info("Speech", "Loudness levelling is on: each piece is brought to the same loudness");
@@ -2609,6 +2610,48 @@ pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
     }
 }
 
+/// The voice `delta` places on from `current` in `voices` (`(name, id)`), wrapping at the ends. With no current
+/// voice (the default one, or one this engine does not have) a step forward gives the first voice and a step back
+/// the last. `None` when there are no voices.
+pub(crate) fn stepped_voice(voices: &[(String, String)], current: Option<&str>, delta: i32) -> Option<(String, String)> {
+    if voices.is_empty() {
+        return None;
+    }
+    let n = voices.len() as i32;
+    let at = current.and_then(|c| voices.iter().position(|(_, id)| id == c)).map(|i| i as i32);
+    let next = match at {
+        Some(i) => (i + delta).rem_euclid(n),
+        None if delta >= 0 => 0,
+        None => n - 1,
+    };
+    voices.get(next as usize).cloned()
+}
+
+/// Speech > Next Voice / Previous Voice: the next (`1`) or previous (`-1`) voice of the engine in use, in the order of
+/// the voice list in Speech Settings, remembered as if it had been chosen there and said by the screen reader. A
+/// reading in progress (or paused) carries on from where it is in the new voice. A paragraph whose voice a style or a
+/// language mark gives keeps that voice.
+pub(crate) fn step_voice(delta: i32) {
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    let engine = db.get_setting("prefs.speech_engine").filter(|e| !e.is_empty()).unwrap_or_else(|| "sapi5".to_string());
+    let voices = crate::dialogs::speech_settings::voices_in_list_order(&engine);
+    let current = db.get_setting("prefs.speech_voice").filter(|v| !v.is_empty());
+    let message = match voices.len() {
+        0 => "There are no voices to switch between".to_string(),
+        1 => format!("Only one voice: {}", voices[0].0),
+        _ => {
+            let Some((name, id)) = stepped_voice(&voices, current.as_deref(), delta) else { return };
+            let _ = db.set_setting("prefs.speech_voice", &id);
+            preload_neural_voice(&engine, &id);
+            crate::apply_saved_speech_voice_to_live_instance(&id);
+            scanmaster_core::logging::log_info("Speech", &format!("Voice changed to {name} ({engine}, {} of {})", voices.iter().position(|(_, v)| *v == id).map_or(0, |i| i + 1), voices.len()));
+            crate::speech_voice_changed();
+            name
+        }
+    };
+    crate::announce_for_screen_reader(message);
+}
+
 /// Whether speech is brought to the same loudness piece by piece (Speech Settings > "Even out the loudness";
 /// off unless turned on). Used by reading aloud and by saving as audio.
 pub(crate) fn loudness_levelling_enabled() -> bool {
@@ -3352,5 +3395,49 @@ mod language_voice_tests {
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0].voice_id.as_deref(), Some("Maeve"));
         assert_eq!((blocks[1].voice_id.as_deref(), blocks[1].rate), (Some("Nele"), Some(5)));
+    }
+}
+
+#[cfg(test)]
+mod voice_step_tests {
+    use super::*;
+
+    fn voices() -> Vec<(String, String)> {
+        ["A", "B", "C"].iter().map(|n| (n.to_string(), format!("id-{n}"))).collect()
+    }
+
+    #[test]
+    fn the_next_voice_follows_the_current_one_and_goes_round_at_the_end() {
+        assert_eq!(stepped_voice(&voices(), Some("id-A"), 1).unwrap().1, "id-B");
+        assert_eq!(stepped_voice(&voices(), Some("id-C"), 1).unwrap().1, "id-A");
+    }
+
+    #[test]
+    fn the_previous_voice_goes_round_at_the_start() {
+        assert_eq!(stepped_voice(&voices(), Some("id-B"), -1).unwrap().1, "id-A");
+        assert_eq!(stepped_voice(&voices(), Some("id-A"), -1).unwrap().1, "id-C");
+    }
+
+    #[test]
+    fn without_a_known_current_voice_forward_gives_the_first_and_back_the_last() {
+        assert_eq!(stepped_voice(&voices(), None, 1).unwrap().1, "id-A");
+        assert_eq!(stepped_voice(&voices(), Some("gone"), 1).unwrap().1, "id-A");
+        assert_eq!(stepped_voice(&voices(), None, -1).unwrap().1, "id-C");
+    }
+
+    #[test]
+    fn no_voices_give_nothing_and_one_voice_gives_itself() {
+        assert!(stepped_voice(&[], None, 1).is_none());
+        let one = vec![("Only".to_string(), "id-1".to_string())];
+        assert_eq!(stepped_voice(&one, Some("id-1"), 1).unwrap().1, "id-1");
+    }
+
+    #[test]
+    fn a_run_of_presses_ends_on_the_voice_that_many_places_on() {
+        let mut current = Some("id-A".to_string());
+        for _ in 0..7 {
+            current = stepped_voice(&voices(), current.as_deref(), 1).map(|v| v.1);
+        }
+        assert_eq!(current.as_deref(), Some("id-B")); // 7 steps from A in three voices
     }
 }

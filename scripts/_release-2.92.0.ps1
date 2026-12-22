@@ -21,7 +21,7 @@ $staged = 'dist\ScanMaster-rust\app\ScanMaster.Editor.QtHost.dll'
 if ((Get-FileHash $staged).Hash -ne (Get-FileHash $built).Hash) { throw 'the staged editor library is not the freshly built one' }
 $scan = & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File (Resolve-Path $staged).Path -DisableRemediation 2>&1 | Out-String
 if ($scan -notmatch 'found no threats') { throw "Defender on the editor library: $scan" }
-git add -A -- CHANGELOG.md help/speech_navigation.html rust/Cargo.toml rust/Cargo.lock rust/scanmaster-app/src rust/scanmaster-core/src rust/scanmaster-qt-host rust/scanmaster-core native/qt_host/include native/qt_host/src scripts/language-voices-e2e.ps1 scripts/loudness-e2e.ps1 scripts/_release-2.92.0.ps1
+git add -A -- CHANGELOG.md help/speech_navigation.html rust/Cargo.toml rust/Cargo.lock rust/scanmaster-app/src rust/scanmaster-core/src rust/scanmaster-qt-host rust/scanmaster-core native/qt_host/include native/qt_host/src scripts/language-voices-e2e.ps1 scripts/loudness-e2e.ps1 scripts/voice-step-e2e.ps1 scripts/_release-2.92.0.ps1
 git commit -q -m "2.92.0: Even out the loudness (Speech Settings): each piece of speech brought to the same loudness; Phonon tone and drift measured
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"

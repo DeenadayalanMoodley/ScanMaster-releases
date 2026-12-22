@@ -15,6 +15,18 @@ Dates use ISO 8601 (YYYY-MM-DD).
   (reached over 40 ms), and the peak is kept below -1 dBFS so nothing clips. It works in reading aloud, Save as Audio and
   the talking books; the reading volume and a style's volume still apply on top of it.
 
+### Added (voices)
+- Speech > **Next Voice** (Ctrl+F9) and **Previous Voice** (Ctrl+Shift+F9) change to the next or previous voice of the
+  speech engine in use, in the order Speech Settings lists them (grouped by language, by name), wrapping at the ends.
+  The voice is remembered as if chosen in Speech Settings and the screen reader says its name ("Only one voice: ..." or
+  "There are no voices to switch between" when there is nothing to switch to). While a document is read, or paused, the
+  reading does not stop: the sound prepared in the old voice is dropped and the reading carries on from the word it was at
+  in the new voice (about a tenth of a second after the last press, then the new voice's own start-up); a run of
+  presses ends on the last voice. A paragraph whose voice comes from its style or from a language mark keeps that
+  voice. Both commands are in the Keyboard Manager and can be remapped. The default keys Ctrl+F9 and Ctrl+Shift+F9 were
+  not used by anything in ScanMaster, and are not among the keys NVDA, JAWS and Narrator are known to use by default
+  (not checked against every version of them).
+
 ### Measured
 - Reported for Phonon: "the voices tend to gradually switch to treble and alternating to bass". Measured with the real
   Phonon model (two voices, Freya and Brooklyn, at voice variation Less, Default and More; twelve sentences of one
@@ -40,6 +52,10 @@ Dates use ISO 8601 (YYYY-MM-DD).
     same spread. So nothing was changed in Phonon.
 
 ### Notes
+- Next/Previous Voice were checked in the running program with posted messages only, through SAPI 5 (491 voices on this
+  computer): the voice steps and wraps; during a reading the reading restarts once, from its position (not the start), in
+  the new voice, without a stop; four quick presses end four voices on after one restart; and with the reading paused the
+  new voice plays on. The sound was not listened to, and the gap before the new voice is heard was not measured.
 - Checked in the running program with posted messages only (the box saves and is kept, and a reading with it set is
   levelled) and by saving a real SAPI 5 piece at volume 100 and 50 (-20.0 dB and -26.0 dB). Not heard with a screen
   reader or judged by ear.

@@ -672,6 +672,68 @@ fn set_group_visible(hwnd: HWND, tab_index: i32) {
 /// (its primary/base locale). Falls back to `"Other"` for anything that
 /// fails to parse or resolve (a malformed/missing registry value) rather
 /// than panicking or silently dropping the voice from the tree.
+/// An engine's voices, `(name shown, id)`, in the order the voice list of Speech Settings shows them: grouped by
+/// language (the groups in alphabetical order), by name within a group. For an engine the list does not group, the
+/// engine's own order. What Speech > Next Voice and Previous Voice step through.
+pub(crate) fn voices_in_list_order(engine: &str) -> Vec<(String, String)> {
+    use std::collections::BTreeMap;
+    let Ok(paths) = crate::app_paths_for_dialogs() else { return crate::speech_manager::voices_for_engine(engine) };
+    let home = paths.home_directory.to_string_lossy().into_owned();
+    match engine {
+        "sapi5" => {
+            let Ok(voices) = crate::sapi5::list_voices() else { return Vec::new() };
+            let mut groups: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+            for v in voices {
+                groups.entry(sapi5_language_group(&v.language)).or_default().push((v.name, v.id));
+            }
+            groups.into_values().flat_map(|mut list| { list.sort_by(|a, b| a.0.cmp(&b.0)); list }).collect()
+        }
+        "winrt" => {
+            let Ok(voices) = crate::winrt_tts::list_voices() else { return Vec::new() };
+            let mut groups: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+            for v in voices {
+                groups.entry(bcp47_language_group(&v.language)).or_default().push((v.name.clone(), v.name));
+            }
+            groups.into_values().flat_map(|mut list| { list.sort_by(|a, b| a.0.cmp(&b.0)); list }).collect()
+        }
+        "kokoro" => {
+            let mut groups: BTreeMap<&'static str, Vec<(String, String)>> = BTreeMap::new();
+            for id in crate::speech_manager::kokoro_voice_ids(&paths.home_directory.join("speech")) {
+                if let Some(lang) = scanmaster_core::kokoro::language::Lang::of_voice(&id) {
+                    groups.entry(lang.display_name()).or_default().push((id.clone(), id));
+                }
+            }
+            groups.into_values().flatten().collect()
+        }
+        e if crate::engine_host::is_host_engine(e) => {
+            let voices = crate::engine_host::voices(&home, e);
+            let mut groups: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+            for v in &voices {
+                let group = crate::engine_host::voice_group_name(e, &v.locale).unwrap_or_else(|| bcp47_language_group(&v.locale));
+                groups.entry(group).or_default().push((v.name.clone(), v.id.clone()));
+            }
+            groups.into_values().flat_map(|mut list| { list.sort_by_key(|v| v.0.to_lowercase()); list }).collect()
+        }
+        e if e == crate::neural_voices::ENGINE => {
+            let voices = crate::neural_voices::voices(&home);
+            crate::neural_voices::by_language(&voices, bcp47_language_group)
+                .into_iter()
+                .flat_map(|(_, list)| list.into_iter().map(|v| (crate::neural_voices::short_name(&v.id), v.id)))
+                .collect()
+        }
+        e if crate::cloud_tts::is_cloud_engine(e) => {
+            let Some(provider) = crate::cloud_tts::provider_for_engine(e) else { return Vec::new() };
+            let mut groups: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+            for v in provider.voices_or_builtin() {
+                let group = if v.language.is_empty() { "Voices".to_string() } else { bcp47_language_group(&v.language) };
+                groups.entry(group).or_default().push((crate::cloud_tts::voice_label(&v), v.id));
+            }
+            groups.into_values().flatten().collect()
+        }
+        e => crate::speech_manager::voices_for_engine(e),
+    }
+}
+
 fn sapi5_language_group(language: &str) -> String {
     let first = language.split(';').next().unwrap_or("").trim();
     let Ok(lcid) = u32::from_str_radix(first, 16) else { return "Other".to_string() };
