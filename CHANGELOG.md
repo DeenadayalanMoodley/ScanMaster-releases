@@ -5,7 +5,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.91.0] - 2026-12-24
+## [2.91.0] - 2026-12-22
 
 ### Added
 - A paragraph marked with a language (Format > Language, or Detect Languages with AI) is now read with a voice of that
@@ -27,7 +27,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.90.0] - 2026-12-23
+## [2.90.0] - 2026-12-22
 
 ### Fixed
 - A very large web page or text file used about twice the memory it needed. A web page of 500,500 paragraphs (7.5 MB)
@@ -42,7 +42,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.89.0] - 2026-12-23
+## [2.89.0] - 2026-12-22
 
 ### Added
 - File > Reopen with Encoding: a text, web page or Markdown file that reads as nonsense (UTF-8 read as Windows 1252
@@ -59,7 +59,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.88.0] - 2026-12-23
+## [2.88.0] - 2026-12-22
 
 ### Added
 - Tables keep more when saved. RTF keeps a table's title and description, whether it has borders, and its first
@@ -81,7 +81,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.87.0] - 2026-12-23
+## [2.87.0] - 2026-12-22
 
 ### Added
 - F1 in a dialog now opens the help for that dialog, at its section, instead of the manual's first page. Every dialog
