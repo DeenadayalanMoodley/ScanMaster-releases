@@ -48,6 +48,7 @@ pub mod equation_explorer;
 pub mod heading_lint;
 pub mod help;
 pub mod help_map;
+pub mod encoding_choice;
 pub mod hyperlink;
 pub mod hyperlinks_list;
 pub mod equation;

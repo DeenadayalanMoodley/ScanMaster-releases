@@ -36,6 +36,7 @@
 <li><a href="#web-pages-epub-and-markdown">Web pages, EPUB and Markdown</a></li>
 <li><a href="#daisy-and-nimas-books">DAISY and NIMAS books</a></li>
 <li><a href="#pdf-and-plain-text">PDF and plain text</a></li>
+<li><a href="#text-that-reads-as-nonsense">Text that reads as nonsense</a></li>
 <li><a href="#formats-that-can-only-be-opened">Formats that can only be opened</a></li>
 </ul></li>
 <li><a href="#the-formats-in-a-table">The formats in a table</a></li>
@@ -118,6 +119,20 @@ column widths, centring and shading. A table title and description are stored wh
       word, the address it leads to in angle brackets. Nothing else: fonts, colours, tables&rsquo; structure, pictures and
       comments are gone. It is the only format where losing them is built in.</li>
 </ul>
+
+<h3 id="text-that-reads-as-nonsense">Text that reads as nonsense</h3>
+<p>A text file, web page or Markdown file does not always say what it is written in, so Scan Master guesses (Unicode, or
+your computer&rsquo;s own code page). When the guess is wrong, accented letters come out as pairs of odd characters, or as
+question marks and boxes. When a file you open looks like that, Scan Master tells you, and you can choose the encoding yourself:</p>
+<ol>
+  <li>Choose <strong>File &rsaquo; Reopen with Encoding&hellip;</strong>.</li>
+  <li>Choose an encoding from the list (Unicode UTF-8, Western European, Cyrillic, Greek, Turkish, Hebrew, Arabic, Baltic,
+      Vietnamese, Thai, Japanese, Chinese, Korean and others). The box below the list shows the start of the file read
+      that way, so you can see at once whether it is right.</li>
+  <li>Choose <strong>Reopen</strong>. The file opens again, read that way, in place of the tab it was in; if you had unsaved changes
+      you are asked first. Saving writes the file in Unicode (UTF-8).</li>
+</ol>
+<p>This is for text, web page and Markdown files; other kinds of file say what they are written in themselves.</p>
 
 <h3 id="formats-that-can-only-be-opened">Formats that can only be opened</h3>
 <p>These open but cannot be saved; Save As does not offer them, so every type it offers can be written.</p>

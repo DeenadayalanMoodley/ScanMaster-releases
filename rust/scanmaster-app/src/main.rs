@@ -167,6 +167,7 @@ const ID_TB_SAVE: usize = 2002;
 const ID_FILE_NEW: usize = 1010;
 const ID_FILE_OPEN: usize = 1011;
 const ID_FILE_CLOSE_TAB: usize = 1012;
+const ID_FILE_REOPEN_ENCODING: usize = 1026;
 const ID_FILE_SAVE: usize = 1013;
 const ID_FILE_SAVE_AS: usize = 1014;
 const ID_FILE_BATCH_CONVERT: usize = 1015;
@@ -2289,6 +2290,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         let file_menu = CreatePopupMenu_checked();
         append_str(file_menu, ID_FILE_NEW, "&New\tCtrl+N");
         append_str(file_menu, ID_FILE_OPEN, "&Open…\tCtrl+O");
+        append_str(file_menu, ID_FILE_REOPEN_ENCODING, "Reopen with &Encoding…");
         append_str(file_menu, ID_FILE_CLOSE_TAB, "&Close Tab\tCtrl+W");
         append_sep(file_menu);
         append_str(file_menu, ID_FILE_SAVE, "&Save\tCtrl+S");
@@ -2708,7 +2710,7 @@ unsafe fn CreatePopupMenu_checked() -> windows::Win32::UI::WindowsAndMessaging::
 /// registry feature is here, so every command can be given a key.
 const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("file.new", ID_FILE_NEW), ("file.open", ID_FILE_OPEN), ("file.save", ID_FILE_SAVE),
-    ("file.save_as", ID_FILE_SAVE_AS), ("file.export_pdf", ID_FILE_EXPORT_PDF), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB),
+    ("file.save_as", ID_FILE_SAVE_AS), ("file.export_pdf", ID_FILE_EXPORT_PDF), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB), ("file.reopen_encoding", ID_FILE_REOPEN_ENCODING),
     ("file.print", ID_FILE_PRINT), ("file.print_preview", ID_FILE_PRINT_PREVIEW),
     ("file.page_setup", ID_FILE_PAGE_SETUP), ("file.exit", ID_FILE_EXIT),
     ("file.library_browse", ID_FILE_LIBRARY_BROWSE), ("file.library_open_folder", ID_FILE_LIBRARY_OPEN_FOLDER),
@@ -3563,7 +3565,8 @@ fn run_app(
                 || dialogs::document_properties::route_document_properties_is_dialog_message(&msg)
                 || dialogs::nimas_details::route_nimas_details_is_dialog_message(&msg)
                 || dialogs::describe_all_images::route_describe_all_images_is_dialog_message(&msg)
-                || dialogs::detect_language::route_detect_language_is_dialog_message(&msg);
+                || dialogs::detect_language::route_detect_language_is_dialog_message(&msg)
+                || dialogs::encoding_choice::route_encoding_choice_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
                 // Qt's window doesn't hand Alt (menu-bar activation) or
                 // Alt+letter mnemonics up to the frame the way RichEdit's
@@ -4567,6 +4570,12 @@ fn do_close_tab(hwnd: HWND) {
     if !confirm_discard_unsaved_changes_for_tab(hwnd, index) {
         return;
     }
+    close_active_tab_now(hwnd);
+}
+
+/// Closes the active tab without asking about unsaved changes (the caller has).
+fn close_active_tab_now(hwnd: HWND) {
+    let index = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
     // Re-read in case the prompt above somehow changed which tab is active
     // (it doesn't today - it always targets `index` itself - but this stays
     // correct if that ever changes).
@@ -5682,6 +5691,91 @@ fn announce_text(bridge: &Arc<richedit_bridge::RichEditBridge>, text: String) {
 /// The code page to assume for a text file that says nothing and is not UTF-8.
 fn system_code_page() -> u32 {
     unsafe { windows::Win32::Globalization::GetACP() }
+}
+
+/// A text, web page or Markdown file read as the encoding `label` (one of `text_decode::ENCODING_CHOICES`).
+fn import_text_file_as(path: &std::path::Path, label: &str) -> Result<scanmaster_core::Document, String> {
+    let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+    let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+    let text = scanmaster_core::text_decode::decode_as(&bytes, label).ok_or_else(|| format!("{label} is not an encoding Scan Master knows"))?;
+    match file_format_for(path) {
+        FileFormat::PlainText => Ok(scanmaster_core::text::import_text(&text, &title)),
+        FileFormat::Html => {
+            let mut doc = scanmaster_core::html::import_html(&text, &title);
+            load_pictures_beside(&mut doc, path);
+            Ok(doc)
+        }
+        FileFormat::Markdown => {
+            let mut doc = scanmaster_core::markdown::import_markdown(&text, &title);
+            load_pictures_beside(&mut doc, path);
+            Ok(doc)
+        }
+        _ => Err("Only text, web page and Markdown files can be read in another encoding.".to_string()),
+    }
+}
+
+/// The start of the document's text, to see whether it reads as nonsense.
+fn document_text_sample(doc: &scanmaster_core::Document) -> String {
+    let mut out = String::new();
+    'pages: for page in &doc.pages {
+        for block in &page.blocks {
+            for run in &block.runs {
+                out.push_str(&run.text);
+                if out.chars().count() >= 20_000 {
+                    break 'pages;
+                }
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// File > Reopen with Encoding: the dialog for the active document's file.
+fn do_reopen_with_encoding(hwnd: HWND) {
+    let path = CURRENT_FILE_PATH.with(|c| c.borrow().clone());
+    let Some(path) = path else {
+        let _ = show_message_box(hwnd, "This document is not a file on disk yet. Save it, or open a text, web page or Markdown file, first.", "Reopen with Encoding");
+        return;
+    };
+    if !matches!(file_format_for(&path), FileFormat::PlainText | FileFormat::Html | FileFormat::Markdown) {
+        let _ = show_message_box(hwnd, "Reopen with Encoding is for text, web page and Markdown files. Other kinds of file say what they are written in themselves.", "Reopen with Encoding");
+        return;
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) => dialogs::encoding_choice::show(hwnd, path, bytes),
+        Err(e) => {
+            let _ = show_message_box(hwnd, &format!("The file could not be read:\n{e}"), "Reopen with Encoding");
+        }
+    }
+}
+
+/// Opens `path` again read as the encoding `label` (called `name`), in place of the tab it is in.
+pub(crate) fn reopen_with_encoding(hwnd: HWND, path: std::path::PathBuf, label: &str, name: &str) {
+    let old_index = find_tab_by_path(&path).unwrap_or_else(|| ACTIVE_TAB_INDEX.with(std::cell::Cell::get));
+    if !confirm_discard_unsaved_changes_for_tab(hwnd, old_index) {
+        return;
+    }
+    let doc = match import_text_file_as(&path, label) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = show_message_box(hwnd, &e, "Reopen with Encoding");
+            return;
+        }
+    };
+    let tab_label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+    open_new_tab(hwnd, Some(doc.clone()), Some(path.clone()), tab_label);
+    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+    CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path));
+    // The tab it replaces goes (it was just asked about); the new one is the last.
+    let new_index = TABS.with(|c| c.borrow().len()).saturating_sub(1);
+    if old_index < new_index {
+        switch_to_tab(hwnd, old_index);
+        close_active_tab_now(hwnd);
+        let last = TABS.with(|c| c.borrow().len()).saturating_sub(1);
+        switch_to_tab(hwnd, last);
+    }
+    announce_for_screen_reader(format!("Reopened as {name}"));
 }
 
 pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanmaster_core::Document, String> {
@@ -10281,6 +10375,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FILE_CLOSE_TAB => {
             do_close_tab(hwnd);
         }
+        ID_FILE_REOPEN_ENCODING => do_reopen_with_encoding(hwnd),
         ID_FILE_UPLOAD_AI => dialogs::ai_upload::show_ai_upload_dialog(hwnd),
         ID_FILE_PROPERTIES => dialogs::document_properties::show_document_properties_dialog(hwnd),
         ID_FILE_NIMAS_DETAILS => dialogs::nimas_details::show_nimas_details_dialog(hwnd),
@@ -12363,6 +12458,9 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                 // itself. Same "already open, switch instead of duplicating"
                 // check `open_document_at_path` does.
                 if let Some((doc, path, label, warning)) = PENDING_PDF_IMPORT.take() {
+                    // A text, web page or Markdown file that reads as nonsense: say what can be done.
+                    let garbled = matches!(file_format_for(&path), FileFormat::PlainText | FileFormat::Html | FileFormat::Markdown)
+                        && scanmaster_core::text_decode::looks_garbled(&document_text_sample(&doc));
                     if dialogs::image_import::is_picture(&path) {
                         // A picture opens as an untitled document: saving never overwrites the picture file.
                         open_new_tab(hwnd, Some(doc.clone()), None, label);
@@ -12380,6 +12478,9 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                         let _ = show_message_box(hwnd, &warning, "Import PDF");
                     }
                     after_open_done(hwnd, &path);
+                    if garbled {
+                        announce_for_screen_reader("This file may be in another encoding: some of its text reads as nonsense. Choose File, Reopen with Encoding.".to_string());
+                    }
                 }
                 LRESULT(0)
             }
