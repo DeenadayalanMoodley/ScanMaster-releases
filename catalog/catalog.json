@@ -3695,12 +3695,12 @@
       "files": [
         {
           "path": "phonon-host.exe",
-          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/phonon-host-v5/phonon-host.exe",
-          "sha256": "222edf14f602eb7c58d9291074e0f557dd52cf262de3363d11be3bab1006c342"
+          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/phonon-host-v6/phonon-host.exe",
+          "sha256": "94418550d121fa425123f37ffe401765901e0d603b2551afa818d3906b632803"
         }
       ],
-      "size_bytes": 21031424,
-      "license": "The Phonon model is licensed CC BY-NC 4.0 (non-commercial use only); the runtime Apache-2.0/MIT; the voice catalogue Apache-2.0. Only ScanMaster's own engine program is downloaded; the rest is taken from your add-on, with its licences.",
+      "size_bytes": 726016,
+      "license": "The engine program is free software under GPL-3.0-or-later; its source is at https://github.com/DeenadayalanMoodley/phonon-host (parts ported from the Phonon SAPI voice by Andre Louis, GPL-3.0-or-later). The Phonon model is licensed CC BY-NC 4.0 (non-commercial use only); the runtime Apache-2.0/MIT; the voice catalogue Apache-2.0. Only the engine program is downloaded; the rest is taken from your add-on, with its licences.",
       "engine": {
         "protocol": 1,
         "exe": "phonon-host.exe",
@@ -3710,7 +3710,7 @@
         ]
       },
       "min_app_version": "2.60.0",
-      "version": "2.0.10-host5",
+      "version": "2.0.10-host6",
       "host_ui": {
         "default_voice": "Freya",
         "voice_groups": {
