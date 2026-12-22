@@ -292,7 +292,7 @@ pub(crate) fn cell_attrs(p: &CellProps) -> String {
 }
 
 /// Twips as the points of a CSS length ("72pt" for 1440).
-fn css_points(twips: i32) -> String {
+pub(crate) fn css_points(twips: i32) -> String {
     let pt = f64::from(twips) / 20.0;
     if (pt - pt.round()).abs() < 0.005 { format!("{}pt", pt.round() as i64) } else { format!("{pt:.1}pt") }
 }
@@ -360,7 +360,8 @@ fn table_look(table: &HtmlNode) -> (Option<Vec<i32>>, Option<String>, bool) {
             }
         }
     };
-    let no_borders = attr_of(table, "border").is_some_and(|b| b.trim() == "0");
+    let no_borders = attr_of(table, "border").is_some_and(|b| b.trim() == "0")
+        || attr_of(table, "class").is_some_and(|c| c.split_whitespace().any(|x| x == "no-borders"));
     (widths, align, no_borders)
 }
 

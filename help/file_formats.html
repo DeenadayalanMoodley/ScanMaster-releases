@@ -72,8 +72,8 @@ sizes, colours, highlight, links, bookmarks, tables, pictures with their descrip
 breaks, headers and footers, named paragraph styles and character styles (such as Speaker 1), alignment,
 indentation, spacing, the language of a passage, equations, and the title and author. ODT and RTF are read and
 written by Scan Master itself; no other program is needed.</p>
-<p>What RTF does not keep of a table: its title and description, and the setting that turns borders off. What it does
-keep: merged cells, column widths, centring and shading.</p>
+<p>RTF keeps a table&rsquo;s title and description, borders (or none), the first column as headers, merged cells,
+column widths, centring and shading. A table title and description are stored where other programs do not show them.</p>
 
 <h3 id="web-pages-epub-and-markdown">Web pages, EPUB and Markdown</h3>
 <ul>
@@ -86,9 +86,11 @@ keep: merged cells, column widths, centring and shading.</p>
       replaced by a different picture. Keep the folder with the file when you move or send it. Lettered and Roman-numeral
       lists are written as HTML lists. A task-list box (<code>- [x]</code> or <code>- [ ]</code>) opens as an item starting with a ticked or empty
       ballot box, and is saved as a task box again. A document with no title of its own gets no front matter added.</li>
-  <li><strong>Markdown does not keep</strong> a table&rsquo;s title and description, column widths, borders and shading, or merged
-      cells: the text stays in the cell where the merge starts and the cells it covered are written empty, so the columns
-      still line up.</li>
+  <li><strong>Markdown keeps a table&rsquo;s look</strong> in a hidden comment just before the table (not shown when the
+      Markdown is displayed, and read back by Scan Master): its title and description, header rows, first column as
+      headers, column widths, centring, borders, merged cells, vertical alignment and shading. Another program shows a plain
+      table: in the visible table a merged cell&rsquo;s text stays where the merge starts and the cells it covered are empty,
+      so the columns still line up. A Markdown table cell is one line, so two paragraphs in one cell become one.</li>
 </ul>
 
 <h3 id="daisy-and-nimas-books">DAISY and NIMAS books</h3>
@@ -98,7 +100,8 @@ keep: merged cells, column widths, centring and shading.</p>
       named styles, bookmarks, comments, headers and footers in places a player passes over, so Scan Master gets them back
       when it opens the book. They have no audio. A DAISY 2.02 book that has audio cannot be saved in place, because the
       audio would no longer match the text: use Save As to save its text as another book.</li>
-  <li><strong>DAISY 3 does not keep</strong> a table&rsquo;s column widths, borders and shading.</li>
+  <li><strong>DAISY 3 keeps</strong> a table&rsquo;s column widths, borders (or none), centring, vertical alignment, shading and
+      the separate paragraphs of a cell, as DTBook&rsquo;s own table attributes and as classes a player passes over.</li>
   <li><strong>NIMAS books</strong> do not keep comments, headers, footers or the definitions of styles, and have no style
       sheet: keep an .smdx copy. NIMAS needs more than the document, see <a href="getting_started.html#make-a-nimas-book-for-the-nimac">Make a NIMAS book for the NIMAC</a>.</li>
   <li><strong>Talking books</strong> (made in Save as Audio) carry the text, the headings and the timing of the audio,
@@ -139,13 +142,13 @@ keep: merged cells, column widths, centring and shading.</p>
 <tr><th scope="row">Scan Master document (.smdx)</th><td>Yes</td><td>Yes</td><td>Nothing known. Keeps scanned page pictures too.</td></tr>
 <tr><th scope="row">Word (.docx)</th><td>Yes</td><td>Yes</td><td>Nothing known. Checked by reading its XML and reading the file back in Scan Master, not by opening it in Word.</td></tr>
 <tr><th scope="row">OpenDocument text (.odt)</th><td>Yes</td><td>Yes</td><td>Nothing known. Checked in Word, not in LibreOffice.</td></tr>
-<tr><th scope="row">Rich Text Format (.rtf)</th><td>Yes</td><td>Yes</td><td>Table title and description; the no-borders setting. Checked in Word, not in LibreOffice.</td></tr>
+<tr><th scope="row">Rich Text Format (.rtf)</th><td>Yes</td><td>Yes</td><td>Nothing known. Checked in Word, not in LibreOffice.</td></tr>
 <tr><th scope="row">Web page (.html) and web page with images (.zip)</th><td>Yes</td><td>Yes</td><td>Page headers and footers are kept hidden, not shown. Plain .html holds its pictures inside the file; the .zip has an images folder.</td></tr>
-<tr><th scope="row">EPUB (.epub)</th><td>Yes</td><td>Yes</td><td>Page headers and footers are kept hidden, not shown.</td></tr>
-<tr><th scope="row">Markdown (.md)</th><td>Yes</td><td>Yes</td><td>Table title, description, widths, borders, shading and merged cells; comments, headers and footers are kept as hidden comments.</td></tr>
+<tr><th scope="row">EPUB (.epub)</th><td>Yes</td><td>Yes</td><td>Page headers and footers are kept hidden, not shown. A table with no borders stays without borders.</td></tr>
+<tr><th scope="row">Markdown (.md)</th><td>Yes</td><td>Yes</td><td>Comments, headers, footers and the look of tables are kept as hidden comments. Two paragraphs in one table cell become one.</td></tr>
 <tr><th scope="row">Plain text (.txt)</th><td>Yes</td><td>Yes</td><td>All looks, structure, pictures and comments. Words, list markers, page breaks and link addresses stay.</td></tr>
 <tr><th scope="row">PDF (.pdf)</th><td>Yes, through Import PDF</td><td>Yes, as a tagged PDF</td><td>Opening gives the text, not the formatting you saved. A PDF read by OCR has no editable looks.</td></tr>
-<tr><th scope="row">DAISY 3 book (.opf)</th><td>Yes</td><td>Yes, text with pictures</td><td>No audio. Table widths, borders and shading.</td></tr>
+<tr><th scope="row">DAISY 3 book (.opf)</th><td>Yes</td><td>Yes, text with pictures</td><td>No audio.</td></tr>
 <tr><th scope="row">DAISY 2.02 book (ncc.html)</th><td>Yes, text only; audio is not kept</td><td>Yes, text with pictures</td><td>No audio. A book that has audio cannot be saved over.</td></tr>
 <tr><th scope="row">NIMAS book (.opf)</th><td>Yes</td><td>Yes, text with pictures and a zip for the NIMAC</td><td>Comments, headers, footers and style definitions.</td></tr>
 <tr><th scope="row">Old Word (.doc)</th><td>Yes</td><td>No</td><td>Pictures and other looks are not read.</td></tr>

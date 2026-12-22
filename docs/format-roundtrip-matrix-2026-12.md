@@ -105,10 +105,37 @@ and "MathML: Preparing NIMAS File Sets" (https://www.nimac.us/wp-content/uploads
 
 - **Plain text** has no place for anything but the words and what is listed above: the only
   inherent loss.
-- Not in the matrix and not kept yet (these could be added the same ways): table title, description,
-  column widths, borders, shading and merged cells in Markdown; table widths, borders and shading,
-  and the formatting of separate paragraphs inside one cell, in DAISY 3; table title and
-  description in RTF.
+- **Markdown**: two paragraphs in one table cell become one (a Markdown table cell is one line).
+  Nothing else of a table is lost (see Table details).
+- Everything else about tables is kept in every format that holds tables at all.
+
+## Table details (2.88.0)
+
+`rust/scanmaster-core/tests/format_roundtrip_tables.rs` checks each detail of one table that uses them
+all (title, description, header rows, first column as headers, column widths, alignment, no borders, merged
+cells, vertical alignment, shading, two paragraphs in a cell) through smdx, docx, html, epub, markdown,
+rtf, odt, DAISY 3 and DAISY 2.02; its `LOST` list is the one place a loss is recorded (only the Markdown
+cell above). How the formats that have no element for a detail keep it:
+
+- **RTF**: the title and description in `{\*\smtabletitle}` and `{\*\smtabledesc}` groups and the first column
+  in `{\*\smtablefirstcol}` (other programs skip groups that start with `\*`); borders are written on every
+  cell (`\clbrdr...\brdrs`) unless the table has none, and a table with no border words is read as having
+  none. Cell shading was never written (a `#` was missing in the colour table) and is now.
+  Unset column widths are written as 1800 twips and read back as unset.
+- **EPUB**: a table with no borders has `class="no-borders"` and the book's style sheet removes the cell
+  borders (`border="0"` is not valid in EPUB 3 XHTML). The class is read back as no borders (also in HTML).
+- **Markdown**: an HTML comment `<!-- scanmaster:table {...} -->` just before a table that needs one (not
+  shown when the Markdown is displayed): title, description, header rows, first column, widths, alignment, no
+  borders and the cells' merges, vertical alignment and shading. A merged cell is also written flat in the
+  visible table (text where the merge starts, empty cells where it covers) so other programs line up. The
+  k-th comment-marked table is the k-th table of the file; a table with no comment keeps what Markdown
+  says (one header row).
+- **DAISY 3** (and NIMAS): DTBook's own `border="0"`, `<colgroup><col width="..."/>`, `valign` on cells, a
+  `table-center` or `table-right` class on the table and a `highlight-RRGGBB` class on a shaded cell (the
+  classes the style sheet and a player pass over, as for text); a cell with several paragraphs is written as
+  `<p>` elements so each keeps its own look. A sample was validated against dtbook-2005-3.dtd (0 problems).
+  A column width is in points (`144pt`); DTBook says pixels or percentages for `col width`, but its DTD
+  allows any text there; a player may ignore the unit.
 
 ## History
 
@@ -116,6 +143,8 @@ and "MathML: Preparing NIMAS File Sets" (https://www.nimac.us/wp-content/uploads
 - 2.73.0: the editor keeps character and paragraph formatting; RTF is read and written by a real
   reader and writer; ODT is read and written by ScanMaster itself (Pandoc lost most of it); links
   and colours in tagged PDF; block quotes and code blocks in DAISY; Markdown task boxes.
+- 2.88.0: table title, description, borders, widths, merges, shading and cell paragraphs kept in RTF, EPUB,
+  Markdown and DAISY 3; RTF cell shading fixed.
 - VERSION: no matrix cell is lost (DAISY looks, pages, comments, headers; HTML and EPUB headers;
   Markdown comments, headers and pictures).
 

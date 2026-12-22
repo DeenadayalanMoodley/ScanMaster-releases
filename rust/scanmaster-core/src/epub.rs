@@ -219,7 +219,8 @@ h4,h5,h6 { font-size: 1em; font-weight: bold; margin: 1em 0; }\n\
 blockquote { font-style: italic; margin-left: 2em; color: #555; }\n\
 pre { font-family: monospace; background: #f4f4f4; padding: 0.5em; }\n\
 table { border-collapse: collapse; width: 100%; }\n\
-td, th { border: 1px solid #ccc; padding: 0.25em; }\n";
+td, th { border: 1px solid #ccc; padding: 0.25em; }\n\
+table.no-borders td, table.no-borders th { border: none; }\n";
 
 /// A page with its formatting as classes of the book's style sheet.
 fn classified(page: &str, used: &mut std::collections::BTreeSet<String>) -> String {
@@ -288,7 +289,8 @@ fn append_block(out: &mut String, b: &Block) {
     let la = lang_attrs(b);
     match b.block_kind {
         BlockType::Table if b.table_rows.is_some() => {
-            out.push_str(&crate::html::table_open_tag(b, ""));
+            // `border` is not valid in EPUB: a borderless table is a class of the style sheet.
+            out.push_str(&crate::html::table_open_tag(b, if b.table_no_borders { " class=\"no-borders\"" } else { "" }));
             crate::html::append_table_rows(out, b, append_block);
             out.push_str("</table>\n");
         }

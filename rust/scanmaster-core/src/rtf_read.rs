@@ -82,6 +82,8 @@ enum Closer {
     CommentDate,
     ListMarker,
     ListInfo,
+    TableTitle,
+    TableDescription,
     Math,
     Language,
     PictureName,
@@ -131,6 +133,8 @@ struct Table {
     header: bool,
     header_rows: i32,
     align: Option<String>,
+    /// Some cell has a border (a table with none is a table with no borders).
+    has_borders: bool,
     widths: Vec<i32>,
     /// By column: the (row, cell) a vertical merge started in.
     down_from: HashMap<usize, (usize, usize)>,
@@ -144,6 +148,10 @@ struct Flow {
     table: Option<Table>,
     marker: Option<String>,
     list_info: Option<(String, i32, i32)>,
+    /// Said before the table they belong to (`\smtabletitle`, `\smtabledesc`).
+    table_title: Option<String>,
+    table_description: Option<String>,
+    table_first_column: bool,
     /// The last thing added was a picture: its own `\par` is not an empty line.
     after_picture: bool,
 }
@@ -388,7 +396,7 @@ impl Reader {
         }
         const KNOWN: &[&str] = &[
             "shppict", "bkmkstart", "bkmkend", "fldinst", "annotation", "atnauthor", "atndate", "atnref", "atrfstart", "atrfend", "picprop", "smlist", "smmath",
-            "smlang", "cs",
+            "smlang", "cs", "smtabletitle", "smtabledesc", "smtablefirstcol",
         ];
         if KNOWN.contains(&word) {
             self.word(word, param);
@@ -489,6 +497,15 @@ impl Reader {
             }
             "listtext" | "pntext" => self.capture_into(Closer::ListMarker),
             "smlist" => self.capture_into(Closer::ListInfo),
+            "smtablefirstcol" => {
+                self.flow().table_first_column = true;
+                self.state.dest = Dest::Skip;
+            }
+            "brdrs" | "brdrdb" | "brdrth" | "brdrdot" | "brdrdash" | "brdrdashsm" | "brdrhair" | "brdrdashd" | "brdrdashdd" | "brdrtriple" | "brdrsh" => {
+                self.with_table(|t| t.has_borders = true)
+            }
+            "smtabletitle" => self.capture_into(Closer::TableTitle),
+            "smtabledesc" => self.capture_into(Closer::TableDescription),
             "smmath" => self.capture_into(Closer::Math),
             "smlang" => self.capture_into(Closer::Language),
             "pict" => {
@@ -731,6 +748,8 @@ impl Reader {
                     Closer::CommentAuthor => self.comment_author = text.to_string(),
                     Closer::CommentDate => self.comment_date = text.parse::<i64>().ok().map(date_of_dttm).unwrap_or_default(),
                     Closer::ListMarker => self.flow().marker = Some(text.to_string()),
+                    Closer::TableTitle => self.flow().table_title = Some(text.to_string()).filter(|t| !t.is_empty()),
+                    Closer::TableDescription => self.flow().table_description = Some(text.to_string()).filter(|t| !t.is_empty()),
                     Closer::ListInfo => {
                         let mut parts = text.split_whitespace();
                         if let (Some(style), Some(level), Some(start)) = (parts.next(), parts.next(), parts.next()) {
@@ -1041,7 +1060,7 @@ impl Reader {
             } else {
                 t.down_from.remove(&column);
             }
-            props.push(CellProps { col_span: 1, row_span: 1, valign: def.valign.to_string(), shade: shades.get(column).cloned().flatten().unwrap_or_default() });
+            props.push(CellProps { col_span: 1, row_span: 1, valign: def.valign.to_string(), shade: shades.get(column).cloned().flatten().map(|c| c.trim_start_matches('#').to_ascii_uppercase()).unwrap_or_default() });
             row.push(cell);
         }
         if t.header && t.header_rows == row_index as i32 {
@@ -1071,9 +1090,15 @@ impl Reader {
             return;
         }
         // 1800 twips a column is what is written for "no set width".
-        let widths = (!t.widths.is_empty() && t.widths.iter().any(|w| *w != 1800)).then_some(t.widths);
+        let widths = (!t.widths.is_empty() && t.widths.iter().any(|w| *w != 1800)).then(|| t.widths.iter().map(|w| if *w == 1800 { 0 } else { *w }).collect::<Vec<i32>>());
         let plain = t.props.iter().flatten().all(CellProps::is_plain);
+        let (title, description) = (self.flow().table_title.take(), self.flow().table_description.take());
+        let first_column = std::mem::take(&mut self.flow().table_first_column);
         self.flow().blocks.push(Block {
+            table_title: title,
+            table_description: description,
+            table_first_column_header: first_column,
+            table_no_borders: !t.has_borders,
             block_kind: BlockType::Table,
             table_rows: Some(t.rows),
             table_header_rows: t.header_rows,

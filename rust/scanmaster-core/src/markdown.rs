@@ -97,6 +97,95 @@ pub fn export_markdown(doc: &Document) -> String {
 }
 
 const COMMENT_MARK: &str = "scanmaster:comment";
+const TABLE_MARK: &str = "scanmaster:table";
+
+/// What a Markdown table cannot say, kept in an HTML comment just before it (not shown when the
+/// Markdown is displayed, read back by Scan Master): the title and description, the header rows,
+/// the first column as headers, column widths, alignment, no borders, and the merged cells and
+/// their vertical alignment and shading.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct TableLook {
+    title: Option<String>,
+    description: Option<String>,
+    header_rows: i32,
+    first_column_header: bool,
+    col_widths: Option<Vec<i32>>,
+    align: Option<String>,
+    no_borders: bool,
+    cells: Option<Vec<Vec<crate::dom::CellProps>>>,
+}
+
+/// The look of `b`, or `None` when a Markdown table says it all (one header row, nothing else).
+fn table_look(b: &Block) -> Option<TableLook> {
+    let look = TableLook {
+        title: b.table_title.clone().filter(|t| !t.is_empty()),
+        description: b.table_description.clone().filter(|t| !t.is_empty()),
+        header_rows: b.table_header_rows,
+        first_column_header: b.table_first_column_header,
+        col_widths: b.table_col_widths.clone().filter(|w| w.iter().any(|x| *x > 0)),
+        align: b.table_align.clone().filter(|a| !a.is_empty()),
+        no_borders: b.table_no_borders,
+        cells: b.table_cells.clone().filter(|c| c.iter().flatten().any(|p| !p.is_plain())),
+    };
+    let plain = look.title.is_none() && look.description.is_none() && look.header_rows == 1 && !look.first_column_header
+        && look.col_widths.is_none() && look.align.is_none() && !look.no_borders && look.cells.is_none();
+    (!plain).then_some(look)
+}
+
+/// The table `rows` as written on a plain grid (see `flatten_merges`) back as the cells there were:
+/// a cell covered by a merge is taken out again. `None` when the shape does not fit `props`.
+fn unflatten_merges(rows: &[Vec<Vec<Block>>], props: &[Vec<crate::dom::CellProps>]) -> Option<Vec<Vec<Vec<Block>>>> {
+    if rows.len() != props.len() {
+        return None;
+    }
+    let mut covered: Vec<usize> = Vec::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for (r, row) in rows.iter().enumerate() {
+        let mut kept: Vec<Vec<Block>> = Vec::new();
+        let mut col = 0usize;
+        while col < row.len() {
+            if covered.get(col).copied().unwrap_or(0) > 0 {
+                covered[col] -= 1;
+                col += 1;
+                continue;
+            }
+            let p = props[r].get(kept.len())?;
+            let span = p.col_span.max(1) as usize;
+            if covered.len() < col + span {
+                covered.resize(col + span, 0);
+            }
+            for k in 0..span {
+                covered[col + k] = p.row_span.max(1) as usize - 1;
+            }
+            kept.push(row[col].clone());
+            col += span;
+        }
+        if kept.len() != props[r].len() {
+            return None;
+        }
+        out.push(kept);
+    }
+    Some(out)
+}
+
+fn apply_table_look(b: &mut Block, look: TableLook) {
+    b.table_title = look.title;
+    b.table_description = look.description;
+    b.table_first_column_header = look.first_column_header;
+    b.table_align = look.align;
+    b.table_no_borders = look.no_borders;
+    let Some(rows) = b.table_rows.as_ref() else { return };
+    b.table_header_rows = look.header_rows.clamp(0, rows.len() as i32);
+    let columns = rows.first().map_or(0, Vec::len);
+    b.table_col_widths = look.col_widths.filter(|w| w.len() == columns);
+    if let Some(props) = look.cells {
+        if let Some(merged) = unflatten_merges(rows, &props) {
+            b.table_rows = Some(merged);
+            b.table_cells = Some(props);
+        }
+    }
+}
 
 /// What is in `<!-- NAME {...} -->`.
 fn hidden<'a>(html: &'a str, name: &str) -> Option<&'a str> {
@@ -527,6 +616,9 @@ fn append_table(out: &mut String, b: &Block) {
     };
     let cols = rows[0].len();
 
+    if let Some(json) = table_look(b).as_ref().and_then(crate::extras::safe_json) {
+        out.push_str(&format!("<!-- {TABLE_MARK} {json} -->\n\n"));
+    }
     append_table_row(out, &rows[0], true);
     out.push('|');
     for _ in 0..cols {
@@ -593,6 +685,9 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
     let mut numbers: Vec<String> = Vec::new();
     let mut comments: Vec<DocComment> = Vec::new();
     let mut header_footer: Option<String> = None;
+    let mut pending_look: Option<TableLook> = None;
+    let mut looks: std::collections::HashMap<usize, TableLook> = std::collections::HashMap::new();
+    let mut tables_seen = 0usize;
     {
         let mut def: Option<(String, Vec<Event>)> = None;
         for event in Parser::new_ext(&md, options) {
@@ -618,6 +713,16 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
                 }
                 Event::Html(ref h) if hidden(h, COMMENT_MARK).is_some() => {
                     comments.extend(hidden(h, COMMENT_MARK).and_then(|j| serde_json::from_str::<DocComment>(j).ok()));
+                }
+                Event::Html(ref h) if hidden(h, TABLE_MARK).is_some() => {
+                    pending_look = hidden(h, TABLE_MARK).and_then(|j| serde_json::from_str::<TableLook>(j).ok());
+                }
+                event @ Event::Start(pulldown_cmark::Tag::Table(_)) if def.is_none() => {
+                    if let Some(look) = pending_look.take() {
+                        looks.insert(tables_seen, look);
+                    }
+                    tables_seen += 1;
+                    events.push(event);
                 }
                 Event::Html(ref h) if hidden(h, crate::extras::HEADER_FOOTER).is_some() => {
                     header_footer = hidden(h, crate::extras::HEADER_FOOTER).map(str::to_string);
@@ -650,6 +755,20 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
 
     let mut doc = crate::html::import_html(&html_out, title);
     doc.comments.extend(comments);
+    if !looks.is_empty() {
+        // The tables of the Markdown, in order, are the tables of the body.
+        let mut index = 0usize;
+        for page in &mut doc.pages {
+            for b in &mut page.blocks {
+                if b.block_kind == BlockType::Table && b.table_rows.is_some() {
+                    if let Some(look) = looks.remove(&index) {
+                        apply_table_look(b, look);
+                    }
+                    index += 1;
+                }
+            }
+        }
+    }
     if let Some(json) = header_footer {
         crate::extras::apply_header_footer_json(&mut doc, &json);
     }
@@ -849,6 +968,7 @@ mod tests {
                         vec![cell("H1"), cell("H2")],
                         vec![cell("R1C1"), cell("R1C2")],
                     ]),
+                    table_header_rows: 1,
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -867,6 +987,7 @@ mod tests {
                 blocks: vec![Block {
                     block_kind: BlockType::Table,
                     table_rows: Some(vec![vec![cell("Name", true), cell("Age", true)], vec![cell("Ann", false), cell("31", true)]]),
+                    table_header_rows: 1,
                     ..Default::default()
                 }],
                 ..Default::default()

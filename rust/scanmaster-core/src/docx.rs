@@ -2808,6 +2808,8 @@ mod tests {
                 vec![CellProps { row_span: 2, valign: "middle".into(), ..Default::default() }, CellProps::default(), CellProps::default()],
                 vec![CellProps::default(), CellProps::default()],
             ]),
+            // Without borders, so that the cell definitions are the merges and widths alone.
+            table_no_borders: true,
             ..Default::default()
         };
         let mut page = Page::default();

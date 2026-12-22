@@ -930,6 +930,8 @@ fn marked(name: &str, attrs: &[(String, String)], mut children: Vec<HtmlNode>, o
             add("data-bookmark", v);
         } else if let Some(v) = token.strip_prefix("sm-cm-") {
             add("data-comment", v);
+        } else if token == "table-center" || token == "table-right" {
+            add("align", &token[6..]);
         } else if token == "sm-u" || token == "sm-s" {
             children = vec![element(&token[3..], Vec::new(), std::mem::take(&mut children))];
         }
@@ -2198,15 +2200,37 @@ impl<'a> DtbWriter<'a> {
         }
         let header = (b.table_header_rows.max(0) as usize).min(rows.len());
         // The description is the table's summary (its alternative text).
+        // Its look: DTBook's own `border` for no borders, a class for where it sits.
+        let mut table_attrs = String::new();
+        if b.table_no_borders {
+            table_attrs.push_str(" border=\"0\"");
+        }
+        match b.table_align.as_deref() {
+            Some("center") => table_attrs.push_str(" class=\"table-center\""),
+            Some("right") => table_attrs.push_str(" class=\"table-right\""),
+            _ => {}
+        }
         let mut s = match b.table_description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
-            Some(d) => format!("<table summary=\"{}\">\n", html::esc_attr(d)),
-            None => String::from("<table>\n"),
+            Some(d) => format!("<table summary=\"{}\"{table_attrs}>\n", html::esc_attr(d)),
+            None => format!("<table{table_attrs}>\n"),
         };
         if let Some(c) = caption {
             let t = self.inline(&c.runs);
             s.push_str(&format!("<caption>{t}</caption>\n"));
         } else if let Some(t) = b.table_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
             s.push_str(&format!("<caption>{}</caption>\n", html::esc_attr(t)));
+        }
+        // The columns' widths (after the caption, before the rows).
+        if let Some(widths) = b.table_col_widths.as_ref().filter(|w| w.iter().any(|x| *x > 0)) {
+            s.push_str("<colgroup>");
+            for x in widths {
+                if *x > 0 {
+                    s.push_str(&format!("<col width=\"{}\"/>", html::css_points(*x)));
+                } else {
+                    s.push_str("<col/>");
+                }
+            }
+            s.push_str("</colgroup>\n");
         }
         let mut row_xml = |w: &mut Self, row: &Vec<Vec<Block>>, th: bool, r_index: usize| -> String {
             let mut r = String::from("<tr>");
@@ -2224,12 +2248,22 @@ impl<'a> DtbWriter<'a> {
                 if props.row_span > 1 {
                     attrs.push_str(&format!(" rowspan=\"{}\"", props.row_span));
                 }
+                if matches!(props.valign.as_str(), "middle" | "bottom") {
+                    attrs.push_str(&format!(" valign=\"{}\"", props.valign));
+                }
+                if !props.shade.is_empty() {
+                    let classes = format_classes(&format!("background-color:#{}", props.shade));
+                    attrs.push_str(&format!(" class=\"{}\"", html::esc_attr(&classes.join(" "))));
+                }
                 let mut inner = String::new();
                 let paragraphs: Vec<&Block> = cell.iter().filter(|c| c.block_kind != BlockType::Table).collect();
-                for (i, p) in paragraphs.iter().enumerate() {
-                    if i > 0 {
-                        inner.push(' ');
+                if paragraphs.len() > 1 {
+                    // Several paragraphs stay several, each with its own look.
+                    for p in &paragraphs {
+                        let t = w.inline(&p.runs);
+                        inner.push_str(&format!("<p{}>{t}</p>", block_class(p, &[])));
                     }
+                } else if let Some(p) = paragraphs.first() {
                     inner.push_str(&w.inline(&p.runs));
                 }
                 r.push_str(&format!("<{tag}{attrs}>{inner}</{tag}>"));

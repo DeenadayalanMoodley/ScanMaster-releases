@@ -157,6 +157,12 @@ pub(crate) fn rules(used: &BTreeSet<String>, styles: &HashMap<String, Style>) ->
             out.push_str(&format!(".{class} {{ {css} }}\n"));
         }
     }
+    if used.contains("table-center") {
+        out.push_str(".table-center { margin-left:auto; margin-right:auto; }\n");
+    }
+    if used.contains("table-right") {
+        out.push_str(".table-right { margin-left:auto; }\n");
+    }
     if used.contains("underline") {
         out.push_str(".underline { text-decoration:underline; }\n");
     }

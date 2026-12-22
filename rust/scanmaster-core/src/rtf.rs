@@ -83,8 +83,9 @@ fn prepare_tables(doc: &Document, m: &mut Marks) {
         if b.block_kind == BlockType::Paragraph && !b.style.is_empty() && b.style != "Normal" {
             add(&mut m.paragraph_styles, &b.style);
         }
-        for p in b.table_cells.iter().flatten().flatten().filter(|p| rgb(&p.shade).is_some()) {
-            add(&mut m.colours, &p.shade);
+        // A cell's shade is `RRGGBB`; the colour table holds `#RRGGBB`.
+        for p in b.table_cells.iter().flatten().flatten().filter(|p| rgb(&format!("#{}", p.shade)).is_some()) {
+            add(&mut m.colours, &format!("#{}", p.shade));
         }
     }
     m.notes = doc.notes.iter().map(|n| (n.id.clone(), (n.kind.clone(), n.runs.clone()))).collect();
@@ -392,6 +393,16 @@ fn append_block_body(out: &mut String, b: &Block, marker: Option<&str>) {
             // Merged cells: a cell merged across is a first cell (`\clmgf`) and
             // continuing ones (`\clmrg`); merged down, `\clvmgf` then `\clvmrg`
             // in the rows below, where the covered cells are written empty.
+            // The title and description (Word's alternative text) in groups other readers skip.
+            if let Some(t) = b.table_title.as_deref().filter(|t| !t.is_empty()) {
+                out.push_str(&format!(r"{{\*\smtabletitle {}}}", escape_rtf(t)));
+            }
+            if let Some(d) = b.table_description.as_deref().filter(|d| !d.is_empty()) {
+                out.push_str(&format!(r"{{\*\smtabledesc {}}}", escape_rtf(d)));
+            }
+            if b.table_first_column_header {
+                out.push_str(r"{\*\smtablefirstcol}");
+            }
             let widths = b.table_col_widths.clone().unwrap_or_default();
             // Where the column ends (twips from the left): the sum of the widths up to it.
             let right_edge = |col: usize| -> i32 { (0..=col).map(|c| widths.get(c).copied().filter(|w| *w > 0).unwrap_or(1800)).sum() };
@@ -432,7 +443,7 @@ fn append_block_body(out: &mut String, b: &Block, marker: Option<&str>) {
                             "bottom" => flags.push_str(r"\clvertalb"),
                             _ => {}
                         }
-                        if let Some(n) = colour_number(&p.shade) {
+                        if let Some(n) = colour_number(&format!("#{}", p.shade)).filter(|_| !p.shade.is_empty()) {
                             flags.push_str(&format!(r"\clcbpat{n}"));
                         }
                         placed.push((Some(j), col, span, flags));
@@ -452,6 +463,12 @@ fn append_block_body(out: &mut String, b: &Block, marker: Option<&str>) {
                             out.push_str(flags);
                         } else if flags.contains(r"\clvmgf") {
                             out.push_str(r"\clvmgf");
+                        }
+                        // Borders all round, unless the table has none (Word shows what is written).
+                        if !b.table_no_borders {
+                            for side in ["t", "l", "b", "r"] {
+                                out.push_str(&format!(r"\clbrdr{side}\brdrs\brdrw10"));
+                            }
                         }
                         let right = right_edge(c + k);
                         out.push_str(&format!(r"\cellx{right}"));
