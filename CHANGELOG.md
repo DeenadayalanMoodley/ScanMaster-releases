@@ -5,6 +5,28 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.91.0] - 2026-12-24
+
+### Added
+- A paragraph marked with a language (Format > Language, or Detect Languages with AI) is now read with a voice of that
+  language, from the same speech engine, when the voice you chose does not speak it. A French paragraph in an English
+  book is read by a French voice and the reading returns to your voice afterwards. A voice of the same region is
+  preferred (fr-CA before fr-FR for a paragraph marked fr-CA). It works with SAPI 5 voices and with speech engines
+  added in the Plugin Manager (Phonon, for one, which has voices in several languages); the other built-in engines
+  read everything with your voice. A voice given to a paragraph style is kept. Speech Settings has a new check box,
+  **Switch voice by paragraph language**, on by default.
+
+### Changed
+- The editor library (`ScanMaster.Editor.QtHost.dll`) has one new read-only function that lists the paragraphs that carry
+  a language tag. Nothing else in it changed. A copy of the app with an older library still starts and reads; it just
+  does not switch voices.
+
+### Notes
+- Checked in the running program with posted messages only: a document with a French paragraph read through SAPI 5 picks
+  a French voice (the log says so). Not heard with a screen reader.
+
+---
+
 ## [2.90.0] - 2026-12-23
 
 ### Fixed
