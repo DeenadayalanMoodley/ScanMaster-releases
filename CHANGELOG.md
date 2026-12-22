@@ -5,6 +5,63 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.92.0] - 2026-12-22
+
+### Added
+- Speech Settings has a new check box, **Even out the loudness** (off unless you turn it on). Each piece of speech
+  (a sentence, a paragraph) is brought to the same loudness before it is played or saved, whatever the engine. The
+  loudness is measured over the speech only (the quiet between words is not counted), a word or a letter alone is changed
+  little or not at all, the gain is at most 9 dB down and 6 dB up and differs by at most 3 dB from the previous piece's
+  (reached over 40 ms), and the peak is kept below -1 dBFS so nothing clips. It works in reading aloud, Save as Audio and
+  the talking books; the reading volume and a style's volume still apply on top of it.
+
+### Added (voices)
+- Speech > **Next Voice** (Ctrl+F9) and **Previous Voice** (Ctrl+Shift+F9) change to the next or previous voice of the
+  speech engine in use, in the order Speech Settings lists them (grouped by language, by name), wrapping at the ends.
+  The voice is remembered as if chosen in Speech Settings and the screen reader says its name ("Only one voice: ..." or
+  "There are no voices to switch between" when there is nothing to switch to). While a document is read, or paused, the
+  reading does not stop: the sound prepared in the old voice is dropped and the reading carries on from the word it was at
+  in the new voice (about a tenth of a second after the last press, then the new voice's own start-up); a run of
+  presses ends on the last voice. A paragraph whose voice comes from its style or from a language mark keeps that
+  voice. Both commands are in the Keyboard Manager and can be remapped. The default keys Ctrl+F9 and Ctrl+Shift+F9 were
+  not used by anything in ScanMaster, and are not among the keys NVDA, JAWS and Narrator are known to use by default
+  (not checked against every version of them).
+
+### Measured
+- Reported for Phonon: "the voices tend to gradually switch to treble and alternating to bass". Measured with the real
+  Phonon model (two voices, Freya and Brooklyn, at voice variation Less, Default and More; twelve sentences of one
+  word to forty each, one sixty-second piece per setting, and a 277-second piece):
+  - **Loudness**: the speech RMS differs from sentence to sentence by 1.2 to 2.2 dB (standard deviation), with 5 dB
+    between the extremes, and the shortest sentences come out 1 to 2 dB quieter than the long ones. Voice variation
+    makes no difference (1.16 to 1.33 dB for Freya at the three settings). The new levelling brings the standard
+    deviation of Freya's twelve sentences from 1.23 to 0.39 dB and Brooklyn's from 1.71 to 0.86 dB (the single words are
+    left near their own level on purpose).
+  - **No drift in a long piece**: over 277 seconds the loudness moved -0.02 dB per minute, the balance between high and
+    low sound -0.09 dB per minute and the pitch -0.6 Hz per minute, all inside the ordinary spread. The same text
+    gives bit for bit the same audio every time, on the graphics card or the processor alike.
+  - **Tone**: from sentence to sentence the high-to-low balance of the voiced sound varies by 2 to 3 dB (standard
+    deviation; 7 to 10 dB between the extremes) and the pitch by about 11 Hz (about one semitone). This is the voice
+    saying different sentences (their vowels, consonants and melody), not a setting going up and down: it is the same
+    for every voice-variation setting, the same text always gives the same sound, and a long piece does not move.
+  - **ScanMaster's own handling adds nothing that changes**: apart from the reading volume and the effects you choose,
+    the audio goes through trimming of silence at both ends and, to the sound device's rate, a fixed linear
+    resampling (worked out, not measured: about 0.7 dB less at 5 kHz and 1.6 dB at 8 kHz, the same for every sentence).
+  - **Not built**: a tone levelling. Evening the sentences' high-to-low balance would also change what makes a
+    sentence sound the way it does (a sentence full of "s" sounds is brighter on purpose), and the measuring cannot
+    tell the two apart. Changing Phonon's voice variation (temperature) would not help: Less, Default and More give the
+    same spread. So nothing was changed in Phonon.
+
+### Notes
+- Next/Previous Voice were checked in the running program with posted messages only, through SAPI 5 (491 voices on this
+  computer): the voice steps and wraps; during a reading the reading restarts once, from its position (not the start), in
+  the new voice, without a stop; four quick presses end four voices on after one restart; and with the reading paused the
+  new voice plays on. The sound was not listened to, and the gap before the new voice is heard was not measured.
+- Checked in the running program with posted messages only (the box saves and is kept, and a reading with it set is
+  levelled) and by saving a real SAPI 5 piece at volume 100 and 50 (-20.0 dB and -26.0 dB). Not heard with a screen
+  reader or judged by ear.
+
+---
+
 ## [2.91.0] - 2026-12-22
 
 ### Added
