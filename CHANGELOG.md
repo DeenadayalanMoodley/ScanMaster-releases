@@ -5,6 +5,28 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.88.0] - 2026-12-23
+
+### Added
+- Tables keep more when saved. RTF keeps a table's title and description, whether it has borders, and its first
+  column as headers. EPUB keeps a table with no borders. Markdown keeps a table's title, description, header
+  rows, first column, column widths, centring, borders, merged cells, vertical alignment and shading in a hidden
+  comment just before the table (other programs show a plain table). DAISY 3 and NIMAS keep column widths, borders,
+  centring, vertical alignment, shading and the separate paragraphs of a cell.
+- A test goes through every detail of a table in every format; the one thing that cannot be kept is two paragraphs in
+  one Markdown table cell (a Markdown cell is one line).
+
+### Fixed
+- RTF never wrote a table cell's shading (the colour was left out of the colour table); it does now.
+- RTF tables now have borders unless the table has none (they had none, whatever the table said).
+
+### Notes
+- A DAISY 3 sample with all of these was checked against dtbook-2005-3.dtd (valid). Not opened in Word, LibreOffice,
+  a DAISY player or an EPUB reader, and not heard with a screen reader. Column widths in DAISY 3 are written in points;
+  a player may ignore the unit.
+
+---
+
 ## [2.87.0] - 2026-12-23
 
 ### Added
