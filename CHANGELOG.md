@@ -5,6 +5,15 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.87.0] - 2026-12-23
+
+### Added
+- F1 in a dialog now opens the help for that dialog, at its section, instead of the manual's first page. Every dialog
+  has a section (Preferences opens the section of the category you are on); the main window's F1 is unchanged. A test
+  requires a help entry for every dialog and that every named page and section exists.
+
+---
+
 ## [2.86.2] - 2026-12-22
 
 ### Fixed
