@@ -43,7 +43,7 @@ $check = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $z).Path)
 $has = @($check.Entries | Where-Object { $_.FullName -eq 'app/ScanMaster.Editor.QtHost.dll' }).Count
 $check.Dispose()
 if ($has -ne 1) { throw 'the zip lacks the editor DLL' }
-$notes = [regex]::Match((Get-Content CHANGELOG.md -Raw), '(?s)## \[2\.91\.0\].*?(?=\r?\n---)').Value
+$notes = [regex]::Match((Get-Content CHANGELOG.md -Raw), '(?s)## \[2\.92\.0\].*?(?=\r?\n---)').Value
 Set-Content "$env:TEMP\sm-2920-notes.md" $notes -Encoding utf8
 git tag v$v
 git push -q origin rust
