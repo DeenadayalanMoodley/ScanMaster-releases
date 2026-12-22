@@ -5,6 +5,30 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.92.1] - 2026-12-23
+
+### Fixed
+- **Stop (F4) did nothing, and Next/Previous Voice stopped restarting the reading, after many voice changes.** Found in
+  the log of a copy that stepped through all 102 Phonon voices: after some changes the reading went on playing but
+  ScanMaster believed it was over. When a reading ends it tells the window which reading it was by the address of its
+  stop flag; once a reading let go of its flag, the next one could be given the very same address, so the old
+  reading's end, still waiting to be handled, was taken for the new reading's. The new reading was then marked as over
+  while it played on: F4 found nothing to stop, and later voice changes did not restart it. (A slow engine, which
+  takes seconds to let a reading go, makes this much more likely.) A flag's address is now never given out twice.
+- Stop also cancels a restart that is waiting (a voice, rate, volume or pitch change a moment ago), so nothing starts
+  speaking after F4.
+- Next/Previous Voice now say when the list has gone round: "Alfie, back at the first voice" or "Yael, the last voice".
+  The stepping itself was right (the log shows 102 to 1 and 1 to 102); when the reading had gone dead, the voice
+  changed on screen but nothing was heard to change, which looked like not going round.
+
+### Tests
+- A test that gives out thousands of reading flags and requires every address to be new (it fails with the old code),
+  one for a late end of an old reading after several restarts, a 102-voice list stepped round in both directions,
+  and the going-round message. `scripts\voice-step-phonon-e2e.ps1` steps 14 voices on a real engine program while
+  reading, then presses Stop and checks that nothing starts afterwards and every reading ended.
+
+---
+
 ## [2.92.0] - 2026-12-22
 
 ### Added
