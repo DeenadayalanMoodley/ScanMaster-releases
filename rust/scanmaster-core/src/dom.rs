@@ -828,7 +828,33 @@ pub fn fill_header_fields(blocks: &[Block], page: usize, pages: usize, date: &st
     blocks
 }
 
+/// Gives back what a block list's vectors reserved and do not use. Each paragraph's run list starts with room for
+/// four runs (about 1.5 KB) and most hold one, which for half a million paragraphs is over half a gigabyte.
+fn compact_blocks(blocks: &mut Vec<Block>) {
+    blocks.shrink_to_fit();
+    for block in blocks.iter_mut() {
+        block.runs.shrink_to_fit();
+        if let Some(rows) = block.table_rows.as_mut() {
+            rows.shrink_to_fit();
+            for row in rows.iter_mut() {
+                row.shrink_to_fit();
+                for cell in row.iter_mut() {
+                    compact_blocks(cell);
+                }
+            }
+        }
+    }
+}
+
 impl Document {
+    /// Drops the unused room in the page, block and run lists (see `compact_blocks`). Call once after an import.
+    pub fn compact(&mut self) {
+        self.pages.shrink_to_fit();
+        for page in &mut self.pages {
+            compact_blocks(&mut page.blocks);
+        }
+    }
+
     /// Puts each page's description (`Page::image_alt`: PDF import's "Describe
     /// images" describes the pictures on a scanned page there) into the page
     /// as a paragraph, "Image description: ...", unless its text is already
@@ -964,5 +990,25 @@ mod tests {
         assert_eq!(strip_control_chars("off\u{0001}ce\tsupplies\u{007f}!"), "offce\tsupplies!");
         assert_eq!(strip_control_chars("plain text"), "plain text");
         assert_eq!(strip_control_chars(""), "");
+    }
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+
+    #[test]
+    fn compacting_gives_back_room_and_changes_nothing_else() {
+        let mut blocks = Vec::new();
+        for i in 0..50 {
+            let mut b = Block::default();
+            b.runs.push(Run { text: format!("x {i}"), ..Default::default() });
+            blocks.push(b);
+        }
+        let mut doc = Document { pages: vec![Page { blocks, ..Default::default() }], ..Default::default() };
+        let before = doc.clone();
+        doc.compact();
+        assert_eq!(doc, before);
+        assert!(doc.pages[0].blocks.iter().all(|b| b.runs.capacity() == b.runs.len()));
     }
 }

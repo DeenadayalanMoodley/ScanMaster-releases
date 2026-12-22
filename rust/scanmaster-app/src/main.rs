@@ -652,13 +652,6 @@ thread_local! {
     /// View > Two Pages Side by Side: the page viewer shows the current
     /// page and the next one.
     static TWO_PAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The document last loaded into or extracted from the editor - the
-    /// `metadata_source` `EditorBridge::extract_document` needs (page
-    /// layout/styles/notes aren't carried by the ProseMirror doc tree
-    /// itself, see that method's own doc comment), and what `File > Save`
-    /// re-encodes to .smdx. `None` only before the very first `File > New`/
-    /// `Open` of this run.
-    static CURRENT_DOCUMENT: RefCell<Option<scanmaster_core::Document>> = const { RefCell::new(None) };
     /// Set by `File > Open`/`Save As`, read by `File > Save` to decide
     /// whether it can write in place or must fall back to `Save As`'s file
     /// picker. `None` for a brand-new, never-saved document.
@@ -4111,7 +4104,6 @@ pub(crate) fn do_file_new(hwnd: HWND) {
     // migrates this): keep the old single-slot globals pointed at whatever
     // was most recently opened/created, since call sites Stage 5 hasn't
     // swept yet still read them directly.
-    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
     CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
     println!("[scanmaster-app] File > New (blank document) loaded in a new tab");
 }
@@ -4408,8 +4400,7 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
                         Ok(doc) => {
                             // Opened as an untitled book: saving writes a DAISY 3 fileset beside a file the user chooses.
                             let label = zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-                            open_new_tab(hwnd, Some(doc.clone()), None, label);
-                            CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+                            open_new_tab(hwnd, Some(doc), None, label);
                             CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
                         }
                         Err(e) => {
@@ -4434,8 +4425,7 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
         match doc {
             Ok(doc) => {
                 let label = zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-                open_new_tab(hwnd, Some(doc.clone()), Some(zip_path.clone()), label);
-                CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+                open_new_tab(hwnd, Some(doc), Some(zip_path.clone()), label);
                 CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(zip_path.clone()));
                 add_recent_file(hwnd, &zip_path);
                 println!("[scanmaster-app] File > Open ({}) - self-describing ZIP loaded in a new tab", zip_path.display());
@@ -4530,8 +4520,7 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
     // file - so Save/Save As and the tab label refer to the ZIP the user
     // actually opened, not an internal implementation detail.
     let label = zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-    open_new_tab(hwnd, Some(doc.clone()), Some(zip_path.clone()), label);
-    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+    open_new_tab(hwnd, Some(doc), Some(zip_path.clone()), label);
     CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(zip_path.clone()));
     add_recent_file(hwnd, &zip_path);
     println!("[scanmaster-app] File > Open ({}/{}) loaded in a new tab", zip_path.display(), selected);
@@ -5764,8 +5753,7 @@ pub(crate) fn reopen_with_encoding(hwnd: HWND, path: std::path::PathBuf, label: 
         }
     };
     let tab_label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-    open_new_tab(hwnd, Some(doc.clone()), Some(path.clone()), tab_label);
-    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+    open_new_tab(hwnd, Some(doc), Some(path.clone()), tab_label);
     CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path));
     // The tab it replaces goes (it was just asked about); the new one is the last.
     let new_index = TABS.with(|c| c.borrow().len()).saturating_sub(1);
@@ -7019,8 +7007,7 @@ thread_local! {
 fn open_queued_new_documents(hwnd: HWND) {
     while !async_qt_load_active() {
         let Some((doc, label)) = QUEUED_NEW_DOCUMENTS.with(|q| q.borrow_mut().pop_front()) else { return };
-        open_new_tab(hwnd, Some(doc.clone()), None, label);
-        CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+        open_new_tab(hwnd, Some(doc), None, label);
         CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
     }
 }
@@ -7540,11 +7527,13 @@ pub(crate) fn post_pdf_import_done(hwnd_raw: usize, doc: scanmaster_core::Docume
 /// user anything had gone wrong.
 pub(crate) fn post_pdf_import_done_with_warning(
     hwnd_raw: usize,
-    doc: scanmaster_core::Document,
+    mut doc: scanmaster_core::Document,
     path: std::path::PathBuf,
     label: String,
     warning: Option<String>,
 ) {
+    // Every open comes through here, on the import thread: give back the room the lists reserved.
+    doc.compact();
     PENDING_PDF_IMPORT.post((doc, path, label, warning));
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -12403,7 +12392,6 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                     if let Some(index) = index {
                         let is_active = index == ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
                         if is_active {
-                            CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc.clone()));
                             CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
                         }
                         // Clean only if no edit came after the text that was saved.
@@ -12463,14 +12451,12 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                         && scanmaster_core::text_decode::looks_garbled(&document_text_sample(&doc));
                     if dialogs::image_import::is_picture(&path) {
                         // A picture opens as an untitled document: saving never overwrites the picture file.
-                        open_new_tab(hwnd, Some(doc.clone()), None, label);
-                        CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+                        open_new_tab(hwnd, Some(doc), None, label);
                         CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
                     } else if let Some(existing_index) = find_tab_by_path(&path) {
                         switch_to_tab(hwnd, existing_index);
                     } else {
-                        open_new_tab(hwnd, Some(doc.clone()), Some(path.clone()), label);
-                        CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+                        open_new_tab(hwnd, Some(doc), Some(path.clone()), label);
                         CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
                         add_recent_file(hwnd, &path);
                     }
