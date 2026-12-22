@@ -5,6 +5,28 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.86.2] - 2026-12-22
+
+### Fixed
+- A scanner that says it is busy is waited for, up to 15 seconds, for Windows and network scanners: Scan Master says
+  so (and speaks it the first time), Cancel stops the wait, and a scanner still busy afterwards is reported with how
+  long it was waited for. It used to give up at once.
+- Cancel now works while a page is being scanned from a Windows scanner (it used to act only between pages), keeping
+  the pages already scanned. A Windows scanner driver that never answers is given up on after two minutes (ten minutes
+  once the page is coming in) instead of freezing the scan for ever; Test Connection and the list of resolutions are
+  protected the same way.
+- A Windows scanner that is switched off is now reported as offline, as it already was for the transfer, when the
+  connection to it fails.
+- TWAIN: looked at, not changed (see the notes below).
+
+### Notes
+- TWAIN feeder failures cannot be told apart from an empty feeder with what the TWAIN layer here reads from the
+  driver, so after the first page any error still ends the batch as "complete". A TWAIN driver that hangs is already
+  given up on after 70 seconds. Not tested: no TWAIN scanner with a feeder is available here.
+- Not tested with a real scanner: the Pantum on this computer was switched off.
+
+---
+
 ## [2.86.1] - 2026-12-20
 
 ### Fixed
