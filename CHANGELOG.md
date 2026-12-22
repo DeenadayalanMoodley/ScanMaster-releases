@@ -5,6 +5,23 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.89.0] - 2026-12-23
+
+### Added
+- File > Reopen with Encoding: a text, web page or Markdown file that reads as nonsense (UTF-8 read as Windows 1252
+  shows "Ã©" for "é"; a Cyrillic file opened on a Western system) can be opened again read as an encoding you choose.
+  The dialog lists twenty usual encodings and shows the start of the file read the chosen way, so you can see at once
+  whether it is right. The file replaces the tab it was in (unsaved changes are asked about first).
+- When a text, web page or Markdown file you open reads as nonsense (replacement characters, or the pairs UTF-8 makes
+  when read as Windows 1252), Scan Master says so and says what to do.
+
+### Notes
+- The nonsense check finds replacement characters and the UTF-8-read-as-Western pattern; a file in another Western or
+  Cyrillic code page that happens to look like plausible text is not flagged, but Reopen with Encoding still works on
+  it. Saving writes UTF-8. Not heard with a screen reader.
+
+---
+
 ## [2.88.0] - 2026-12-23
 
 ### Added
