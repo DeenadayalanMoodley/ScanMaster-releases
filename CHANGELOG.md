@@ -5,6 +5,29 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.93.0] - 2026-12-31
+
+### Changed
+- **Insert > Explore Equation hands the equation to your screen reader.** The tree window is gone: a screen reader does not move
+  through an equation like a tree, which confused users. The equation now opens as a small web page in the default browser (a
+  heading, a few lines of instructions, the equation as a real MathML `<math>` element, and below it, as text, how MathCAT speaks it
+  and its braille), so NVDA with MathCAT, the JAWS Math Viewer and Narrator in Edge use their own math navigation, speech and braille.
+  Reading equations in Read All, the announcements on moving onto and off an equation and the Mathematics preferences are unchanged;
+  the Math braille preference now applies to the braille line on that page.
+- The page is built from the equation, never copied: its MathML is read and written out again with only MathML elements and attributes
+  from a short list, every text escaped, so scripts, event handlers, links, styles and other elements an imported document hides inside an
+  equation are dropped. The page has a content security policy that allows nothing from outside, no script, loads nothing from the
+  internet, and is a temporary file removed when Scan Master closes (left-overs more than a day old are removed the next time).
+- Why a browser and not a window of our own (WebView2): a screen reader already has its settings, math support and commands in the browser
+  and users know them there; an embedded window would add a runtime dependency and an untried screen reader path. 
+
+### Tests
+- The page is checked against hostile MathML (script, handlers, links, styles, huge and deeply nested equations), and
+  `scripts\equation-page-e2e.ps1` runs the real program on a document with such an equation, checks the page written, and that closing
+  removes it. Nothing was listened to with a screen reader.
+
+---
+
 ## [2.92.2] - 2026-12-30
 
 ### Fixed

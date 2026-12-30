@@ -283,25 +283,24 @@ from a Word document or web page has no LaTeX, so it opens in the linear format 
 <p><strong>Moving onto an equation</strong> with the arrow keys says <em>Equation</em> and then the equation as
 MathCAT speaks it; moving off it says <em>Out of equation</em>. To go through it part by part, put the cursor on it
 (or just after it, as it is after you insert one) and choose <strong>Insert &rsaquo; Explore Equation</strong>
-(<kbd>Alt+Shift+=</kbd>, also on the context menu). A small window opens with the equation as a <em>tree</em>:
-the whole equation at the top, and under it its parts, and under each part the parts inside it, down to the
-symbols. It is an ordinary tree, so your screen reader says each part, how deep it is and how many there are at that level:</p>
+(<kbd>Alt+Shift+=</kbd>, also on the context menu). The equation opens as a small web page in your
+default browser, and your screen reader reads it with its <em>own</em> support for mathematics, with its own
+commands, speech and braille, the way it reads any equation on the web:</p>
 <ul>
-  <li><kbd>Down</kbd> and <kbd>Up</kbd> move to the next and previous part that is showing.</li>
-  <li><kbd>Right</kbd> opens a part and goes into it (a fraction&rsquo;s numerator and denominator, what is under a
-      root, a power&rsquo;s base and exponent, the terms of a sum); <kbd>Left</kbd> comes back out to the part that holds it.</li>
-  <li><kbd>Home</kbd> and <kbd>End</kbd> go to the first and last part showing; <kbd>*</kbd> on the number pad
-      opens everything under a part.</li>
-  <li>Parts are named by their place where that helps: <em>Numerator: negative b plus or minus the square root of&hellip;</em>,
-      <em>Denominator: 2 a</em>, <em>Exponent: 2</em>, <em>Radicand</em>, <em>Base</em>, <em>Subscript</em>, <em>Index</em>.
-      Each part is said the way MathCAT says it, in the style and detail chosen in
-      <strong>Preferences &rsaquo; Speech &rsaquo; Mathematics</strong>.</li>
-  <li>The box under the tree has the <strong>braille</strong> of the part you are on (Nemeth or UEB, as chosen in
-      Preferences), which a braille display shows.</li>
-  <li><kbd>Escape</kbd> (or <strong>Close</strong>) closes the window and puts you back in the document, where you were.</li>
+  <li>The page has a heading, <em>Equation</em>, a few lines saying what it is, and the equation as a real
+      MathML <code>math</code> element. Move to the equation and use your screen reader&rsquo;s commands for exploring math:
+      NVDA with MathCAT (math interaction, described in the NVDA user guide), the JAWS Math Viewer, or Narrator in Microsoft Edge.
+      Check your screen reader&rsquo;s own guide for the keys.</li>
+  <li>Under the heading <em>As text</em> the page also has how Scan Master&rsquo;s MathCAT says the equation (in the style and
+      detail chosen in <strong>Preferences &rsaquo; Speech &rsaquo; Mathematics</strong>) and its braille (Nemeth or UEB, as chosen there), for a
+      screen reader that cannot read math on a web page.</li>
+  <li>Close the tab (<kbd>Ctrl+W</kbd>) and you are back in Scan Master, where you were. The page is a temporary file that
+      Scan Master removes when it closes. It loads nothing from the internet and has no scripts; the equation is rewritten
+      from a short list of MathML parts, so nothing a document hides inside an equation reaches the page.</li>
 </ul>
-<p>(Before 2.52.0 the arrow keys went through the equation in the document itself. NVDA says the character at the cursor
-on every arrow key, and the cursor does not move while an equation is explored, so it said the same symbol each time.)</p>
+<p>(Until 2.92 the equation opened in a window of its own as a tree of its parts. Screen readers do not move through an equation
+like a tree, so it is handed to your screen reader instead. Before 2.52.0 the arrow keys went through the equation in the document
+itself, and NVDA said the character at the cursor on every arrow key.)</p>
 <h3 id="where-equations-come-from-and-go">Where equations come from and go</h3>
 <ul>
   <li><strong>Word documents:</strong> equations made with Word's equation editor are brought in whole:

@@ -33,7 +33,6 @@ pub(crate) const DIALOG_HELP: &[(&str, &str, &str)] = &[
     ("ScanMasterEncodingChoiceDialogClass", "file_formats", "text-that-reads-as-nonsense"),
     ("ScanMasterEngineSettingsDialogClass", "speech_navigation", "choose-a-voice-speed-and-volume"),
     ("ScanMasterEquationDialogClass", "formatting", "typing-an-equation"),
-    ("ScanMasterEquationExplorerClass", "formatting", "exploring-an-equation"),
     ("ScanMasterFindReplaceDialogClass", "formatting", "find-and-replace"),
     ("ScanMasterFontDialogClass", "formatting", "bold-italic-underline"),
     ("ScanMasterGoToLineDialogClass", "getting_started", "learn-the-screen"),
