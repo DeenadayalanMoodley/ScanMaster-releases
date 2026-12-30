@@ -3555,6 +3555,7 @@ fn run_app(
                 || dialogs::page_reorder::route_page_reorder_is_dialog_message(&msg)
                 || dialogs::sapi_voice::route_sapi_voice_is_dialog_message(&msg)
                 || dialogs::heading_lint::route_heading_lint_is_dialog_message(&msg)
+                || dialogs::equation_explorer::route_equation_explorer_is_dialog_message(&msg)
                 || dialogs::accessibility_check::route_accessibility_is_dialog_message(&msg)
                 || dialogs::update::route_update_is_dialog_message(&msg)
                 || dialogs::language_packs::route_language_packs_is_dialog_message(&msg)
@@ -7015,9 +7016,10 @@ const WM_APP_TABLE_MOVE: u32 = 0x80A2;
 /// Whether the cursor was in a table at the last caret check (the key
 /// filter can't ask the editor from inside Qt's key handling).
 static CARET_IN_TABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Insert > Explore Equation: with the cursor on an equation, the equation opens as a web page in the default
-/// browser, where the screen reader (NVDA, JAWS, Narrator) explores it with its own math support; see
-/// `dialogs::equation_page`.
+/// Insert > Explore Equation: with the cursor on an equation, a window shows its parts as a tree to move
+/// through (a fraction's numerator and denominator, down to the symbols), each said by MathCAT, with its
+/// braille. (Keys inside the document did not work with NVDA, which says the character at the cursor on every
+/// arrow key; see `dialogs::equation_explorer`.)
 fn start_equation_explore(hwnd: HWND) {
     // The equation the cursor is in, or the one just before it (after Insert Equation, or after arrowing
     // through one, the cursor is at its end, which is the start of whatever follows).
@@ -7030,7 +7032,7 @@ fn start_equation_explore(hwnd: HWND) {
         announce_for_screen_reader("The cursor is not on an equation.".into());
         return;
     };
-    dialogs::equation_page::show_equation_page(hwnd, &mathml);
+    dialogs::equation_explorer::show_equation_explorer(hwnd, &mathml);
 }
 
 thread_local! {
@@ -12795,7 +12797,6 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                 LRESULT(0)
             }
             WM_DESTROY => {
-                dialogs::equation_page::clean_up(true);
                 RICHEDIT.with(|cell| *cell.borrow_mut() = None);
                 OUTLINE.with(|cell| *cell.borrow_mut() = None);
                 STYLES_PANE.with(|cell| *cell.borrow_mut() = None);
