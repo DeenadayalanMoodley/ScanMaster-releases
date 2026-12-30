@@ -3690,16 +3690,16 @@
       "id": "phonon",
       "name": "Phonon",
       "category": "speech-engine",
-      "description": "Offline voices from Gradium's Phonon model: 107 voices in English (British, American and character voices), French, German, Spanish and Portuguese, and ten optional language packs (Arabic, Dutch, Finnish, Hindi, Italian, Japanese, Korean, Norwegian, Polish and Swedish), on your graphics card or processor (it needs AVX2). Phonon is a separately updated add-on. Install it, then choose Import engine and pick your phonon-*.nvda-addon file (and, for the other languages, the phonon-xx.zip language packs from the Phonon project, or a voice file); the program takes them in itself. The model is for non-commercial use only.",
+      "description": "Offline voices from Gradium's Phonon model: 107 voices in English (British, American and character voices), French, German, Spanish and Portuguese, and ten optional language packs (Arabic, Dutch, Finnish, Hindi, Italian, Japanese, Korean, Norwegian, Polish and Swedish), on your graphics card or processor (it needs AVX2). Phonon is a separately updated add-on. Install it, then choose Import engine and pick your phonon-*.nvda-addon file or a voice file). Each language pack is an entry of its own in this list (Phonon language pack: Italian, ...); a phonon-xx.zip file can also be put in with Import engine. The program takes them in itself. The model is for non-commercial use only.",
       "root_dir": "speech/phonon",
       "files": [
         {
           "path": "phonon-host.exe",
-          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/phonon-host-v6/phonon-host.exe",
-          "sha256": "94418550d121fa425123f37ffe401765901e0d603b2551afa818d3906b632803"
+          "url": "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/phonon-host-v7/phonon-host.exe",
+          "sha256": "fb9a1666e9ad241a8264063fbb6a16c9c3e6f1c202c14c4cb09a21759d364651"
         }
       ],
-      "size_bytes": 726016,
+      "size_bytes": 731136,
       "license": "The engine program is free software under GPL-3.0-or-later; its source is at https://github.com/DeenadayalanMoodley/phonon-host (parts ported from the Phonon SAPI voice by Andre Louis, GPL-3.0-or-later). The Phonon model is licensed CC BY-NC 4.0 (non-commercial use only); the runtime Apache-2.0/MIT; the voice catalogue Apache-2.0. Only the engine program is downloaded; the rest is taken from your add-on, with its licences.",
       "engine": {
         "protocol": 1,
@@ -3710,7 +3710,7 @@
         ]
       },
       "min_app_version": "2.60.0",
-      "version": "2.0.10-host6",
+      "version": "2.0.10-host7",
       "host_ui": {
         "default_voice": "Freya",
         "voice_groups": {
@@ -3730,6 +3730,216 @@
           "imported-voices"
         ]
       }
+    },
+    {
+      "id": "phonon-pack-ar",
+      "name": "Phonon language pack: Arabic",
+      "category": "speech-voice",
+      "description": "The optional Arabic voices for Phonon (about 100 MB), by Gradium. Install Phonon first. The pack is unpacked the next time Phonon starts, and its voices then appear in Speech Settings under Phonon. Uninstall removes the pack and its voices. For non-commercial use only; it comes unchanged from the Phonon add-on's language pack release, with its licence and notice files.",
+      "root_dir": "speech/phonon",
+      "files": [
+        {
+          "path": "language-packs/phonon-ar.zip",
+          "url": "https://github.com/DeenadayalanMoodley/phonon-host/releases/download/language-packs-v1/phonon-ar.zip",
+          "sha256": "ffa63f9eb6c6b9aeefd621bb8b0d2e3daa4c26d27fafeae54f62c798849a2ae2"
+        }
+      ],
+      "size_bytes": 105007720,
+      "license": "Phonon 40M ar model and default voice by Gradium, Creative Commons Attribution-NonCommercial 4.0 International (https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only. Catalogue voice embeddings by Gradium, Apache License 2.0. Files unchanged; source https://huggingface.co/gradium/phonon-40m-ar. The pack holds its own LICENSE-model.txt, LICENSE-voices.txt and NOTICE.txt.",
+      "version": "1",
+      "min_app_version": "2.60.0",
+      "requires": [
+        "phonon"
+      ]
+    },
+    {
+      "id": "phonon-pack-fi",
+      "name": "Phonon language pack: Finnish",
+      "category": "speech-voice",
+      "description": "The optional Finnish voices for Phonon (about 100 MB), by Gradium. Install Phonon first. The pack is unpacked the next time Phonon starts, and its voices then appear in Speech Settings under Phonon. Uninstall removes the pack and its voices. For non-commercial use only; it comes unchanged from the Phonon add-on's language pack release, with its licence and notice files.",
+      "root_dir": "speech/phonon",
+      "files": [
+        {
+          "path": "language-packs/phonon-fi.zip",
+          "url": "https://github.com/DeenadayalanMoodley/phonon-host/releases/download/language-packs-v1/phonon-fi.zip",
+          "sha256": "4e3c27dc9849b5849af4609ab0e31bc3b389d064cfac6c34b45c866ccef754d2"
+        }
+      ],
+      "size_bytes": 104755239,
+      "license": "Phonon 40M fi model and default voice by Gradium, Creative Commons Attribution-NonCommercial 4.0 International (https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only. Catalogue voice embeddings by Gradium, Apache License 2.0. Files unchanged; source https://huggingface.co/gradium/phonon-40m-fi. The pack holds its own LICENSE-model.txt, LICENSE-voices.txt and NOTICE.txt.",
+      "version": "1",
+      "min_app_version": "2.60.0",
+      "requires": [
+        "phonon"
+      ]
+    },
+    {
+      "id": "phonon-pack-hi",
+      "name": "Phonon language pack: Hindi",
+      "category": "speech-voice",
+      "description": "The optional Hindi voices for Phonon (about 100 MB), by Gradium. Install Phonon first. The pack is unpacked the next time Phonon starts, and its voices then appear in Speech Settings under Phonon. Uninstall removes the pack and its voices. For non-commercial use only; it comes unchanged from the Phonon add-on's language pack release, with its licence and notice files.",
+      "root_dir": "speech/phonon",
+      "files": [
+        {
+          "path": "language-packs/phonon-hi.zip",
+          "url": "https://github.com/DeenadayalanMoodley/phonon-host/releases/download/language-packs-v1/phonon-hi.zip",
+          "sha256": "28e2d464bd29b8da21355158048a3c16186f3f40de78b5a0cc1af94f71dcc76d"
+        }
+      ],
+      "size_bytes": 105004256,
+      "license": "Phonon 40M hi model and default voice by Gradium, Creative Commons Attribution-NonCommercial 4.0 International (https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only. Catalogue voice embeddings by Gradium, Apache License 2.0. Files unchanged; source https://huggingface.co/gradium/phonon-40m-hi. The pack holds its own LICENSE-model.txt, LICENSE-voices.txt and NOTICE.txt.",
+      "version": "1",
+      "min_app_version": "2.60.0",
+      "requires": [
+        "phonon"
+      ]
+    },
+    {
+      "id": "phonon-pack-it",
+      "name": "Phonon language pack: Italian",
+      "category": "speech-voice",
+      "description": "The optional Italian voices for Phonon (about 100 MB), by Gradium. Install Phonon first. The pack is unpacked the next time Phonon starts, and its voices then appear in Speech Settings under Phonon. Uninstall removes the pack and its voices. For non-commercial use only; it comes unchanged from the Phonon add-on's language pack release, with its licence and notice files.",
+      "root_dir": "speech/phonon",
+      "files": [
+        {
+          "path": "language-packs/phonon-it.zip",
+          "url": "https://github.com/DeenadayalanMoodley/phonon-host/releases/download/language-packs-v1/phonon-it.zip",
+          "sha256": "71f14e2eef76833c97525aa16ccf06afe7dd541e507aeb126d42768bbcd79336"
+        }
+      ],
+      "size_bytes": 104829570,
+      "license": "Phonon 40M it model and default voice by Gradium, Creative Commons Attribution-NonCommercial 4.0 International (https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only. Catalogue voice embeddings by Gradium, Apache License 2.0. Files unchanged; source https://huggingface.co/gradium/phonon-40m-it. The pack holds its own LICENSE-model.txt, LICENSE-voices.txt and NOTICE.txt.",
+      "version": "1",
+      "min_app_version": "2.60.0",
+      "requires": [
+        "phonon"
+      ]
+    },
+    {
+      "id": "phonon-pack-ja",
+      "name": "Phonon language pack: Japanese",
+      "category": "speech-voice",
+      "description": "The optional Japanese voices for Phonon (about 100 MB), by Gradium. Install Phonon first. The pack is unpacked the next time Phonon starts, and its voices then appear in Speech Settings under Phonon. Uninstall removes the pack and its voices. For non-commercial use only; it comes unchanged from the Phonon add-on's language pack release, with its licence and notice files.",
+      "root_dir": "speech/phonon",
+      "files": [
+        {
+          "path": "language-packs/phonon-ja.zip",
+          "url": "https://github.com/DeenadayalanMoodley/phonon-host/releases/download/language-packs-v1/phonon-ja.zip",
+          "sha256": "df8744099cdb01569e80cb9bf37afe557b934ca4ee10ca7f5d66e6443701f7d2"
+        }
+      ],
+      "size_bytes": 104985227,
+      "license": "Phonon 40M ja model and default voice by Gradium, Creative Commons Attribution-NonCommercial 4.0 International (https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only. Catalogue voice embeddings by Gradium, Apache License 2.0. Files unchanged; source https://huggingface.co/gradium/phonon-40m-ja. The pack holds its own LICENSE-model.txt, LICENSE-voices.txt and NOTICE.txt.",
+      "version": "1",
+      "min_app_version": "2.60.0",
+      "requires": [
+        "phonon"
+      ]
+    },
+    {
+      "id": "phonon-pack-ko",
+      "name": "Phonon language pack: Korean",
+      "category": "speech-voice",
+      "description": "The optional Korean voices for Phonon (about 100 MB), by Gradium. Install Phonon first. The pack is unpacked the next time Phonon starts, and its voices then appear in Speech Settings under Phonon. Uninstall removes the pack and its voices. For non-commercial use only; it comes unchanged from the Phonon add-on's language pack release, with its licence and notice files.",
+      "root_dir": "speech/phonon",
+      "files": [
+        {
+          "path": "language-packs/phonon-ko.zip",
+          "url": "https://github.com/DeenadayalanMoodley/phonon-host/releases/download/language-packs-v1/phonon-ko.zip",
+          "sha256": "11c3a4e13e67b3e6bb0a79849d54421eee3ebb4aa48295443b7663c34180dd0f"
+        }
+      ],
+      "size_bytes": 104990532,
+      "license": "Phonon 40M ko model and default voice by Gradium, Creative Commons Attribution-NonCommercial 4.0 International (https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only. Catalogue voice embeddings by Gradium, Apache License 2.0. Files unchanged; source https://huggingface.co/gradium/phonon-40m-ko. The pack holds its own LICENSE-model.txt, LICENSE-voices.txt and NOTICE.txt.",
+      "version": "1",
+      "min_app_version": "2.60.0",
+      "requires": [
+        "phonon"
+      ]
+    },
+    {
+      "id": "phonon-pack-nl",
+      "name": "Phonon language pack: Dutch",
+      "category": "speech-voice",
+      "description": "The optional Dutch voices for Phonon (about 100 MB), by Gradium. Install Phonon first. The pack is unpacked the next time Phonon starts, and its voices then appear in Speech Settings under Phonon. Uninstall removes the pack and its voices. For non-commercial use only; it comes unchanged from the Phonon add-on's language pack release, with its licence and notice files.",
+      "root_dir": "speech/phonon",
+      "files": [
+        {
+          "path": "language-packs/phonon-nl.zip",
+          "url": "https://github.com/DeenadayalanMoodley/phonon-host/releases/download/language-packs-v1/phonon-nl.zip",
+          "sha256": "bf954884f1149aa8a9834a888be7834e9a4a5f066b350fcedf7cf920abb46fe7"
+        }
+      ],
+      "size_bytes": 104916131,
+      "license": "Phonon 40M nl model and default voice by Gradium, Creative Commons Attribution-NonCommercial 4.0 International (https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only. Catalogue voice embeddings by Gradium, Apache License 2.0. Files unchanged; source https://huggingface.co/gradium/phonon-40m-nl. The pack holds its own LICENSE-model.txt, LICENSE-voices.txt and NOTICE.txt.",
+      "version": "1",
+      "min_app_version": "2.60.0",
+      "requires": [
+        "phonon"
+      ]
+    },
+    {
+      "id": "phonon-pack-no",
+      "name": "Phonon language pack: Norwegian",
+      "category": "speech-voice",
+      "description": "The optional Norwegian voices for Phonon (about 100 MB), by Gradium. Install Phonon first. The pack is unpacked the next time Phonon starts, and its voices then appear in Speech Settings under Phonon. Uninstall removes the pack and its voices. For non-commercial use only; it comes unchanged from the Phonon add-on's language pack release, with its licence and notice files.",
+      "root_dir": "speech/phonon",
+      "files": [
+        {
+          "path": "language-packs/phonon-no.zip",
+          "url": "https://github.com/DeenadayalanMoodley/phonon-host/releases/download/language-packs-v1/phonon-no.zip",
+          "sha256": "f4c4f50003ce893b8a3e6bcb2d226d9e5424bbdbd063873927fd897c74288940"
+        }
+      ],
+      "size_bytes": 104745431,
+      "license": "Phonon 40M no model and default voice by Gradium, Creative Commons Attribution-NonCommercial 4.0 International (https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only. Catalogue voice embeddings by Gradium, Apache License 2.0. Files unchanged; source https://huggingface.co/gradium/phonon-40m-no. The pack holds its own LICENSE-model.txt, LICENSE-voices.txt and NOTICE.txt.",
+      "version": "1",
+      "min_app_version": "2.60.0",
+      "requires": [
+        "phonon"
+      ]
+    },
+    {
+      "id": "phonon-pack-pl",
+      "name": "Phonon language pack: Polish",
+      "category": "speech-voice",
+      "description": "The optional Polish voices for Phonon (about 100 MB), by Gradium. Install Phonon first. The pack is unpacked the next time Phonon starts, and its voices then appear in Speech Settings under Phonon. Uninstall removes the pack and its voices. For non-commercial use only; it comes unchanged from the Phonon add-on's language pack release, with its licence and notice files.",
+      "root_dir": "speech/phonon",
+      "files": [
+        {
+          "path": "language-packs/phonon-pl.zip",
+          "url": "https://github.com/DeenadayalanMoodley/phonon-host/releases/download/language-packs-v1/phonon-pl.zip",
+          "sha256": "6c9638c57c7ffd0a27f4bbf9b4882170c95eddab205ba038933aea9b5255ba83"
+        }
+      ],
+      "size_bytes": 104999166,
+      "license": "Phonon 40M pl model and default voice by Gradium, Creative Commons Attribution-NonCommercial 4.0 International (https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only. Catalogue voice embeddings by Gradium, Apache License 2.0. Files unchanged; source https://huggingface.co/gradium/phonon-40m-pl. The pack holds its own LICENSE-model.txt, LICENSE-voices.txt and NOTICE.txt.",
+      "version": "1",
+      "min_app_version": "2.60.0",
+      "requires": [
+        "phonon"
+      ]
+    },
+    {
+      "id": "phonon-pack-sv",
+      "name": "Phonon language pack: Swedish",
+      "category": "speech-voice",
+      "description": "The optional Swedish voices for Phonon (about 100 MB), by Gradium. Install Phonon first. The pack is unpacked the next time Phonon starts, and its voices then appear in Speech Settings under Phonon. Uninstall removes the pack and its voices. For non-commercial use only; it comes unchanged from the Phonon add-on's language pack release, with its licence and notice files.",
+      "root_dir": "speech/phonon",
+      "files": [
+        {
+          "path": "language-packs/phonon-sv.zip",
+          "url": "https://github.com/DeenadayalanMoodley/phonon-host/releases/download/language-packs-v1/phonon-sv.zip",
+          "sha256": "e8b6f8cc672672e957573a95bffe0a0cacf673aa83dbe083c8ed5da28fdf3cd7"
+        }
+      ],
+      "size_bytes": 104998197,
+      "license": "Phonon 40M sv model and default voice by Gradium, Creative Commons Attribution-NonCommercial 4.0 International (https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only. Catalogue voice embeddings by Gradium, Apache License 2.0. Files unchanged; source https://huggingface.co/gradium/phonon-40m-sv. The pack holds its own LICENSE-model.txt, LICENSE-voices.txt and NOTICE.txt.",
+      "version": "1",
+      "min_app_version": "2.60.0",
+      "requires": [
+        "phonon"
+      ]
     }
   ]
 }
