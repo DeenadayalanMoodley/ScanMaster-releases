@@ -657,33 +657,17 @@ fn do_save_log(hwnd: HWND) {
 /// pattern as `dialogs::insert_object::do_browse`'s `GetOpenFileNameW`
 /// call, just the save-side counterpart.
 fn show_save_log_dialog(hwnd: HWND, default_name: &str) -> Option<std::path::PathBuf> {
-    use windows::Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OFN_EXPLORER, OFN_OVERWRITEPROMPT, OPENFILENAMEW};
-    let filter = framework::to_wide("Log Files (*.log)\0*.log\0Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0\0");
-    let title = framework::to_wide("Save Diagnostics Log");
-    let mut file_buf = [0u16; 260];
-    let wide_name = framework::to_wide(default_name);
-    let len = wide_name.len().min(file_buf.len() - 1);
-    file_buf[..len].copy_from_slice(&wide_name[..len]);
-    let def_ext = framework::to_wide("log");
-    let mut ofn = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: hwnd,
-        lpstrFilter: PCWSTR(filter.as_ptr()),
-        lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
-        nMaxFile: file_buf.len() as u32,
-        lpstrTitle: PCWSTR(title.as_ptr()),
-        lpstrDefExt: PCWSTR(def_ext.as_ptr()),
-        Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT,
-        ..Default::default()
-    };
-    unsafe {
-        if GetSaveFileNameW(&mut ofn).as_bool() {
-            let len = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
-            Some(std::path::PathBuf::from(String::from_utf16_lossy(&file_buf[..len])))
-        } else {
-            None
-        }
-    }
+    let types = vec![
+        ("Log Files (*.log)".to_string(), vec!["log".to_string()]),
+        ("Text Files (*.txt)".to_string(), vec!["txt".to_string()]),
+    ];
+    let mut table: Vec<Vec<String>> = types.iter().map(|(_, e)| e.clone()).collect();
+    table.push(Vec::new());
+    let offered = std::path::PathBuf::from(default_name);
+    let confirm = crate::preferences_db_for_dialogs().map(|db| db.get_setting_bool("prefs.confirm_overwrite", true)).unwrap_or(true);
+    let (picked, index) = crate::save_names::pick_save(hwnd, Some("Save Diagnostics Log"), Some(&offered), &types, true, confirm).ok().flatten()?;
+    let (name, _) = crate::save_names::decide(&picked.to_string_lossy(), Some(default_name), index, &table);
+    Some(std::path::PathBuf::from(name))
 }
 
 fn do_clear_log(hwnd: HWND) {

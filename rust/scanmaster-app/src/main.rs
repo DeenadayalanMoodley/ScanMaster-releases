@@ -22,6 +22,7 @@
 // RichEdit bridges are gone or kept only as a fallback.
 
 mod driver_call;
+mod save_names;
 mod escl_trust;
 mod neural_voices;
 mod engine_host;
@@ -4002,7 +4003,7 @@ fn file_dialog_filter(save: bool) -> String {
 /// in a single-threaded app like this one (WebView2 completions and the
 /// message pump simply wait, the same as they would for any other modal
 /// dialog).
-fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+fn show_file_dialog_once(hwnd: HWND, save: bool, initial: Option<&std::path::Path>) -> Option<(std::path::PathBuf, usize)> {
     use windows::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_OVERWRITEPROMPT,
         OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -4051,7 +4052,6 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
         },
         ..Default::default()
     };
-
     let ok = unsafe {
         if save {
             GetSaveFileNameW(&mut ofn)
@@ -4077,7 +4077,70 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
             .map(|(label, _)| *label);
         SAVE_FILE_TYPE.with(|c| c.set(picked));
     }
-    Some(std::path::PathBuf::from(String::from_utf16_lossy(&file_buf[..len])))
+    Some((std::path::PathBuf::from(String::from_utf16_lossy(&file_buf[..len])), ofn.nFilterIndex as usize))
+}
+
+/// The extensions of each entry of the Save As type list, in the dialog's order.
+fn save_type_table() -> Vec<Vec<String>> {
+    FILE_TYPES
+        .iter()
+        .filter(|(label, _)| !IMPORT_ONLY_LABELS.contains(label))
+        .map(|(_, exts)| exts.iter().map(|e| (*e).to_string()).collect())
+        .collect()
+}
+
+/// The Open or Save As dialog. Save As makes the name follow the type chosen (an offered "book.epub" with
+/// ScanMaster Documents chosen is "book.smdx"), and a name changed that way is not saved over a file of that
+/// name without asking, naming it.
+fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if !save {
+        return show_file_dialog_once(hwnd, false, initial).map(|(path, _)| path);
+    }
+    let table = save_type_table();
+    let dialog_types: Vec<(String, Vec<String>)> = FILE_TYPES
+        .iter()
+        .filter(|(label, _)| !IMPORT_ONLY_LABELS.contains(label))
+        .map(|(label, exts)| {
+            let label = if *label == "ZIP Archives" { "Web Page with Images" } else { label };
+            let patterns = exts.iter().map(|e| if e.contains('.') { (*e).to_string() } else { format!("*.{e}") }).collect::<Vec<_>>().join("; ");
+            (format!("{label} ({patterns})"), exts.iter().map(|e| (*e).to_string()).collect())
+        })
+        .collect();
+    let mut offered = initial.map(std::path::Path::to_path_buf);
+    loop {
+        let confirm = preferences_db_for_dialogs().map(|db| db.get_setting_bool("prefs.confirm_overwrite", true)).unwrap_or(true);
+        // The system's Save As dialog, whose name box follows the type chosen (see save_names); the
+        // older common dialog is the fallback if that one cannot be made.
+        let (picked, index) = match save_names::pick_save(hwnd, None, offered.as_deref(), &dialog_types, true, confirm) {
+            Ok(Some(answer)) => answer,
+            Ok(None) => return None,
+            Err(e) => {
+                scanmaster_core::logging::log_warn("SaveAs", &format!("the Save As dialog could not be made ({e}); using the older one"));
+                show_file_dialog_once(hwnd, true, offered.as_deref())?
+            }
+        };
+        let picked_text = picked.to_string_lossy().into_owned();
+        let offered_text = offered.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let (final_text, type_at) = save_names::decide(&picked_text, offered_text.as_deref(), index, &table);
+        let label = type_at.and_then(|i| FILE_TYPES.iter().filter(|(label, _)| !IMPORT_ONLY_LABELS.contains(label)).nth(i)).map(|(label, _)| *label);
+        SAVE_FILE_TYPE.with(|c| c.set(label));
+        let final_path = std::path::PathBuf::from(&final_text);
+        // The dialog asked about the name it saw; a name changed here is asked about now.
+        let confirm = preferences_db_for_dialogs().map(|db| db.get_setting_bool("prefs.confirm_overwrite", true)).unwrap_or(true);
+        if final_text != picked_text && confirm && final_path.is_file() {
+            use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONWARNING, MB_YESNO};
+            let name = final_path.file_name().and_then(|n| n.to_str()).unwrap_or("That file");
+            let text = to_wide(&format!("{name} already exists.\n\nDo you want to replace it?"));
+            let title = to_wide("Save As");
+            let answer = unsafe { MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONWARNING) };
+            if answer != IDYES {
+                offered = Some(final_path);
+                continue;
+            }
+        }
+        scanmaster_core::logging::log_info("SaveAs", &format!("saving as {final_text} (type {})", label.unwrap_or("any")));
+        return Some(final_path);
+    }
 }
 
 /// Multi-tab Stage 2: File > New always creates a brand-new tab rather than

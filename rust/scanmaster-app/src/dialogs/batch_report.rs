@@ -48,39 +48,17 @@ pub(crate) fn run(owner: HWND) {
 }
 
 fn ask_path(owner: HWND, stem: &str) -> Option<std::path::PathBuf> {
-    use windows::Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OFN_EXPLORER, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW};
-    let mut buf = [0u16; 520];
-    let suggested: Vec<u16> = format!("{stem}.html").encode_utf16().take(buf.len() - 1).collect();
-    buf[..suggested.len()].copy_from_slice(&suggested);
-    // The filter list is pairs of text ending in a double NUL.
-    let filter: Vec<u16> = "Web page (*.html)\0*.html\0Spreadsheet, CSV (*.csv)\0*.csv\0\0".encode_utf16().collect::<Vec<_>>();
-    let def_ext = framework::to_wide("html");
-    let title = framework::to_wide("Save batch report");
-    let mut ofn = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: owner,
-        lpstrFilter: PCWSTR(filter.as_ptr()),
-        nFilterIndex: 1,
-        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
-        nMaxFile: buf.len() as u32,
-        lpstrTitle: PCWSTR(title.as_ptr()),
-        lpstrDefExt: PCWSTR(def_ext.as_ptr()),
-        Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER,
-        ..Default::default()
-    };
-    unsafe {
-        if !GetSaveFileNameW(&mut ofn).as_bool() {
-            return None;
-        }
-    }
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    let mut path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
-    // The type chosen in the list wins when the name has no matching extension.
-    let has_ext = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("csv"));
-    if !has_ext {
-        path.set_extension(if ofn.nFilterIndex == 2 { "csv" } else { "html" });
-    }
-    Some(path)
+    let types = vec![
+        ("Web page (*.html)".to_string(), vec!["html".to_string()]),
+        ("Spreadsheet, CSV (*.csv)".to_string(), vec!["csv".to_string()]),
+    ];
+    let table: Vec<Vec<String>> = types.iter().map(|(_, e)| e.clone()).collect();
+    let offered = std::path::PathBuf::from(format!("{stem}.html"));
+    let confirm = crate::preferences_db_for_dialogs().map(|db| db.get_setting_bool("prefs.confirm_overwrite", true)).unwrap_or(true);
+    let (picked, index) = crate::save_names::pick_save(owner, Some("Save batch report"), Some(&offered), &types, false, confirm).ok().flatten()?;
+    // The name follows the type chosen; a dot inside the name ("v2.1 report") is not an extension.
+    let (name, _) = crate::save_names::decide(&picked.to_string_lossy(), Some(&offered.to_string_lossy()), index, &table);
+    Some(std::path::PathBuf::from(name))
 }
 
 fn ask_open(owner: HWND, text: &str) -> bool {
