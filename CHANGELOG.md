@@ -5,6 +5,28 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.92.2] - 2026-12-30
+
+### Fixed
+- **Save As: choosing another file type now changes the extension in the name box, and the file written is of that
+  type.** With a file named `book.epub` open, choosing ScanMaster Documents left `book.epub` in the box, so saving
+  wrote an EPUB over the original unless the extension was deleted by hand. The name box now follows the type
+  list (`book.epub` becomes `book.smdx`), the list starts on the type of the file being saved, and a name that was
+  not touched is also fixed when the dialog closes. An extension you type yourself (`notes.txt`) is kept and the file
+  is written as that type. A name with a dot in it and no extension (`v2.1 report`) gets the type's extension after
+  the whole name (`v2.1 report.smdx`), not in place of `.1 report`. If the new name already exists, the usual
+  overwrite question names that file and No leaves it as it was.
+- The same in the two other Save dialogs that offer more than one type: Save batch report (Web page or CSV; the
+  report used to be saved as `v2.html` for a name like `v2.1 report`) and Save Diagnostics Log (log or text).
+- The Save As dialog is still the system's own, so a screen reader meets the dialog it always did.
+
+### Tests
+- Unit tests of the naming rules (type changes, typed extensions, dots in names, folders with dots, All Files) and
+  `scripts\save-as-type-e2e.ps1` in a scratch copy: it changes the type in the real dialog and checks the name box,
+  the file written, that the original and an existing file are not overwritten, and the `book.epub` case.
+
+---
+
 ## [2.92.1] - 2026-12-23
 
 ### Fixed
