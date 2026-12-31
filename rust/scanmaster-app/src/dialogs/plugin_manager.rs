@@ -409,7 +409,7 @@ fn do_import_host(hwnd: HWND, id: &str, import: scanmaster_core::addon_remote::H
     set_enabled(hwnd, PM_ID_IMPORT_BTN, false);
     set_text(hwnd, PM_ID_DETAIL, &format!("Importing into {}...", addon.display_name));
     let hwnd_raw = hwnd.0 as usize;
-    let (id, root, display) = (id.to_string(), base.join(&addon.root_dir), addon.display_name.clone());
+    let (id, root, display) = (id.to_string(), scanmaster_core::app_paths::addon_path(&base, &addon.root_dir), addon.display_name.clone());
     std::thread::spawn(move || {
         let folder = root.join(&import.folder);
         let result = (|| -> Result<String, String> {
@@ -670,7 +670,15 @@ fn do_remove(hwnd: HWND) {
 
     let app_base = addon_app_base();
     LAST_SELECTED.with(|c| c.set(sel));
-    let result = crate::addon_manager::remove(&app_base, addon);
+    // One that sits in the install folder (put there before, or by an administrator) cannot be removed by a normal user.
+    let in_install_folder = scanmaster_core::app_paths::addon_overlay().is_some()
+        && !scanmaster_core::app_paths::addon_path(&app_base, &addon.root_dir).starts_with(scanmaster_core::app_paths::addon_overlay().unwrap_or_default())
+        && !scanmaster_core::app_paths::is_writable_dir(&app_base);
+    let result = if in_install_folder {
+        Err(format!("it is in ScanMaster's program folder, {}, which needs administrator rights to change. Run ScanMaster as administrator to remove it, or delete that folder yourself.", scanmaster_core::app_paths::addon_path(&app_base, &addon.root_dir).display()))
+    } else {
+        crate::addon_manager::remove(&app_base, addon)
+    };
     match result {
         Ok(()) => {
             set_text(hwnd, PM_ID_DETAIL, &format!("{} removed.", addon.display_name));

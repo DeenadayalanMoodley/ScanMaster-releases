@@ -698,7 +698,7 @@ pub(crate) fn voices_in_list_order(engine: &str) -> Vec<(String, String)> {
         }
         "kokoro" => {
             let mut groups: BTreeMap<&'static str, Vec<(String, String)>> = BTreeMap::new();
-            for id in crate::speech_manager::kokoro_voice_ids(&paths.home_directory.join("speech")) {
+            for id in crate::speech_manager::kokoro_voice_ids(&scanmaster_core::app_paths::speech_dir_for(&paths.home_directory, "kokoro")) {
                 if let Some(lang) = scanmaster_core::kokoro::language::Lang::of_voice(&id) {
                     groups.entry(lang.display_name()).or_default().push((id.clone(), id));
                 }
@@ -920,10 +920,10 @@ fn populate_voices_inner(hwnd: HWND) {
         let stage = std::time::Instant::now();
         let _kokoro_log = StageLog("Kokoro".into(), stage);
         if let Ok(app_paths) = crate::app_paths_for_dialogs() {
-            let model_dir = app_paths.home_directory.join("speech").join("kokoro");
+            let model_dir = scanmaster_core::app_paths::addon_path(&app_paths.home_directory, "speech/kokoro");
             if model_dir.join("kokoro-v1.0.onnx").exists() {
                 let mut by_language: std::collections::BTreeMap<&'static str, Vec<String>> = std::collections::BTreeMap::new();
-                for id in crate::speech_manager::kokoro_voice_ids(&app_paths.home_directory.join("speech")) {
+                for id in crate::speech_manager::kokoro_voice_ids(&scanmaster_core::app_paths::speech_dir_for(&app_paths.home_directory, "kokoro")) {
                     if let Some(lang) = scanmaster_core::kokoro::language::Lang::of_voice(&id) {
                         by_language.entry(lang.display_name()).or_default().push(id);
                     }
@@ -956,7 +956,7 @@ fn populate_voices_inner(hwnd: HWND) {
         // `supertonic_voice_ids`'s doc comments) - this tree now reflects
         // exactly what synthesis can actually use.
         if let Ok(app_paths) = crate::app_paths_for_dialogs() {
-            let speech_dir = app_paths.home_directory.join("speech");
+            let home_dir = app_paths.home_directory.clone();
 
             drop(_kokoro_log);
             let _rest_log = StageLog("WinRT, Piper and Supertonic".into(), std::time::Instant::now());
@@ -1075,8 +1075,8 @@ fn populate_voices_inner(hwnd: HWND) {
             // Piper and Supertonic — flat lists (no language grouping;
             // every voice either engine currently offers is English).
             for (engine_key, engine_label, ids) in [
-                ("piper", "Piper", crate::speech_manager::piper_voice_ids(&speech_dir)),
-                ("supertonic", "Supertonic", crate::speech_manager::supertonic_voice_ids(&speech_dir)),
+                ("piper", "Piper", crate::speech_manager::piper_voice_ids(&scanmaster_core::app_paths::speech_dir_for(&home_dir, "piper"))),
+                ("supertonic", "Supertonic", crate::speech_manager::supertonic_voice_ids(&scanmaster_core::app_paths::speech_dir_for(&home_dir, "supertonic"))),
             ] {
                 if ids.is_empty() { continue; }
                 let mut engine_name = framework::to_wide(engine_label);

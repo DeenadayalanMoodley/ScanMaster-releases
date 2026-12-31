@@ -161,7 +161,7 @@ pub fn accelerator_present(home_dir: &str) -> bool {
 }
 
 fn engine_dir(home_dir: &str) -> PathBuf {
-    Path::new(home_dir).join("speech").join("lfm3audio")
+    scanmaster_core::app_paths::addon_path(Path::new(home_dir), "speech/lfm3audio")
 }
 
 fn model_dir(home_dir: &str) -> PathBuf {

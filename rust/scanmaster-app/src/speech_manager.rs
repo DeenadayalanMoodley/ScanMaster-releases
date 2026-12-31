@@ -1798,11 +1798,11 @@ pub(crate) fn engine_is_ready(engine: &str) -> bool {
         "lfm3audio" => crate::app_paths_for_dialogs().is_ok_and(|p| crate::lfm3_audio::is_ready(&p.home_directory.to_string_lossy())),
         "piper" | "kokoro" | "supertonic" => {
             let Ok(app_paths) = crate::app_paths_for_dialogs() else { return false };
-            let speech_dir = app_paths.home_directory.join("speech");
+            let home_dir = app_paths.home_directory.clone();
             match engine {
-                "piper" => !piper_voice_ids(&speech_dir).is_empty(),
-                "kokoro" => speech_dir.join("kokoro").join("kokoro-v1.0.onnx").exists(),
-                _ => speech_dir.join("supertonic").join("onnx").join("tts.json").exists(),
+                "piper" => !piper_voice_ids(&scanmaster_core::app_paths::speech_dir_for(&home_dir, "piper")).is_empty(),
+                "kokoro" => scanmaster_core::app_paths::speech_dir_for(&home_dir, "kokoro").join("kokoro").join("kokoro-v1.0.onnx").exists(),
+                _ => scanmaster_core::app_paths::speech_dir_for(&home_dir, "supertonic").join("supertonic").join("onnx").join("tts.json").exists(),
             }
         }
         e if crate::cloud_tts::is_cloud_engine(e) => crate::cloud_tts::is_ready(e),
@@ -2497,16 +2497,17 @@ pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
     }
 
     if let Ok(app_paths) = crate::app_paths_for_dialogs() {
-        let speech_dir = app_paths.home_directory.join("speech");
+        let home_dir = app_paths.home_directory.clone();
+        let kokoro_dir = scanmaster_core::app_paths::speech_dir_for(&home_dir, "kokoro");
 
         // Kokoro — same English-only filter/sort as
         // `dialogs::speech_settings::populate_voices`'s tree branch.
-        let kokoro_model = speech_dir.join("kokoro").join("kokoro-v1.0.onnx");
-        let kokoro_voices = speech_dir.join("kokoro").join("voices-v1.0.bin");
+        let kokoro_model = kokoro_dir.join("kokoro").join("kokoro-v1.0.onnx");
+        let kokoro_voices = kokoro_dir.join("kokoro").join("voices-v1.0.bin");
         if kokoro_model.exists() {
             if let Ok(pack) = scanmaster_core::kokoro::KokoroVoicePack::load(&kokoro_voices) {
                 let _ = &pack;
-                for id in kokoro_voice_ids(&speech_dir) {
+                for id in kokoro_voice_ids(&kokoro_dir) {
                     out.push((format!("{id} (Kokoro)"), id));
                 }
             }
@@ -2514,14 +2515,14 @@ pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
 
         // Piper — every voice actually present on disk, not just the one
         // starter voice (see `piper_voice_ids`'s own doc comment).
-        for id in piper_voice_ids(&speech_dir) {
+        for id in piper_voice_ids(&scanmaster_core::app_paths::speech_dir_for(&home_dir, "piper")) {
             out.push((format!("{id} (Piper)"), id));
         }
 
         // Supertonic — every voice style actually present on disk, not
         // just a single hardcoded default (see `supertonic_voice_ids`'s
         // own doc comment).
-        for id in supertonic_voice_ids(&speech_dir) {
+        for id in supertonic_voice_ids(&scanmaster_core::app_paths::speech_dir_for(&home_dir, "supertonic")) {
             out.push((format!("{id} (Supertonic)"), id));
         }
 
@@ -2591,7 +2592,8 @@ pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
         }
         "piper" | "kokoro" | "supertonic" => {
             let Ok(app_paths) = crate::app_paths_for_dialogs() else { return Vec::new() };
-            let speech_dir = app_paths.home_directory.join("speech");
+            let home_dir = app_paths.home_directory.clone();
+            let speech_dir = scanmaster_core::app_paths::speech_dir_for(&home_dir, engine);
             match engine {
                 "piper" => piper_voice_ids(&speech_dir).into_iter().map(|id| (id.clone(), id)).collect(),
                 "supertonic" => supertonic_voice_ids(&speech_dir).into_iter().map(|id| (id.clone(), id)).collect(),

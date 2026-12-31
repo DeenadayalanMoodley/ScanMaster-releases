@@ -86,7 +86,7 @@ fn spec_from(home_dir: &Path, root_dir: &str, host: &EngineHost) -> Result<Spec,
     if host.protocol != ENGINE_PROTOCOL {
         return Err(format!("this engine needs a newer ScanMaster (it speaks protocol {}).", host.protocol));
     }
-    let dir = home_dir.join(root_dir);
+    let dir = scanmaster_core::app_paths::addon_path(home_dir, root_dir);
     let exe = dir.join(&host.exe);
     if !exe.is_file() {
         return Err(format!("{} is not installed. Install it in the Plugin Manager.", host.exe));
@@ -359,7 +359,7 @@ fn ensure_programs_now(home_dir: &str) {
         for id in ["kokoro", "piper", "supertonic"] {
             let Some(mut addon) = crate::addon_catalog_live::find(id) else { continue };
             let Some(host) = crate::addon_catalog_live::extras(id).and_then(|e| e.engine) else { continue };
-            let root = Path::new(&home_dir).join(&addon.root_dir);
+            let root = scanmaster_core::app_paths::addon_path(Path::new(&home_dir), &addon.root_dir);
             let others_present = addon.files.iter().filter(|f| f.relative_path != host.exe).any(|f| root.join(&f.relative_path).is_file());
             let Some(program) = addon.files.iter().find(|f| f.relative_path == host.exe).cloned() else { continue };
             if !others_present || crate::addon_manager::get_status(Path::new(&home_dir), &AddonDescriptor { files: vec![program.clone()], ..addon.clone() }) == scanmaster_core::addon_models::AddonStatus::Installed {

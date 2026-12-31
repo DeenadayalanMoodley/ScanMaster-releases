@@ -87,6 +87,51 @@ pub fn find_tool(home: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+// Add-ons (speech engines and voices, Docling, ...) are installed under the install root's `speech` and `tools` folders. An
+// installed copy in C:\Program Files cannot be written by a normal user, so there the add-ons go to a folder of the user's
+// own (the overlay), and every reader looks in both: `addon_path` is the one place that decides which.
+static ADDON_OVERLAY: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Sets (or clears) the user folder add-ons are installed into because the install root is read-only.
+pub fn set_addon_overlay(dir: Option<PathBuf>) {
+    if let Ok(mut o) = ADDON_OVERLAY.write() {
+        *o = dir;
+    }
+}
+
+pub fn addon_overlay() -> Option<PathBuf> {
+    ADDON_OVERLAY.read().ok().and_then(|o| o.clone())
+}
+
+/// Where the add-on folder `rel` (such as `speech/kokoro`) is: in the overlay if it is there, else in the install root if it
+/// is there, else where a new one goes (the overlay when there is one, else the install root).
+pub fn addon_path(home: &Path, rel: &str) -> PathBuf {
+    let rel = rel.replace('/', std::path::MAIN_SEPARATOR_STR);
+    let Some(overlay) = addon_overlay() else { return home.join(rel) };
+    let there = overlay.join(&rel);
+    if there.exists() {
+        return there;
+    }
+    let here = home.join(&rel);
+    if here.exists() {
+        return here;
+    }
+    there
+}
+
+/// The `speech` folder an engine's folder lives in (`speech/<engine>` is looked up with `addon_path`).
+pub fn speech_dir_for(home: &Path, engine: &str) -> PathBuf {
+    addon_path(home, &format!("speech/{engine}")).parent().map(Path::to_path_buf).unwrap_or_else(|| home.join("speech"))
+}
+
+/// Whether a normal user can create files in `dir` (tried with a file of its own that is removed at once).
+pub fn is_writable_dir(dir: &Path) -> bool {
+    let probe = dir.join(format!(".scanmaster-write-test-{}", std::process::id()));
+    let ok = std::fs::write(&probe, b"x").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
 pub fn tessdata_directory(home: &Path) -> PathBuf {
     home.join("tools").join("tesseract").join("tessdata")
 }
@@ -242,4 +287,24 @@ mod tests {
         assert_eq!(find_tool(&home, "pandoc"), None);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    #[test]
+    fn add_on_folders_are_found_in_the_overlay_then_the_install_root_and_new_ones_go_to_the_overlay() {
+        let _guard = OVERLAY_TEST_LOCK.lock().unwrap();
+        let base = unique_temp_dir("addon_path");
+        let (home, overlay) = (base.join("home"), base.join("user"));
+        std::fs::create_dir_all(home.join("speech").join("old")).unwrap();
+        std::fs::create_dir_all(overlay.join("speech").join("new")).unwrap();
+        set_addon_overlay(None);
+        assert_eq!(addon_path(&home, "speech/old"), home.join("speech").join("old"));
+        assert_eq!(addon_path(&home, "speech/none"), home.join("speech").join("none"), "no overlay: the install root");
+        set_addon_overlay(Some(overlay.clone()));
+        assert_eq!(addon_path(&home, "speech/old"), home.join("speech").join("old"), "one already in the install root is still found");
+        assert_eq!(addon_path(&home, "speech/new"), overlay.join("speech").join("new"));
+        assert_eq!(addon_path(&home, "speech/none"), overlay.join("speech").join("none"), "a new one goes to the overlay");
+        set_addon_overlay(None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    static OVERLAY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 }

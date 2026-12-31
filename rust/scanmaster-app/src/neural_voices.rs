@@ -53,7 +53,7 @@ struct Layout {
 }
 
 fn engine_dir(home_dir: &str) -> PathBuf {
-    Path::new(home_dir).join("speech").join("neuralvoices")
+    scanmaster_core::app_paths::addon_path(Path::new(home_dir), "speech/neuralvoices")
 }
 
 fn installed_data_dir() -> Option<PathBuf> {

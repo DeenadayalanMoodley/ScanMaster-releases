@@ -21,6 +21,24 @@ pub struct AppPaths {
     pub user_data_directory: PathBuf,
 }
 
+/// An installed copy whose install folder a normal user cannot write (C:\Program Files) keeps its add-ons in the user's data
+/// folder (`addons` under it); every reader goes through `scanmaster_core::app_paths::addon_path`, which looks there and in the
+/// install folder. Portable copies and per-user installs write beside the program as before. Decided once per run.
+/// SCANMASTER_ADDON_ROOT forces a folder (for tests).
+fn configure_addon_root(home: &Path, portable: bool, user_data: &Path) {
+    static DECIDED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let overlay = DECIDED.get_or_init(|| {
+        if let Some(forced) = std::env::var_os("SCANMASTER_ADDON_ROOT").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(forced));
+        }
+        if portable || pure::is_writable_dir(home) {
+            return None;
+        }
+        Some(user_data.join("addons"))
+    });
+    pure::set_addon_overlay(overlay.clone());
+}
+
 impl AppPaths {
     /// Resolves real paths from the actual running executable's location -
     /// direct port of the static-property initialization order in
@@ -42,6 +60,7 @@ impl AppPaths {
         let local_app_data = real_local_app_data_scanmaster_dir();
         let user_data_directory = pure::resolve_user_data(&home_directory, is_portable, local_app_data.as_deref());
 
+        configure_addon_root(&home_directory, is_portable, &user_data_directory);
         Ok(Self { home_directory, is_portable, user_data_directory })
     }
 

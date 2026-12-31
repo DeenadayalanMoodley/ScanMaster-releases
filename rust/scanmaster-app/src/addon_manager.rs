@@ -32,7 +32,7 @@ pub struct AddonDownloadProgress {
 /// `ffmpeg.rs`/`ocr_tesseract.rs` already use via `current_exe()`), kept as
 /// a parameter here rather than a global to stay testable.
 pub fn root_dir(app_base_dir: &Path, addon: &AddonDescriptor) -> PathBuf {
-    app_base_dir.join(&addon.root_dir)
+    scanmaster_core::app_paths::addon_path(app_base_dir, &addon.root_dir)
 }
 
 /// Checks disk for every file the addon needs - direct port of
@@ -575,5 +575,46 @@ mod tests {
         assert!(download_file("https://example.invalid/file.bin", &dest, Some("  "), "test").is_err());
         assert!(!dest.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real run, by hand (network): `SM_RO_HOME` is a copy laid out as installed (no portable marker, `tools` or `help` inside) whose
+    /// folder the current user may not write, and LOCALAPPDATA points at a folder of the test's own. Installs several kinds of
+    /// add-on and has the engine speak from where they went.
+    /// `cargo test -p scanmaster-app --release read_only_install_folder_real -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn read_only_install_folder_real() {
+        let home = std::path::PathBuf::from(std::env::var("SM_RO_HOME").expect("SM_RO_HOME"));
+        let user_data = std::path::PathBuf::from(std::env::var("SM_RO_USER").expect("SM_RO_USER"));
+        // Before the fix this is where it failed: the add-on went to the install folder.
+        let err = std::fs::create_dir_all(home.join("speech").join("piper")).unwrap_err();
+        println!("a plain write into the install folder: {err} (code {:?})", err.raw_os_error());
+        assert_eq!(err.raw_os_error(), Some(5));
+
+        let paths = crate::app_paths::AppPaths::resolve_from(&home).unwrap();
+        assert!(!paths.is_portable);
+        let overlay = scanmaster_core::app_paths::addon_overlay().expect("the install folder is read-only, so add-ons go to the user folder");
+        println!("add-ons go to {}", overlay.display());
+        assert!(overlay.starts_with(&user_data));
+        crate::addon_catalog_live::load_cached(&home);
+        for id in ["neuralvoices", "piper", "piper-voice-en_us-lessac-low"] {
+            let addon = crate::addon_catalog_live::find(id).unwrap_or_else(|| panic!("{id} is in the catalog"));
+            assert_eq!(get_status(&home, &addon), AddonStatus::Available, "{id}");
+            install(&home, &addon, "ScanMaster-test", None, |_| {}).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert_eq!(get_status(&home, &addon), AddonStatus::Installed, "{id}");
+            assert!(root_dir(&home, &addon).starts_with(&overlay), "{id} went to {}", root_dir(&home, &addon).display());
+            println!("{id}: installed in {}", root_dir(&home, &addon).display());
+        }
+        assert!(!home.join("speech").exists(), "nothing was written to the install folder");
+        let home_s = home.to_string_lossy().into_owned();
+        assert!(crate::speech_manager::engine_is_ready("piper"), "the engine counts as ready");
+        let engine = crate::engine_host::engine_id("piper");
+        let voices = crate::engine_host::voices(&home_s, &engine);
+        println!("voices: {}", voices.len());
+        assert!(voices.iter().any(|v| v.id.contains("lessac-low")), "the voice installed in the user folder is offered");
+        let (pcm, rate, _) = crate::engine_host::synthesize_timed(&home_s, &engine, &voices.iter().find(|v| v.id.contains("lessac-low")).unwrap().id, "This was spoken from the user folder.", 0).expect("speaks");
+        println!("spoke {} samples at {rate} Hz", pcm.len());
+        assert!(pcm.len() > rate as usize / 2);
+        crate::engine_host::stop_all();
     }
 }

@@ -26,7 +26,7 @@ fn url() -> String {
 }
 
 fn cache_dir(home: &Path) -> PathBuf {
-    home.join("addons-catalog")
+    scanmaster_core::app_paths::addon_path(home, "addons-catalog")
 }
 
 fn app_version() -> &'static str {

@@ -23,7 +23,7 @@ const EXE_NAME: &str = "docling-rs.exe";
 
 fn find_root() -> Option<PathBuf> {
     let home = crate::app_paths::AppPaths::resolve().ok()?.home_directory;
-    let root = home.join(ADDON_ROOT);
+    let root = scanmaster_core::app_paths::addon_path(&home, ADDON_ROOT);
     root.join(EXE_NAME).is_file().then_some(root)
 }
 
@@ -190,7 +190,7 @@ fn run(
 
     let json_name = Path::new(input_name).with_extension("json");
     let json = std::fs::read_to_string(work.join(json_name)).map_err(|e| format!("Docling produced no output: {e}"))?;
-    let dict_root = crate::spell_checker::SpellChecker::default_dictionary_root(root.parent().and_then(Path::parent).unwrap_or(root));
+    let dict_root = crate::spell_checker::SpellChecker::default_dictionary_root(&crate::app_paths::AppPaths::resolve().map(|p| p.home_directory).unwrap_or_else(|_| root.parent().and_then(Path::parent).unwrap_or(root).to_path_buf()));
     let checker = crate::spell_checker::SpellChecker::new(language, &dict_root);
     let is_word = |w: &str| checker.check(w);
     let is_word: Option<scanmaster_core::docling_json::IsWord> = if checker.available() { Some(&is_word) } else { None };
