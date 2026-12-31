@@ -56,6 +56,7 @@ mod cli;
 mod check_ai;
 mod export_pdf;
 mod send_review;
+mod equation_trial;
 mod math_speech;
 mod comment_feedback;
 mod earcons;
@@ -8084,7 +8085,10 @@ fn caret_feedback() {
             announce_for_screen_reader(said);
         }
         // Moving onto an equation says it as MathCAT speaks it.
-        if let Some(spoken) = with_active_editor(|editor| math_speech::entered_equation(editor)).flatten() {
+        // (In the typeset-equation trial the NVDA add-on says it, from a file; see equation_trial.)
+        if equation_trial::enabled() {
+            with_active_editor(|editor| equation_trial::update_wire(editor));
+        } else if let Some(spoken) = with_active_editor(|editor| math_speech::entered_equation(editor)).flatten() {
             announce_for_screen_reader(spoken);
         }
     }

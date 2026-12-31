@@ -462,6 +462,9 @@ SMQH_API int32_t SMQH_CALL smqh_editor_set_table_properties(smqh_editor_t* edito
 // the contents, table alignment (a), borders (a 1 or 0), cell shading (a is
 // 0xRRGGBB or -1 for none).
 SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
+// Typeset equations (trial): the SVG picture (from math_svg.rs) of an equation's MathML. Once one is given, equations
+// are drawn typeset over their readable text and the caret goes over them as one thing.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_equation_picture(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* svg_utf16);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_redo(smqh_editor_t* editor);

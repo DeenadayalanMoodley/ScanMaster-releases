@@ -360,7 +360,7 @@ fn font() -> Option<Vec<u8>> {
 }
 
 /// `mathml` as an SVG picture at 12 points, or why it cannot be drawn.
-pub(crate) fn svg(mathml: &str) -> Result<String, String> {
+pub fn svg(mathml: &str) -> Result<String, String> {
     let root = html::parse_ordered(mathml.as_bytes()).map_err(|e| format!("the equation is not well-formed: {e}"))?;
     let data = font().ok_or("the mathematics font (Cambria Math) was not found")?;
     let face = Face::parse(&data, 1).or_else(|_| Face::parse(&data, 0)).map_err(|e| format!("the mathematics font cannot be read: {e}"))?;

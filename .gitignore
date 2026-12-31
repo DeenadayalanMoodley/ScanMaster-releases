@@ -56,3 +56,6 @@ rust/scratch_regression/
 # installer via the .iss script, not via this intermediate project)
 installer/stage-dtwain/
 
+
+# Typeset-equation trial build folders
+native/qt_host/build-eqtrial/

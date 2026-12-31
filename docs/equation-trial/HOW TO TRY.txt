@@ -1,0 +1,60 @@
+SCANMASTER EQUATION TRIAL
+=========================
+
+What this is: a trial, not a release. Equations in the editor are drawn typeset (fractions, roots, sums) and
+an NVDA add-on lets NVDA read them with MathCAT, show them in braille and explore them with NVDA+Alt+M, as it
+does for equations in Word. Nothing here is installed on its own: this folder is a separate, portable copy of
+ScanMaster with its own settings. Your normal ScanMaster and your NVDA are not touched until you choose to
+install the add-on (step 2), and removing the add-on (NVDA menu, Tools, Manage add-ons) undoes it.
+
+IMPORTANT before step 2: if the older "ScanMaster Accessibility" add-on (scanMaster 1.1.0, from the RichEdit
+days) is installed in NVDA, remove it first. Both add-ons are the app module for ScanMaster.exe and only one
+can win.
+
+1. Start it
+   Run ScanMaster.exe in this folder (not the one you normally use).
+
+2. Install the add-on (once)
+   Open ScanMaster-equations.nvda-addon from this folder (press Enter on it in File Explorer). NVDA asks to
+   install it; choose Yes, then restart NVDA when asked. After the restart, NVDA+Alt+M and the equation
+   speech work in this copy of ScanMaster only.
+
+3. Open the sample
+   In ScanMaster press Ctrl+O and open "Sample equations.html" from this folder. It has a heading, then four
+   equations, each in a sentence: the quadratic formula, Pythagoras, a sum, an integral.
+
+4. Walk onto an equation
+   Press Down Arrow to the paragraph "The solution of a quadratic is ..." and press Right Arrow through it.
+   When you reach the first character of the equation, NVDA should say "Equation" and then read it, for example
+   "x equals the fraction with numerator negative b plus or minus the square root of ... ". The next Right
+   Arrow goes over the whole equation in one step (it does not move through its characters), and NVDA says
+   "Out of equation". Left Arrow does the same backwards: it stops at the start of the equation, not inside.
+   (Without the add-on NVDA reads the equation's readable text instead.)
+
+5. Explore it
+   With the caret on the start of the equation, press NVDA+Alt+M. NVDA's math window opens: Left/Right/Up/Down
+   move through the parts, and braille shows the part. Escape leaves. On a place that is not an equation NVDA
+   says "Not on an equation".
+
+6. Select it
+   On the start of an equation press Shift+Right Arrow: the whole equation is selected in one step and
+   NVDA+Alt+M works on it too.
+
+7. Things to check that must still work as before
+   - Typing, Backspace and Delete in ordinary text, Enter, the arrow keys, Home/End, Ctrl+arrows in a
+     paragraph with no equation: they read exactly as in your normal ScanMaster.
+   - Read All (Ctrl+Shift+Down or your usual key) reads the equations as before.
+   - Save As HTML and open the saved file: all four equations are still there.
+   - Tell me anything that sounds different from your normal copy outside equations. That is the part at risk.
+
+8. What to expect on screen (for a sighted helper)
+   The equation is drawn over its readable text, so there is a gap after it as wide as the readable text
+   (the picture is narrower). An equation that is split over two lines is shown as readable text. The caret
+   is a thin line before or after the picture.
+
+Known limits of this trial
+- Braille is available inside NVDA+Alt+M (explore), not for the equation as the caret passes over it.
+- JAWS and Narrator are not covered (they have no way to be given the MathML yet).
+- Backspace at the end of an equation removes one character of its readable text (the whole picture then
+  changes or goes). Select the equation and press Delete to remove it whole.
+- A long document with many equations may feel slower when moving the caret.

@@ -18,6 +18,9 @@
 #include <QBuffer>
 #include <QAbstractTextDocumentLayout>
 #include <QPainter>
+#include <QPaintEvent>
+#include <QRegularExpression>
+#include <tuple>
 #include <QByteArray>
 #include <QImage>
 #include <QImageReader>
@@ -210,11 +213,32 @@ void ensureQApplication()
 
 } // namespace
 
+namespace {
+// The editor's widget, which also draws typeset equations over their readable text once pictures are given.
+class EquationEdit : public QTextEdit {
+public:
+    std::function<void(QPainter&)> afterPaint;
+    std::function<bool()> active;   // false (and so nothing extra at all is done) until an equation picture is given
+protected:
+    void paintEvent(QPaintEvent* e) override
+    {
+        QTextEdit::paintEvent(e);
+        if (!afterPaint || !active || !active()) return;
+        QPainter p(viewport());
+        p.setClipRect(e->rect());
+        afterPaint(p);
+    }
+};
+} // namespace
+
 SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
 {
     ensureQApplication();
 
-    m_edit = new QTextEdit();
+    auto* equationEdit = new EquationEdit();
+    equationEdit->afterPaint = [this](QPainter& p) { paintEquations(p); };
+    equationEdit->active = [this]() { return !m_equationPictures.isEmpty(); };
+    m_edit = equationEdit;
     allEditors().append(this);
     ensureUiaFilterInstalled();
     // Screen readers (Narrator, JAWS) say this name with the control type;
@@ -278,6 +302,8 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
                      this, &SmqhEditor::onTextChanged);
     QObject::connect(m_edit.data(), &QTextEdit::selectionChanged,
                      this, &SmqhEditor::onSelectionChanged);
+    // With typeset equations the caret goes over an equation, not through its readable text.
+    QObject::connect(m_edit.data(), &QTextEdit::cursorPositionChanged, this, [this]() { hopOverEquation(); });
     // Text typed next to (or inside) an equation is not part of it: Qt would
     // give it the equation's format, MathML and all. Only the format for
     // typing is changed (with a selection it would change the selection).
@@ -3938,6 +3964,162 @@ QString SmqhEditor::mathAt(int position) const
     QTextCursor c(doc);
     c.setPosition(position + 1);
     return c.charFormat().property(kMathProperty).toString();
+}
+
+// ---- typeset equations (trial) -------------------------------------------------------------------
+
+// The picture's SVG (the small subset math_svg.rs writes: nested <g transform="translate">, <path d> with an
+// optional translate/scale, and <rect>) as one filled path.
+void SmqhEditor::setEquationPicture(const QString& mathml, const QString& svg)
+{
+    EquationPicture pic;
+    pic.path.setFillRule(Qt::WindingFill);
+    static const QRegularExpression tagRe(QStringLiteral("<(/?)(\\w+)([^>]*?)(/?)>"));
+    static const QRegularExpression numRe(QStringLiteral("-?[0-9]*\\.?[0-9]+(?:[eE][-+]?[0-9]+)?"));
+    auto attr = [](const QString& s, const QString& name) {
+        const QRegularExpression re(QStringLiteral("\\b%1=\"([^\"]*)\"").arg(name));
+        const auto m = re.match(s);
+        return m.hasMatch() ? m.captured(1) : QString();
+    };
+    auto numbers = [&](const QString& s) { QList<double> v; auto it = numRe.globalMatch(s); while (it.hasNext()) v << it.next().captured(0).toDouble(); return v; };
+    auto transformOf = [&](const QString& s) {
+        QTransform t;
+        const QRegularExpression re(QStringLiteral("(translate|scale)\\(([^)]*)\\)"));
+        auto it = re.globalMatch(s);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            const QList<double> v = numbers(m.captured(2));
+            if (v.size() < 2) continue;
+            t = (m.captured(1) == QLatin1String("translate") ? QTransform::fromTranslate(v[0], v[1]) : QTransform::fromScale(v[0], v[1])) * t;
+        }
+        return t;
+    };
+    QList<QTransform> stack;
+    stack << QTransform();
+    auto it = tagRe.globalMatch(svg);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const bool closing = !m.captured(1).isEmpty(), selfClosing = !m.captured(4).isEmpty();
+        const QString name = m.captured(2), attrs = m.captured(3);
+        if (name == QLatin1String("svg") && !closing) {
+            pic.widthPt = attr(attrs, QStringLiteral("width")).remove(QStringLiteral("pt")).toDouble();
+            pic.heightPt = attr(attrs, QStringLiteral("height")).remove(QStringLiteral("pt")).toDouble();
+        } else if (name == QLatin1String("g")) {
+            if (closing) { if (stack.size() > 1) stack.removeLast(); }
+            else if (!selfClosing) stack << (transformOf(attr(attrs, QStringLiteral("transform"))) * stack.last());
+        } else if (name == QLatin1String("rect") && !closing) {
+            const QRectF r(attr(attrs, QStringLiteral("x")).toDouble(), attr(attrs, QStringLiteral("y")).toDouble(),
+                           attr(attrs, QStringLiteral("width")).toDouble(), attr(attrs, QStringLiteral("height")).toDouble());
+            QPainterPath rp; rp.addRect(r);
+            pic.path.addPath(stack.last().map(rp));
+        } else if (name == QLatin1String("path") && !closing) {
+            const QList<double> none;
+            const QString d = attr(attrs, QStringLiteral("d"));
+            QPainterPath pp;
+            static const QRegularExpression cmdRe(QStringLiteral("([MLQCZ])([^MLQCZ]*)"));
+            auto cm = cmdRe.globalMatch(d);
+            while (cm.hasNext()) {
+                const auto c = cm.next();
+                const QList<double> v = numbers(c.captured(2));
+                const QChar k = c.captured(1)[0];
+                if (k == QLatin1Char('M') && v.size() >= 2) pp.moveTo(v[0], v[1]);
+                else if (k == QLatin1Char('L') && v.size() >= 2) pp.lineTo(v[0], v[1]);
+                else if (k == QLatin1Char('Q') && v.size() >= 4) pp.quadTo(v[0], v[1], v[2], v[3]);
+                else if (k == QLatin1Char('C') && v.size() >= 6) pp.cubicTo(v[0], v[1], v[2], v[3], v[4], v[5]);
+                else if (k == QLatin1Char('Z')) pp.closeSubpath();
+            }
+            pic.path.addPath((transformOf(attr(attrs, QStringLiteral("transform"))) * stack.last()).map(pp));
+        }
+    }
+    if (pic.widthPt <= 0 || pic.heightPt <= 0 || pic.path.isEmpty()) return;
+    // The SVG's own units: its viewBox width is in font units, the width attribute in points.
+    const QString vb = attr(svg.left(400), QStringLiteral("viewBox"));
+    const QList<double> v = numbers(vb);
+    if (v.size() == 4 && v[2] > 0) { const double scale = pic.widthPt / v[2]; pic.path = QTransform::fromScale(scale, scale).map(pic.path); }
+    m_equationPictures.insert(mathml, pic);
+    if (m_edit) m_edit->viewport()->update();
+}
+
+QString SmqhEditor::mathCharAt(int index) const
+{
+    if (!m_edit || index < 0) return QString();
+    QTextDocument* doc = m_edit->document();
+    if (index >= doc->characterCount() - 1) return QString();
+    QTextCursor c(doc);
+    c.setPosition(index + 1);
+    return c.charFormat().property(kMathProperty).toString();
+}
+
+// With pictures the caret goes over an equation as over one thing: landing inside its readable text moves it
+// to the nearer end (the one in the direction of travel; the nearer for a mouse click).
+void SmqhEditor::hopOverEquation()
+{
+    if (!m_edit || m_hopping || m_equationPictures.isEmpty()) return;
+    QTextCursor c = m_edit->textCursor();
+    const int pos = c.position();
+    const QString here = mathCharAt(pos);
+    if (here.isEmpty() || mathCharAt(pos - 1) != here) { m_lastCursor = pos; return; }
+    int s = pos, e = pos;
+    while (s > 0 && mathCharAt(s - 1) == here) --s;
+    while (!mathCharAt(e).isEmpty() && mathCharAt(e) == here) ++e;
+    int target;
+    if (qAbs(pos - m_lastCursor) == 1) target = pos > m_lastCursor ? e : s;
+    else target = (pos - s < e - pos) ? s : e;
+    m_hopping = true;
+    c.setPosition(target, c.hasSelection() ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+    m_edit->setTextCursor(c);
+    m_hopping = false;
+    m_lastCursor = target;
+}
+
+void SmqhEditor::paintEquations(QPainter& painter)
+{
+    if (!m_edit || m_equationPictures.isEmpty()) return;
+    QTextDocument* doc = m_edit->document();
+    QWidget* vp = m_edit->viewport();
+    const QTextCursor top = m_edit->cursorForPosition(QPoint(0, 0));
+    const QTextCursor bottom = m_edit->cursorForPosition(QPoint(vp->width() - 1, vp->height() - 1));
+    const QTextCursor sel = m_edit->textCursor();
+    const int selStart = sel.hasSelection() ? sel.selectionStart() : -1, selEnd = sel.hasSelection() ? sel.selectionEnd() : -1;
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const double dpi = vp->logicalDpiY();
+    for (QTextBlock b = top.block(); b.isValid() && b.blockNumber() <= bottom.block().blockNumber(); b = b.next()) {
+        QString runMath; int runStart = -1, runEnd = -1;
+        QList<std::tuple<int, int, QString>> runs;
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            if (!f.isValid()) continue;
+            const QString math = f.charFormat().property(kMathProperty).toString();
+            const int fs = f.position(), fe = f.position() + f.length();
+            if (!math.isEmpty() && math == runMath && fs == runEnd) { runEnd = fe; continue; }
+            if (!runMath.isEmpty()) runs << std::make_tuple(runStart, runEnd, runMath);
+            runMath = math; runStart = fs; runEnd = fe;
+        }
+        if (!runMath.isEmpty()) runs << std::make_tuple(runStart, runEnd, runMath);
+        for (const auto& run : runs) {
+            const int s = std::get<0>(run), e = std::get<1>(run);
+            const auto found = m_equationPictures.constFind(std::get<2>(run));
+            if (found == m_equationPictures.constEnd()) continue;
+            QTextCursor cs(doc), ce(doc);
+            cs.setPosition(s); ce.setPosition(e);
+            const QRect a = m_edit->cursorRect(cs), z = m_edit->cursorRect(ce);
+            if (qAbs(a.top() - z.top()) > 2 || z.left() - a.left() < 6) continue;   // wrapped over lines: the text stays
+            const QRect box(a.left() + 2, a.top(), z.left() - a.left() - 3, a.height());
+            const bool selected = selStart >= 0 && selStart < e && selEnd > s;
+            painter.fillRect(box, selected ? vp->palette().highlight() : vp->palette().base());
+            // Natural size at the text's own size (the picture is drawn for 12 points).
+            const double pointSize = cs.charFormat().font().pointSizeF() > 0 ? cs.charFormat().font().pointSizeF() : m_edit->font().pointSizeF();
+            double k = (pointSize > 0 ? pointSize : 12.0) / 12.0 * dpi / 72.0;
+            const EquationPicture& pic = found.value();
+            const double w = pic.widthPt * k, h = pic.heightPt * k;
+            k *= qMin(1.0, qMin((box.width() - 2) / w, 1.6 * box.height() / h));
+            painter.save();
+            painter.translate(box.left() + 1, box.center().y() - pic.heightPt * k / 2.0);
+            painter.scale(k, k);
+            painter.fillPath(pic.path, selected ? vp->palette().highlightedText() : vp->palette().text());
+            painter.restore();
+        }
+    }
 }
 
 // Replaces the selection with an equation: `text` (its readable form)

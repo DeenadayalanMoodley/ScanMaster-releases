@@ -10,7 +10,7 @@ pub mod docling_json;
 pub mod docx;
 mod extras;
 mod stylesheet;
-mod math_svg;
+pub mod math_svg;
 pub mod nimas;
 pub mod epub;
 pub mod accessibility;

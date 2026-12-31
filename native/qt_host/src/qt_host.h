@@ -17,6 +17,8 @@
 #include <QPoint>
 #include <QPointer>
 #include <QTextEdit>
+#include <QPainterPath>
+#include <QHash>
 #include <QWindow>
 
 struct SmqhTableClip;
@@ -141,6 +143,10 @@ public:
     int applyCharStyles(const QString& spec);
     QString charStyleAt(int position) const;
     QString mathRanges() const;
+    // Typeset equations (a trial): the picture of each equation's MathML, drawn over its readable text. Nothing
+    // changes until a picture is given.
+    void setEquationPicture(const QString& mathml, const QString& svg);
+    void paintEquations(QPainter& painter);
     // Marks on the text: UserProperty + kCommentMark (a comment's id) or
     // + kBookmarkMark (a bookmark's name).
     static constexpr int kCommentMark = 4;
@@ -255,6 +261,12 @@ private:
     QPointer<QTextDocument> m_watchedDocument;
     void stepHistory(bool redo);
     QPointer<QTextEdit> m_edit;
+    struct EquationPicture { QPainterPath path; double widthPt = 0, heightPt = 0; };
+    QHash<QString, EquationPicture> m_equationPictures;
+    bool m_hopping = false;
+    int m_lastCursor = 0;
+    void hopOverEquation();
+    QString mathCharAt(int index) const;
     std::unique_ptr<QTextDocument> m_printDoc;
     std::unique_ptr<QImage> m_printDevice;
     int m_printPageH = 0;
