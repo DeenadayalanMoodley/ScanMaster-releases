@@ -4135,9 +4135,7 @@ bool SmqhEditor::equationKey(QKeyEvent* ke)
             for (int k = parts.size() - 1; k >= 0; --k) if (s + parts[k].first < pos) { target = s + parts[k].first; break; }
         }
     } else {
-        QTextCursor w = c;
-        w.movePosition(forward ? QTextCursor::NextWord : QTextCursor::PreviousWord);
-        const int t = w.position();
+        const int t = wordTarget(pos, forward);
         if (forward) {
             for (int i = pos; i < t; ++i) if (!mathCharAt(i).isEmpty()) { target = i; break; }
         } else {
@@ -4149,6 +4147,41 @@ bool SmqhEditor::equationKey(QKeyEvent* ke)
     m_moveUnit = 1;
     m_edit->setTextCursor(c);
     m_moveUnit = 0;
+    return true;
+}
+
+// Where Ctrl+Right/Left go: word to word. Qt also stops at the end of every line and on every blank line (one press
+// each); a line ending belongs to the word before it, so those stops are passed over.
+int SmqhEditor::wordTarget(int pos, bool forward) const
+{
+    QTextDocument* doc = m_edit->document();
+    const int last = doc->characterCount() - 1;
+    QTextCursor c(doc);
+    c.setPosition(pos);
+    for (int guard = 0; guard < 64; ++guard) {
+        const int before = c.position();
+        c.movePosition(forward ? QTextCursor::NextWord : QTextCursor::PreviousWord);
+        const int p = c.position();
+        if (p == before || p <= 0 || p >= last) return p;
+        const QTextBlock b = doc->findBlock(p);
+        const bool atLineEnd = b.length() > 1 && p == b.position() + b.length() - 1;
+        const bool blankLine = b.length() == 1;
+        if (!atLineEnd && !blankLine) return p;
+    }
+    return c.position();
+}
+
+// Ctrl+Left/Right anywhere: the word move without the stops at line endings.
+bool SmqhEditor::wordKey(QKeyEvent* ke)
+{
+    if (!m_edit) return false;
+    const int key = ke->key();
+    const Qt::KeyboardModifiers m = ke->modifiers();
+    if ((key != Qt::Key_Left && key != Qt::Key_Right) || !(m & Qt::ControlModifier) || (m & (Qt::AltModifier | Qt::MetaModifier))) return false;
+    QTextCursor c = m_edit->textCursor();
+    const int target = wordTarget(c.position(), key == Qt::Key_Right);
+    c.setPosition(target, (m & Qt::ShiftModifier) ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+    m_edit->setTextCursor(c);
     return true;
 }
 
@@ -4933,7 +4966,7 @@ bool SmqhEditor::eventFilter(QObject* obj, QEvent* ev)
     // Host key filter (browse mode). Checked here rather than in the host's
     // Win32 message loop because Qt's own processEvents also drains that
     // queue, so keys can reach Qt without passing through the host loop.
-    if (obj == m_edit && ev->type() == QEvent::KeyPress && equationKey(static_cast<QKeyEvent*>(ev))) return true;
+    if (obj == m_edit && ev->type() == QEvent::KeyPress && (equationKey(static_cast<QKeyEvent*>(ev)) || wordKey(static_cast<QKeyEvent*>(ev)))) return true;
     if (m_keyCb && obj == m_edit && ev->type() == QEvent::KeyPress) {
         auto* ke = static_cast<QKeyEvent*>(ev);
         const Qt::KeyboardModifiers m = ke->modifiers();

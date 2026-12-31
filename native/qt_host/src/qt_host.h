@@ -275,6 +275,8 @@ private:
     void setEquationWire(const QString& path);
     void onEquationCursor();
     bool equationKey(QKeyEvent* ke);
+    bool wordKey(QKeyEvent* ke);
+    int wordTarget(int pos, bool forward) const;
     bool equationAround(int pos, bool forward, int& s, int& e) const;
     QList<QPair<int, int>> equationParts(int s, int e) const;   // (start, length) of each part, from s
     QString textBetween(int a, int b) const;
