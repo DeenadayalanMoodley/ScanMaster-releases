@@ -5,6 +5,29 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.93.0] - 2026-12-31
+
+### Added
+- **Detect Speakers suggests each character's accent and chooses matching voices.** After the speakers are found, the model is asked,
+  character by character and from pieces of the text around each name and some of their lines, whether the text says or clearly shows
+  that the character is from another country, has an accent or another native language; it must give its evidence, and a name alone
+  counts for nothing, so a character with no evidence stays "no accent". The review list now shows each character's suggested accent and
+  voice, both changeable (any language, any voice of the engine, or no voice). A voice of that language from the engine in use (a
+  different one for each character where the engine has enough) is chosen from the voices' own languages (SAPI 5 and the engine
+  programs from the Plugin Manager say their languages; no engine is named in the program). Apply puts the voices on the Speaker styles
+  of the active speech profile, if ticked, and never replaces a voice you already set for a style. Nothing is sent or changed before you
+  press the buttons, and the window says plainly that whether a voice reads another language's text with its accent depends on the engine.
+- **Tools > Speaker Voice Report** lists the narrator and every speaker style used in the document: character name (only from Detect
+  Speakers in this session; nothing is added to the document), style, the voice assigned in the active engine and profile with its
+  language, the suggested accent, and plain notes where no voice is assigned or the saved voice is not in the engine in use. A window
+  of plain text with a heading per style, Copy and Save to a file of its own; offered after Apply gives voices.
+
+### Not done
+- A few words of another language inside a narrator's paragraph are not switched to a voice of that language: the editor holds languages
+  for whole paragraphs only (Format > Language), and guessing at stretches inside a paragraph would be unreliable.
+
+---
+
 ## [2.92.2] - 2026-12-30
 
 ### Fixed
