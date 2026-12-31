@@ -29,7 +29,7 @@ use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const PREFIX: &str = "host:";
@@ -301,6 +301,16 @@ pub fn voices(home_dir: &str, engine: &str) -> Vec<HostVoice> {
     with_host(home_dir, engine, |h| Ok(h.voices.clone())).unwrap_or_default()
 }
 
+/// Connects to `pipe` and runs `talk` on it, one caller at a time for each pipe. An engine program
+/// answers one request at a time, so callers (an export renders several parts at once) wait here for
+/// their turn, however long that takes, instead of giving up on a busy pipe after `within`.
+fn in_turn<T>(pipe: &str, within: Duration, talk: impl FnOnce(&mut std::fs::File) -> Result<T, String>) -> Result<T, String> {
+    static TURNS: Mutex<Option<HashMap<String, Arc<Mutex<()>>>>> = Mutex::new(None);
+    let turn = TURNS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(pipe.to_string()).or_default().clone();
+    let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+    talk(&mut connect(pipe, within)?)
+}
+
 /// Speaks `text`: the audio (mono), its rate, and the words as `(sample, UTF-16 offset)`; the words are
 /// estimated from the audio when the host does not report them.
 pub fn synthesize_timed(home_dir: &str, engine: &str, voice: &str, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> {
@@ -314,30 +324,32 @@ pub fn synthesize_timed(home_dir: &str, engine: &str, voice: &str, text: &str, s
         Ok((h.pipe.clone(), h.options.iter().any(|o| o.kind == OptionKind::Capability && o.id == NATIVE_PITCH)))
     })?;
     let pitch = if native_pitch { PITCH.load(std::sync::atomic::Ordering::Relaxed) } else { 0 };
-    let mut f = connect(&pipe, Duration::from_secs(10))?;
     let request = format!("SPEAK\t{voice}\t{}\t{pitch}\t100\t{}\n", rate_percent(sapi_rate), escape(text));
-    f.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     let mut pcm: Vec<f32> = Vec::new();
     let mut rate = SAMPLE_RATE;
     let mut words: Vec<(usize, u32)> = Vec::new();
-    loop {
-        let (tag, payload) = read_frame(&mut f).map_err(|e| format!("the engine program stopped: {e}"))?;
-        match tag {
-            TAG_FORMAT => rate = String::from_utf8_lossy(&payload).trim().parse().ok().filter(|r: &u32| (4_000..=192_000).contains(r)).unwrap_or(SAMPLE_RATE),
-            TAG_AUDIO => pcm.extend(payload.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)),
-            TAG_WORDS => {
-                for line in String::from_utf8_lossy(&payload).lines() {
-                    let mut fields = line.split('\t');
-                    if let (Some(ms), Some(at)) = (fields.next().and_then(|v| v.parse::<f64>().ok()), fields.next().and_then(|v| v.parse::<u32>().ok())) {
-                        words.push(((ms * (rate as f64 / 1000.0)) as usize, at));
+    in_turn(&pipe, Duration::from_secs(10), |f| {
+        f.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+        loop {
+            let (tag, payload) = read_frame(f).map_err(|e| format!("the engine program stopped: {e}"))?;
+            match tag {
+                TAG_FORMAT => rate = String::from_utf8_lossy(&payload).trim().parse().ok().filter(|r: &u32| (4_000..=192_000).contains(r)).unwrap_or(SAMPLE_RATE),
+                TAG_AUDIO => pcm.extend(payload.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)),
+                TAG_WORDS => {
+                    for line in String::from_utf8_lossy(&payload).lines() {
+                        let mut fields = line.split('\t');
+                        if let (Some(ms), Some(at)) = (fields.next().and_then(|v| v.parse::<f64>().ok()), fields.next().and_then(|v| v.parse::<u32>().ok())) {
+                            words.push(((ms * (rate as f64 / 1000.0)) as usize, at));
+                        }
                     }
                 }
+                TAG_DONE => break,
+                TAG_ERROR => return Err(String::from_utf8_lossy(&payload).into_owned()),
+                _ => {}
             }
-            TAG_DONE => break,
-            TAG_ERROR => return Err(String::from_utf8_lossy(&payload).into_owned()),
-            _ => {}
         }
-    }
+        Ok(())
+    })?;
     if words.is_empty() {
         words = scanmaster_core::word_timing::estimate(text, &pcm, rate);
     }
@@ -400,6 +412,51 @@ mod tests {
 
     fn host(protocol: u32) -> EngineHost {
         EngineHost { protocol, exe: "h.exe".into(), args: vec!["--data".into(), "{dir}\\data".into()] }
+    }
+
+    /// A program that answers one request at a time, slower than a caller would wait for a busy pipe.
+    #[test]
+    fn callers_take_turns_instead_of_giving_up_on_a_busy_pipe() {
+        use std::io::Read;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
+        let pipe = new_pipe_name("ScanMasterTurnTest");
+        let path: Vec<u16> = format!(r"\\.\pipe\{pipe}").encode_utf16().chain(std::iter::once(0)).collect();
+        let instance = move || {
+            let h = unsafe { CreateNamedPipeW(PCWSTR(path.as_ptr()), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 64, 64, 0, None) };
+            assert!(!h.is_invalid());
+            unsafe { std::fs::File::from_raw_handle(h.0 as *mut _) }
+        };
+        const CALLERS: usize = 4;
+        let first = instance();
+        let server = std::thread::spawn(move || {
+            let mut next = first;
+            for _ in 0..CALLERS {
+                let mut file = next;
+                let handle = HANDLE(file.as_raw_handle() as *mut _);
+                let _ = unsafe { ConnectNamedPipe(handle, None) };
+                next = instance();
+                std::thread::sleep(Duration::from_millis(300));
+                file.write_all(b"k").unwrap();
+                file.flush().unwrap();
+                let _ = unsafe { DisconnectNamedPipe(handle) };
+            }
+        });
+        std::thread::scope(|scope| {
+            for _ in 0..CALLERS {
+                scope.spawn(|| {
+                    in_turn(&pipe, Duration::from_millis(100), |f| {
+                        let mut answer = [0u8; 1];
+                        f.read_exact(&mut answer).map_err(|e| e.to_string())
+                    })
+                    .expect("every caller gets its turn")
+                });
+            }
+        });
+        server.join().unwrap();
     }
 
     #[test]
