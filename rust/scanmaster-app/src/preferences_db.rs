@@ -368,6 +368,10 @@ impl PreferencesDb {
                 is_favorite     INTEGER DEFAULT 0,
                 UNIQUE(protocol, endpoint)
             );
+            CREATE TABLE IF NOT EXISTS sound_effect_presets (
+                name      TEXT NOT NULL PRIMARY KEY COLLATE NOCASE,
+                settings  TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS effect_presets (
                 id           INTEGER PRIMARY KEY,
                 effect_type  TEXT NOT NULL,
@@ -1027,6 +1031,35 @@ impl PreferencesDb {
 
     pub fn delete_custom_style(&self, name: &str) -> Result<(), String> {
         self.conn.execute("DELETE FROM styles WHERE name = ?1 COLLATE NOCASE", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // ── Sound effect presets (imported; see `effect_presets`) ────────
+
+    /// (name, settings), A to Z. A row that can't be read is left out.
+    pub fn get_sound_effect_presets(&self) -> Result<Vec<(String, VoiceEffectSettings)>, String> {
+        let mut stmt = self.conn.prepare("SELECT name, settings FROM sound_effect_presets ORDER BY name").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let rows = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        Ok(rows.into_iter().map(|(n, j)| (n, VoiceEffectSettings::from_json(Some(&j)))).filter(|(_, s)| !s.is_no_op()).collect())
+    }
+
+    pub fn upsert_sound_effect_preset(&self, name: &str, settings: &VoiceEffectSettings) -> Result<(), String> {
+        let json = settings.to_json().ok_or("the preset turns no effect on")?;
+        self.conn
+            .execute(
+                "INSERT INTO sound_effect_presets (name, settings) VALUES (?1, ?2) \
+                 ON CONFLICT(name) DO UPDATE SET settings = excluded.settings",
+                params![name, json],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_sound_effect_preset(&self, name: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM sound_effect_presets WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
         Ok(())
     }
 

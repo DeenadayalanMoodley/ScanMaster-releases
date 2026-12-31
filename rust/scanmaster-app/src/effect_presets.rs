@@ -174,6 +174,57 @@ pub(crate) fn delete(db: &PreferencesDb, kind: EffectKind, name: &str) -> Result
     }
 }
 
+// ── Sound effect presets ─────────────────────────────────────────────
+//
+// A sound effect preset is a whole set of effects under one name
+// ("Telephone", "Cathedral"), chosen at the top of Voice Effects. Some are
+// built in; sound packs add more, kept in the settings database.
+
+pub(crate) struct SoundEffect {
+    pub name: String,
+    pub settings: VoiceEffectSettings,
+    pub built_in: bool,
+}
+
+fn built_in_sound_effects() -> Vec<(&'static str, VoiceEffectSettings)> {
+    let none = VoiceEffectSettings::default;
+    let eq = |bass_db, mid_db, treble_db| Some(EqualizerParams { bass_db, mid_db, treble_db });
+    let comp = |threshold_db, ratio| Some(CompressionParams { threshold_db, ratio });
+    let dist = |gain_db, edge| Some(DistortionParams { gain_db, edge });
+    let reverb = |mix, room_size| Some(ReverbParams { mix, room_size });
+    let echo = |delay_ms, feedback, mix| Some(EchoParams { delay_ms, feedback, mix });
+    let chorus = |mix, depth_ms, rate_hz, feedback| Some(ChorusParams { mix, depth_ms, rate_hz, feedback });
+    let flanger = |mix, depth_ms, rate_hz, feedback| Some(FlangerParams { mix, depth_ms, rate_hz, feedback });
+    let gargle = |rate_hz, square_wave| Some(GargleParams { rate_hz, square_wave });
+    vec![
+        ("Telephone", VoiceEffectSettings { equalizer: eq(-24.0, 5.0, -18.0), compression: comp(-24.0, 6.0), ..none() }),
+        ("Old radio", VoiceEffectSettings { equalizer: eq(-18.0, 3.0, -12.0), distortion: dist(7.0, 25.0), ..none() }),
+        ("Megaphone", VoiceEffectSettings { equalizer: eq(-20.0, 2.0, -6.0), distortion: dist(12.0, 70.0), echo: echo(70.0, 0.15, 0.2), ..none() }),
+        ("Robot", VoiceEffectSettings { flanger: flanger(0.7, 0.2, 0.02, 0.9), gargle: gargle(55.0, false), ..none() }),
+        ("Alien", VoiceEffectSettings { flanger: flanger(0.6, 6.0, 1.8, 0.8), chorus: chorus(0.5, 9.0, 3.5, 0.3), ..none() }),
+        ("Underwater", VoiceEffectSettings { equalizer: eq(8.0, -4.0, -24.0), chorus: chorus(0.7, 12.0, 2.2, 0.35), ..none() }),
+        ("Small room", VoiceEffectSettings { reverb: reverb(0.22, 0.3), ..none() }),
+        ("Cathedral", VoiceEffectSettings { reverb: reverb(0.5, 0.9), ..none() }),
+        ("Canyon echo", VoiceEffectSettings { echo: echo(450.0, 0.7, 0.7), ..none() }),
+        ("Choir", VoiceEffectSettings { chorus: chorus(0.55, 7.0, 0.9, 0.2), reverb: reverb(0.25, 0.6), ..none() }),
+        ("Dream", VoiceEffectSettings { chorus: chorus(0.4, 5.0, 0.4, 0.2), echo: echo(320.0, 0.35, 0.3), reverb: reverb(0.35, 0.75), ..none() }),
+        ("Broadcast voice", VoiceEffectSettings { compression: comp(-20.0, 4.0), equalizer: eq(5.0, 0.0, 4.0), ..none() }),
+        ("Warm", VoiceEffectSettings { equalizer: eq(7.0, 0.0, -6.0), ..none() }),
+        ("Bright", VoiceEffectSettings { equalizer: eq(-6.0, 1.0, 9.0), ..none() }),
+    ]
+}
+
+/// Every sound effect preset: the built-in ones, then imported ones (A to Z).
+pub(crate) fn sound_effects(db: &PreferencesDb) -> Vec<SoundEffect> {
+    let mut out: Vec<SoundEffect> = built_in_sound_effects()
+        .into_iter()
+        .map(|(name, settings)| SoundEffect { name: name.into(), settings, built_in: true })
+        .collect();
+    let mine = db.get_sound_effect_presets().unwrap_or_default();
+    out.extend(mine.into_iter().map(|(name, settings)| SoundEffect { name, settings, built_in: false }));
+    out
+}
+
 /// Settings match when every number agrees to 3 decimals (the database
 /// stores them as floats).
 pub(crate) fn same(a: &[f32], b: &[f32]) -> bool {
@@ -225,6 +276,32 @@ pub(crate) fn propagate(db: &PreferencesDb, kind: EffectKind, old: &[f32], new: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_built_in_sound_effect_audibly_changes_the_sound() {
+        let rate = 22050u32;
+        // One second of a voice-like tone with pauses.
+        let dry: Vec<f32> = (0..rate)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                let gate = if (t * 4.0) as u32 % 2 == 0 { 1.0 } else { 0.1 };
+                let w = |f: f32| (2.0 * std::f32::consts::PI * f * t).sin();
+                gate * (0.25 * w(130.0) + 0.15 * w(700.0) + 0.08 * w(2900.0) + 0.04 * w(5200.0))
+            })
+            .collect();
+        let all = built_in_sound_effects();
+        for (i, (name, settings)) in all.iter().enumerate() {
+            let mut wet = dry.clone();
+            let mut chain = scanmaster_core::audio_effects::build_chain(rate, 1, settings);
+            scanmaster_core::audio_effects::apply_chain(&mut chain, &mut wet, 1);
+            assert!(wet.iter().all(|v| v.is_finite() && v.abs() < 1.5), "{name}: peak {}", wet.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+            let energy = |v: &mut dyn Iterator<Item = f32>| v.map(|x| x * x).sum::<f32>();
+            let change = energy(&mut wet.iter().zip(&dry).map(|(a, b)| a - b)) / energy(&mut dry.iter().copied());
+            assert!(change > 0.05, "{name} hardly changes the sound ({change})");
+            assert!(energy(&mut wet.iter().copied()) > 0.02 * energy(&mut dry.iter().copied()), "{name} is nearly silent");
+            assert!(all.iter().skip(i + 1).all(|(n, s)| n != name && s != settings), "{name} is there twice");
+        }
+    }
 
     #[test]
     fn every_effect_round_trips_through_values() {

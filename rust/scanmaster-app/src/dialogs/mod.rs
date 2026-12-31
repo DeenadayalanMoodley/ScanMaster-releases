@@ -30,6 +30,7 @@ pub mod describe_all_images;
 pub mod detect_language;
 pub mod effect_presets_page;
 pub mod earcons_page;
+pub mod sound_pack_import;
 pub mod ai_tasks_page;
 pub mod cloud_tts_page;
 pub mod cloud_tts_edit;

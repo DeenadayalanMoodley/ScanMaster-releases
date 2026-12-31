@@ -88,7 +88,7 @@ pub(crate) fn create(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE
     framework::control(hwnd, instance, &button_class, "&Browse...", framework::PUSHBUTTON_STYLE, sx + 90, y + 196, 80, 24, ID_BROWSE);
     framework::control(
         hwnd, instance, &static_class,
-        "Choose an event, then its sound (Browse picks a WAV file). The built-in presets can't be changed: changing one makes your own copy. Export saves a preset as a file to share; Import adds one.",
+        "Choose an event, then its sound (Browse picks a WAV file). The built-in presets can't be changed: changing one makes your own copy. Export saves a preset as a file to share; Import adds one, or a sound pack.",
         0, sx, y + 232, 170, 150, ID_NOTE,
     );
 }
@@ -192,8 +192,15 @@ fn show_sound(hwnd: HWND) {
     let Some(ev) = selected_event(hwnd) else { return };
     let current = SHOWN.with(|p| p.borrow().sound(EVENTS[ev].key));
     let mut choices = vec![Sound::None];
-    choices.extend(earcons::built_in_sounds().map(|n| Sound::Builtin(n.into())));
-    if matches!(current, Sound::Wav { .. }) {
+    let offered = SHOWN.with(|p| {
+        let p = p.borrow();
+        earcons::sounds_to_offer(p.sounds.values().filter_map(|s| match s {
+            Sound::Builtin(n) => Some(n.as_str()),
+            _ => None,
+        }))
+    });
+    choices.extend(offered.into_iter().map(Sound::Builtin));
+    if !choices.contains(&current) {
         choices.push(current.clone());
     }
     send(hwnd, ID_SOUND, CB_RESETCONTENT, 0, 0);
@@ -240,8 +247,10 @@ fn set_sound(hwnd: HWND, sound: Sound) {
     earcons::preview(&sound);
 }
 
+use super::sound_pack_import::file_dialog;
+
 fn browse_sound(hwnd: HWND) {
-    let Some(path) = file_dialog(hwnd, false, "Choose a sound (WAV file)", "Sound files (*.wav)\0*.wav\0All files\0*.*\0\0", "") else {
+    let Some(path) = file_dialog(hwnd, false, "Choose a sound (WAV file)", "Sound files (*.wav)\0*.wav\0All files\0*.*\0\0", "", "wav") else {
         show_sound(hwnd);
         return;
     };
@@ -252,36 +261,6 @@ fn browse_sound(hwnd: HWND) {
             show_sound(hwnd);
         }
     }
-}
-
-/// An Open or Save dialog; the chosen path.
-fn file_dialog(hwnd: HWND, save: bool, title: &str, filter: &str, default_name: &str) -> Option<String> {
-    use windows::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-    };
-    let filter = framework::to_wide(filter);
-    let title = framework::to_wide(title);
-    let ext = framework::to_wide(earcons::FILE_EXTENSION);
-    let mut buf = [0u16; 1024];
-    let initial: Vec<u16> = default_name.encode_utf16().take(1000).collect();
-    buf[..initial.len()].copy_from_slice(&initial);
-    let mut ofn = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: hwnd,
-        lpstrFilter: PCWSTR(filter.as_ptr()),
-        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
-        nMaxFile: buf.len() as u32,
-        lpstrTitle: PCWSTR(title.as_ptr()),
-        lpstrDefExt: if save { PCWSTR(ext.as_ptr()) } else { PCWSTR::null() },
-        Flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST },
-        ..Default::default()
-    };
-    let ok = unsafe { if save { GetSaveFileNameW(&mut ofn).as_bool() } else { GetOpenFileNameW(&mut ofn).as_bool() } };
-    if !ok {
-        return None;
-    }
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
-    Some(String::from_utf16_lossy(&buf[..len]))
 }
 
 /// Handles the page's commands; true when it was one of them.
@@ -363,22 +342,16 @@ pub(crate) fn on_command(hwnd: HWND, id: i32, code: u16) -> bool {
             }
         }
         ID_IMPORT => {
-            let filter = format!("Earcon presets (*.{0})\0*.{0}\0All files\0*.*\0\0", earcons::FILE_EXTENSION);
-            if let Some(path) = file_dialog(hwnd, false, "Import an earcon preset", &filter, "") {
-                match earcons::import(std::path::Path::new(&path)) {
-                    Ok(name) => {
-                        fill_presets(hwnd, &name);
-                        message(hwnd, &format!("Imported the preset {name}. Choose OK to use it."), false);
-                    }
-                    Err(e) => { message(hwnd, &format!("Couldn't import it: {e}."), false); }
-                }
+            if let Some(done) = super::sound_pack_import::import_with_dialog(hwnd) {
+                let shown = SHOWN.with(|p| p.borrow().name.clone());
+                fill_presets(hwnd, done.earcons.first().map_or(shown.as_str(), String::as_str));
             }
         }
         ID_EXPORT => {
             let name = SHOWN.with(|p| p.borrow().name.clone());
             let filter = format!("Earcon presets (*.{0})\0*.{0}\0\0", earcons::FILE_EXTENSION);
             let default = format!("{name}.{}", earcons::FILE_EXTENSION);
-            if let Some(path) = file_dialog(hwnd, true, "Export the earcon preset", &filter, &default) {
+            if let Some(path) = file_dialog(hwnd, true, "Export the earcon preset", &filter, &default, earcons::FILE_EXTENSION) {
                 match earcons::export(&name, std::path::Path::new(&path)) {
                     Ok(()) => crate::announce_for_screen_reader(format!("Exported {name}")),
                     Err(e) => { message(hwnd, &format!("Couldn't export it: {e}."), false); }

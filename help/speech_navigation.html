@@ -49,6 +49,8 @@
 </ul></li>
 <li><a href="#hear-formatting-with-earcons">Hear formatting with earcons</a><ul>
 <li><a href="#earcon-presets">Earcon presets</a></li>
+<li><a href="#sound-packs">Sound packs</a></li>
+<li><a href="#make-a-sound-pack">Make a sound pack</a></li>
 </ul></li>
 <li><a href="#fix-how-a-word-is-pronounced">Fix how a word is pronounced</a></li>
 <li><a href="#move-around-the-window-f6">Move around the window (F6)</a></li>
@@ -315,10 +317,16 @@ characters seem to be in different places.</p>
 
 <h3 id="voice-effects">Voice effects</h3>
 <p><strong>Voice Effects…</strong> (for the profile) and <strong>Element Effects…</strong> (for the
-selected document element) open a list of the eight effects. For each one choose <em>Off</em> or a preset,
-then OK, and save the profile or element style. The presets themselves are made and edited in
-<strong>Tools &rsaquo; Preferences &rsaquo; Effect Presets</strong>. Settings that match no preset (from
-before presets, or whose preset was deleted) show as <em>Custom</em> and are kept.</p>
+selected document element) open the Voice Effects window. Either choose a ready-made sound in
+<strong>Sound effect preset</strong>, or set the eight effects one by one (for each, <em>Off</em> or a preset);
+then OK, and save the profile or element style. The presets for single effects are made and edited in
+<strong>Tools &rsaquo; Preferences &rsaquo; Effect Presets</strong>. Settings that match no preset show as
+<em>Custom settings</em> and are kept.</p>
+<p>The built-in sound effect presets are Telephone, Old radio, Megaphone, Robot, Alien, Underwater, Small
+room, Cathedral, Canyon echo, Choir, Dream, Broadcast voice, Warm and Bright. Choosing one sets all eight
+effects at once; <em>No effects</em> turns them all off. You can still change any single effect afterwards.
+<strong>Import sound pack</strong> adds more presets from a <a href="#sound-packs">sound pack</a>, and
+<strong>Remove preset</strong> removes an imported one (voices that use it keep its sound).</p>
 <ul>
   <li>The effects are heard whenever the document is read aloud, with any engine: the profile's effects
       on everything, and an element's own effects (if it has any) on that element instead.</li>
@@ -488,6 +496,12 @@ way of what your screen reader says. As you move through the text you hear, for 
   <li><strong>Standard</strong> (built in) has a sound for nearly everything;
       <strong>Essentials</strong> (built in) keeps only comments, bookmarks, headings, lists, tables,
       links and pictures.</li>
+  <li>Five built-in <strong>earcon packs</strong> play sounds for the same things as Standard with a
+      different instrument: <strong>Wood blocks</strong> (short, dry marimba-like knocks),
+      <strong>Retro game</strong> (old video game beeps), <strong>Glass chimes</strong> (high, ringing),
+      <strong>Soft tones</strong> (low and gentle, for those who find the others sharp) and
+      <strong>Drums</strong> (dropping drum hits). In the Sound list, a pack's sounds start with its
+      name, for example &ldquo;Wood: Bell&rdquo;.</li>
   <li>To change sounds, choose an event in the list and pick its <strong>Sound</strong>: one of the
       built-in sounds, <em>None</em>, or a WAV file of your own (<strong>Browse</strong>). Each sound
       plays as you choose it, and <strong>Play</strong> plays it again. Changing a built-in preset
@@ -497,8 +511,70 @@ way of what your screen reader says. As you move through the text you hear, for 
       and <strong>Delete</strong> work on your own presets.</li>
   <li><strong>Export</strong> saves a preset as a single <code>.smearcons</code> file, with any sound
       files you chose inside it, to share with other people; <strong>Import</strong> adds a preset
-      someone has shared with you.</li>
+      someone has shared with you, or a <a href="#sound-packs">sound pack</a>.</li>
 </ul>
+
+<h3 id="sound-packs">Sound packs</h3>
+<p>A <strong>sound pack</strong> is a single <code>.smpack</code> file that adds earcon presets, sound effect
+presets, or both. Import one with <strong>Tools &rsaquo; Import Sound Pack</strong>, with
+<strong>Import</strong> in Preferences &rsaquo; Earcons, or with <strong>Import sound pack</strong> in Voice
+Effects. All three also take a single <code>.smearcons</code> earcon preset. A message says what was added,
+or why nothing was. Imported presets are kept in your own data folder (for a portable copy, inside its
+folder), and importing does not change which preset is in use.</p>
+<p>A file from someone else is checked before anything is added: it is never unpacked onto your disk, it
+may be at most 20&nbsp;MB, with at most 200 files, sounds of at most 4&nbsp;MB each and 32&nbsp;MB
+together, 20 earcon presets and 100 sound effect presets. A preset whose name you already have gets a number
+after it; one that is exactly the same as yours is not added again.</p>
+
+<h3 id="make-a-sound-pack">Make a sound pack</h3>
+<p>A sound pack is a ZIP file, renamed to end in <code>.smpack</code>, holding a UTF-8 text file called
+<code>pack.json</code> at its top level and, if you use your own sounds, WAV files in a folder called
+<code>sounds</code>. For example:</p>
+<pre><code>{
+  "format": "ScanMaster sound pack",
+  "version": 1,
+  "earcons": [
+    {
+      "name": "My earcons",
+      "sounds": {
+        "bold_on": "sounds/ding.wav",
+        "bold_off": "Wood: Falling pair",
+        "comment": ""
+      }
+    }
+  ],
+  "effects": [
+    { "name": "Cave", "reverb": { "mix": 0.5, "room_size": 0.9 },
+      "echo": { "delay_ms": 300, "feedback": 0.4, "mix": 0.3 } }
+  ]
+}</code></pre>
+<p>In an earcon preset, each entry under <code>sounds</code> is an event followed by its sound: a WAV file in
+the <code>sounds</code> folder, the name of a built-in sound as shown in the Sound list, or
+<code>""</code> for silence. Events you leave out have Standard's sound. WAV files may be 8, 16, 24 or
+32-bit PCM or 32-bit floating point; only the first 4 seconds are played.</p>
+<p>The events are: <code>comment</code>, <code>comment_line</code>, <code>bookmark</code>,
+<code>bookmark_line</code>, <code>heading_1</code> to <code>heading_6</code>, <code>heading_off</code>,
+<code>list_on</code>, <code>list_off</code>, <code>table_on</code>, <code>table_off</code>,
+<code>quote_on</code>, <code>quote_off</code>, <code>paragraph_style</code>, <code>align</code>,
+<code>bold_on</code>, <code>bold_off</code>, <code>italic_on</code>, <code>italic_off</code>,
+<code>underline_on</code>, <code>underline_off</code>, <code>strike_on</code>, <code>strike_off</code>,
+<code>superscript_on</code>, <code>superscript_off</code>, <code>subscript_on</code>,
+<code>subscript_off</code>, <code>highlight_on</code>, <code>highlight_off</code>, <code>link_on</code>,
+<code>link_off</code>, <code>colour</code>, <code>font</code>, <code>size</code>, <code>char_style</code>,
+<code>equation</code>, <code>image</code> and <code>camera_shutter</code>.</p>
+<p>A sound effect preset has a <code>name</code> and one or more of these effects, each with all its
+settings:</p>
+<ul>
+  <li><code>reverb</code>: <code>mix</code>, <code>room_size</code> (0 to 1)</li>
+  <li><code>echo</code>: <code>delay_ms</code>, <code>feedback</code>, <code>mix</code></li>
+  <li><code>compression</code>: <code>threshold_db</code>, <code>ratio</code></li>
+  <li><code>chorus</code> and <code>flanger</code>: <code>mix</code>, <code>depth_ms</code>,
+      <code>rate_hz</code>, <code>feedback</code></li>
+  <li><code>distortion</code>: <code>gain_db</code>, <code>edge</code> (0 to 100)</li>
+  <li><code>gargle</code>: <code>rate_hz</code>, <code>square_wave</code> (true or false)</li>
+  <li><code>equalizer</code>: <code>bass_db</code>, <code>mid_db</code>, <code>treble_db</code></li>
+</ul>
+<p>Share only sounds you made yourself or are allowed to pass on.</p>
 
 <h2 id="fix-how-a-word-is-pronounced">Fix how a word is pronounced</h2>
 <p>A voice that says a word wrongly can be told what to say instead. The dictionary works with every

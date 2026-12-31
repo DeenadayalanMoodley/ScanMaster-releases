@@ -2,8 +2,8 @@
 //! a bookmark, a heading, a list or table, and the formatting of the text
 //! (bold starts, bold ends, a link, a highlight and so on).
 //!
-//! Which sound each event makes is an earcon preset: two built-in presets
-//! (Standard and Essentials) and any number of your own, kept as
+//! Which sound each event makes is an earcon preset: the built-in presets
+//! (Standard, Essentials and the packs in `STYLES`) and any number of your own, kept as
 //! `.smearcons` files (JSON; sound files you chose are inside them) in the
 //! `earcons` folder of the user data folder, so a preset can be exported,
 //! shared and imported as a single file. Preferences > Earcons chooses the
@@ -75,7 +75,8 @@ const ESSENTIALS: &[&str] = &[
     "heading_5", "heading_6", "list_on", "list_off", "table_on", "table_off", "link_on", "image", "camera_shutter",
 ];
 
-pub(crate) const BUILT_IN_PRESETS: &[&str] = &["Standard", "Essentials"];
+pub(crate) const BUILT_IN_PRESETS: &[&str] =
+    &["Standard", "Essentials", "Wood blocks", "Retro game", "Glass chimes", "Soft tones", "Drums"];
 pub(crate) const FILE_EXTENSION: &str = "smearcons";
 const FORMAT_NAME: &str = "ScanMaster earcons";
 
@@ -173,6 +174,128 @@ const SYNTHS: &[Synth] = &[
     s("Step 6", Wave::Triangle, &[(587.0, 0.07)], false, 0.23),
 ];
 
+/// An earcon pack's instrument: it plays the built-in sounds' tunes in its
+/// own voice. Its sounds are named "Wood: Rising chime" and so on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Style {
+    Wood,
+    Retro,
+    Glass,
+    Soft,
+    Drum,
+}
+
+/// (the pack's preset name, the prefix of its sounds, the instrument)
+const STYLES: &[(&str, &str, Style)] = &[
+    ("Wood blocks", "Wood", Style::Wood),
+    ("Retro game", "Retro", Style::Retro),
+    ("Glass chimes", "Glass", Style::Glass),
+    ("Soft tones", "Soft", Style::Soft),
+    ("Drums", "Drum", Style::Drum),
+];
+
+/// The built-in sound called `name`: its tune, and the pack instrument if the name has one.
+fn find_built_in(name: &str) -> Option<(&'static Synth, Option<Style>)> {
+    let (style, base) = match name.split_once(": ") {
+        Some((prefix, base)) => (Some(STYLES.iter().find(|s| s.1 == prefix)?.2), base),
+        None => (None, name),
+    };
+    SYNTHS.iter().find(|s| s.name == base).map(|s| (s, style))
+}
+
+/// Whether `name` is a built-in sound.
+pub(crate) fn is_built_in_sound(name: &str) -> bool {
+    find_built_in(name).is_some()
+}
+
+/// The sounds to offer for a preset using `sound_names`: those of the packs it
+/// uses, then the standard ones.
+pub(crate) fn sounds_to_offer<'a>(sound_names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let used: std::collections::HashSet<&str> = sound_names.filter_map(|n| n.split_once(": ").map(|p| p.0)).collect();
+    let mut out = Vec::new();
+    for (_, prefix, _) in STYLES.iter().filter(|s| used.contains(s.1)) {
+        out.extend(built_in_sounds().map(|n| format!("{prefix}: {n}")));
+    }
+    out.extend(built_in_sounds().map(String::from));
+    out
+}
+
+/// A tune played by a pack's instrument.
+fn synth_styled(sy: &Synth, style: Style) -> Vec<f32> {
+    // The camera and picture shutters are noise, the same in every pack but for level.
+    if matches!(sy.wave, Wave::Noise) {
+        return synth(sy);
+    }
+    // (pitch factor, lowest, highest, length factor)
+    let (pitch, low, high, stretch) = match style {
+        Style::Wood => (0.75, 160.0, 2200.0, 1.6),
+        Style::Retro => (1.0, 110.0, 3000.0, 1.0),
+        Style::Glass => (2.0, 700.0, 6000.0, 1.0),
+        Style::Soft => (0.5, 130.0, 1200.0, 1.8),
+        Style::Drum => (0.5, 80.0, 1500.0, 1.4),
+    };
+    let tune = |f: f32| if f <= 0.0 { 0.0 } else { (f * pitch).clamp(low, high) };
+    let tau = 2.0 * std::f32::consts::PI;
+    let mut out: Vec<f32> = Vec::new();
+    let mut start = 0usize;
+    let mut noise: u32 = 0x9e37_79b9;
+    for (i, &(freq, secs)) in sy.notes.iter().enumerate() {
+        if sy.sweep && secs <= 0.0 {
+            continue;
+        }
+        let n = (secs * stretch * RATE as f32) as usize;
+        let to = if sy.sweep { sy.notes.get(i + 1).map_or(freq, |x| x.0) } else { freq };
+        let (from, to) = (tune(freq), tune(to));
+        // Glass notes go on ringing over the ones that follow.
+        let len = if style == Style::Glass { n + (0.22 * RATE as f32) as usize } else { n };
+        if out.len() < start + len {
+            out.resize(start + len, 0.0);
+        }
+        let attack_secs = if style == Style::Soft { 0.022 } else { 0.002 };
+        let attack = ((attack_secs * RATE as f32) as usize).min(n / 2).max(1);
+        let mut phase = 0.0f32;
+        for k in 0..len {
+            if from <= 0.0 {
+                break;
+            }
+            let t = (k as f32 / n.max(1) as f32).min(1.0);
+            let mut f = from + (to - from) * t;
+            let secs_in = k as f32 / RATE as f32;
+            match style {
+                // An arpeggio of a note and the fifth above it.
+                Style::Retro if (secs_in / 0.016) as usize % 2 == 1 => f *= 1.5,
+                // A drum: the pitch drops quickly after the hit.
+                Style::Drum => f *= 0.45 + 1.1 * (-secs_in / 0.018).exp(),
+                _ => {}
+            }
+            phase += tau * f / RATE as f32;
+            let into = |d: f32| if k < attack { k as f32 / attack as f32 } else { (-((k - attack) as f32) / (n.max(1) as f32 * d)).exp() };
+            // Fades the last 4 ms, so a note cut short doesn't click.
+            let release = ((len - k) as f32 / (0.004 * RATE as f32)).min(1.0);
+            let v = match style {
+                Style::Wood => (phase.sin() + 0.45 * (4.0 * phase).sin() * (-secs_in / 0.012).exp()) * into(0.17) * 1.5,
+                Style::Retro => {
+                    let square = if phase.sin() >= 0.0 { 1.0 } else { -1.0 };
+                    square * into(1.6) * 0.5
+                }
+                Style::Glass => (phase.sin() + 0.45 * (2.76 * phase).sin() + 0.2 * (5.4 * phase).sin()) * into(1.1) * 0.6,
+                Style::Soft => phase.sin() * into(0.6) * 1.1,
+                Style::Drum => {
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let hiss = (noise >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0;
+                    (phase.sin() + 0.7 * hiss * (-secs_in / 0.004).exp()) * into(0.3) * 1.3
+                }
+            };
+            out[start + k] += v * release * sy.volume;
+        }
+        start += n;
+    }
+    for v in &mut out {
+        *v = v.clamp(-1.0, 1.0);
+    }
+    out
+}
+
 /// The built-in sounds' names, in the order they are offered.
 pub(crate) fn built_in_sounds() -> impl Iterator<Item = &'static str> {
     SYNTHS.iter().map(|s| s.name)
@@ -228,7 +351,11 @@ fn synth(sy: &Synth) -> Vec<f32> {
 pub(crate) fn samples(sound: &Sound) -> Vec<f32> {
     match sound {
         Sound::None => Vec::new(),
-        Sound::Builtin(name) => SYNTHS.iter().find(|s| s.name == name).map(synth).unwrap_or_default(),
+        Sound::Builtin(name) => match find_built_in(name) {
+            Some((sy, Some(style))) => synth_styled(sy, style),
+            Some((sy, None)) => synth(sy),
+            None => Vec::new(),
+        },
         Sound::Wav { data, .. } => {
             use base64::Engine as _;
             base64::engine::general_purpose::STANDARD
@@ -373,14 +500,18 @@ fn standard_sound(key: &str) -> Sound {
 
 /// A built-in preset, every event set.
 fn built_in(name: &str) -> Option<Preset> {
-    let essentials = match name {
-        "Standard" => false,
-        "Essentials" => true,
-        _ => return None,
-    };
+    let essentials = name == "Essentials";
+    let style = STYLES.iter().find(|s| s.0 == name);
+    if !essentials && style.is_none() && name != "Standard" {
+        return None;
+    }
     let mut p = Preset::new(name);
     for e in EVENTS {
-        let sound = if essentials && !ESSENTIALS.contains(&e.key) { Sound::None } else { standard_sound(e.key) };
+        let sound = match (standard_sound(e.key), style) {
+            _ if essentials && !ESSENTIALS.contains(&e.key) => Sound::None,
+            (Sound::Builtin(n), Some((_, prefix, _))) => Sound::Builtin(format!("{prefix}: {n}")),
+            (sound, _) => sound,
+        };
         p.sounds.insert(e.key.into(), sound);
     }
     Some(p)
@@ -481,7 +612,10 @@ pub(crate) fn delete(name: &str) -> Result<(), String> {
 /// A name not yet used by a preset: `base`, or `base (2)` and so on.
 pub(crate) fn unused_name(base: &str) -> String {
     let names = preset_names();
-    let taken = |n: &str| names.iter().any(|x| x.eq_ignore_ascii_case(n));
+    let dir = folder();
+    let taken = |n: &str| {
+        names.iter().any(|x| x.eq_ignore_ascii_case(n)) || dir.as_ref().is_some_and(|d| d.join(file_name(n)).exists())
+    };
     if !taken(base) {
         return base.to_string();
     }
@@ -498,15 +632,6 @@ pub(crate) fn copy(from: &str, name: &str) -> Result<Preset, String> {
     }
     save(&p)?;
     Ok(p)
-}
-
-/// Imports a `.smearcons` file as one of your presets (renamed if its name
-/// is taken); returns its name.
-pub(crate) fn import(path: &std::path::Path) -> Result<String, String> {
-    let mut p = read_file(path)?;
-    p.name = unused_name(p.name.trim());
-    save(&p)?;
-    Ok(p.name)
 }
 
 /// Writes preset `name` to `path`, sound files and all, for sharing.
@@ -793,6 +918,33 @@ mod tests {
         let keys: std::collections::HashSet<_> = EVENTS.iter().map(|e| e.key).collect();
         assert_eq!(keys.len(), EVENTS.len(), "event keys are unique");
         assert!(ESSENTIALS.iter().all(|k| keys.contains(k)));
+    }
+
+    #[test]
+    fn every_pack_makes_every_sound_and_sounds_different() {
+        for (preset, prefix, style) in STYLES {
+            assert!(is_built_in(preset));
+            for sy in SYNTHS {
+                let v = synth_styled(sy, *style);
+                assert!(v.iter().any(|x| x.abs() > 0.02), "{prefix}: {} is silent", sy.name);
+                assert!(v.iter().all(|x| x.abs() < 0.999), "{prefix}: {} clips", sy.name);
+                assert!(v.len() < RATE as usize, "{prefix}: {} is over a second", sy.name);
+                assert!(is_built_in_sound(&format!("{prefix}: {}", sy.name)));
+            }
+            let p = built_in(preset).unwrap();
+            assert_eq!(p.sound("bold_on"), Sound::Builtin(format!("{prefix}: Rising pair")));
+            assert_eq!(p.sound("italic_off"), Sound::Builtin(format!("{prefix}: Falling sweep")));
+            assert_eq!(p.sound("heading_off"), Sound::None);
+        }
+        let chime = &SYNTHS[0];
+        let all: Vec<Vec<f32>> = std::iter::once(synth(chime)).chain(STYLES.iter().map(|s| synth_styled(chime, s.2))).collect();
+        for (i, a) in all.iter().enumerate() {
+            assert!(all.iter().skip(i + 1).all(|b| a != b));
+        }
+        assert!(!is_built_in_sound("Brass: Rising chime"));
+        assert!(!is_built_in_sound("Wood: Nothing"));
+        assert_eq!(sounds_to_offer(std::iter::once("Wood: Bell"))[0], "Wood: Rising chime");
+        assert_eq!(sounds_to_offer(std::iter::once("Bell")).len(), SYNTHS.len());
     }
 
     #[test]

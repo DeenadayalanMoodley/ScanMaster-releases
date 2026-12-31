@@ -356,6 +356,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("tools.clips_manage", "", "Manage clips", "Tools"),
     ("tools.ai_assistant", "", "AI Assistant", "Tools"),
     ("tools.plugin_manager", "", "Plugin Manager", "Tools"),
+    ("tools.import_sound_pack", "", "Import sound pack", "Tools"),
     ("file.batch_document_convert", "", "Batch document convert", "File"),
     ("file.split_and_convert", "", "Split and convert", "File"),
     ("file.upload_to_ai", "", "Upload to AI", "File"),

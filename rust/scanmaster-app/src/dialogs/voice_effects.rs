@@ -1,6 +1,7 @@
 //! Voice Effects picker - a small modal sub-dialog opened from Speech
 //! Settings ("Voice Effects…" on the Profile row, "Element Effects…" on
-//! the Document Elements tab). For each of the eight effects in
+//! the Document Elements tab). At the top, a sound effect preset sets all
+//! of them at once (built in or from an imported sound pack). For each of the eight effects in
 //! `scanmaster_core::audio_effects` it offers one combo box: Off, or one
 //! of the named presets made in Preferences > Effect Presets. Effect
 //! settings themselves are only edited there.
@@ -36,6 +37,11 @@ pub(crate) const WINDOW_TITLE: &str = "Voice Effects";
 const VE_ID_COMBO0: i32 = 4700;
 const VE_ID_LABEL0: i32 = 4710;
 const VE_ID_NOTE: i32 = 4720;
+const VE_ID_SOUND_LABEL: i32 = 4721;
+/// The sound effect preset: all eight effects at once.
+const VE_ID_SOUND: i32 = 4722;
+const VE_ID_IMPORT: i32 = 4723;
+const VE_ID_REMOVE: i32 = 4724;
 const VE_ID_OK_BTN: i32 = 1;
 const VE_ID_CLOSE_BTN: i32 = 2;
 
@@ -52,6 +58,9 @@ thread_local! {
     /// Speaks the sample with the effects chosen so far, whenever a choice changes.
     static PREVIEW: std::cell::RefCell<Option<std::rc::Rc<dyn Fn(VoiceEffectSettings)>>> = const { std::cell::RefCell::new(None) };
     static SEED: std::cell::Cell<VoiceEffectSettings> = std::cell::Cell::new(VoiceEffectSettings::default());
+    /// Behind each item of the sound effect combo: (name, settings, built in). The
+    /// first is "No effects", and a last one with no name is "Custom".
+    static SOUND_EFFECTS: std::cell::RefCell<Vec<(Option<String>, VoiceEffectSettings, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Shows the picker for `current`, pumping messages until OK (returning
@@ -70,6 +79,7 @@ pub(crate) fn show_voice_effects_dialog(hwnd_owner: HWND, current: &VoiceEffectS
     DONE.with(|c| c.set(false));
     SEED.with(|c| c.set(*current));
     fill_combos(hwnd, current);
+    fill_sound_effects(hwnd, current);
 
     unsafe {
         framework::place_dialog(hwnd);
@@ -110,7 +120,7 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 430, 420,
+                CW_USEDEFAULT, CW_USEDEFAULT, 430, 500,
                 OWNER_HWND.with(|c| *c.borrow()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(voice effects) failed")
@@ -143,6 +153,12 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let button_class = framework::to_wide("BUTTON");
     let combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 | 0x00200000; // CBS_DROPDOWNLIST | WS_VSCROLL
     let mut y = 14;
+    framework::control(hwnd, instance, &static_class, "Sound effect &preset:", 0, 16, y + 3, 120, 18, VE_ID_SOUND_LABEL);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, y, 250, 300, VE_ID_SOUND);
+    y += 32;
+    framework::control(hwnd, instance, &button_class, "&Import sound pack...", framework::PUSHBUTTON_STYLE, 140, y, 140, 24, VE_ID_IMPORT);
+    framework::control(hwnd, instance, &button_class, "Remo&ve preset", framework::PUSHBUTTON_STYLE, 286, y, 104, 24, VE_ID_REMOVE);
+    y += 40;
     for (i, label) in LABELS.iter().enumerate() {
         let i = i as i32;
         framework::control(hwnd, instance, &static_class, label, 0, 16, y + 3, 100, 18, VE_ID_LABEL0 + i);
@@ -151,7 +167,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     }
     framework::control(
         hwnd, instance, &static_class,
-        "Presets are made in Preferences > Effect Presets. Each choice is played.",
+        "Single effects are made in Preferences > Effect Presets. Each choice is played.",
         0, 16, y + 4, 380, 18, VE_ID_NOTE,
     );
     y += 34;
@@ -179,7 +195,7 @@ fn fill_combos(hwnd: HWND, current: &VoiceEffectSettings) {
         }
         if let (Some(values), 0) = (&current_values, selected) {
             selected = items.len();
-            items.push("Custom (no matching preset)".to_string());
+            items.push("Custom settings".to_string());
             choices.push(Some(values.clone()));
         }
         unsafe {
@@ -195,6 +211,68 @@ fn fill_combos(hwnd: HWND, current: &VoiceEffectSettings) {
         all_choices.push(choices);
     }
     CHOICES.with(|c| *c.borrow_mut() = all_choices);
+}
+
+/// Fills the sound effect combo and selects the preset `current` is.
+fn fill_sound_effects(hwnd: HWND, current: &VoiceEffectSettings) {
+    let mut items = vec![(Some("No effects".to_string()), VoiceEffectSettings::default(), true)];
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        items.extend(effect_presets::sound_effects(&db).into_iter().map(|p| (Some(p.name), p.settings, p.built_in)));
+    }
+    let selected = items.iter().position(|(_, s, _)| s == current).unwrap_or(items.len());
+    if selected == items.len() {
+        items.push((None, *current, true));
+    }
+    unsafe {
+        if let Ok(combo) = GetDlgItem(Some(hwnd), VE_ID_SOUND) {
+            let _ = SendMessageW(combo, CB_RESETCONTENT, None, None);
+            for (name, _, _) in &items {
+                let wide = framework::to_wide(name.as_deref().unwrap_or("Custom settings"));
+                let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+            }
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(selected)), None);
+        }
+    }
+    SOUND_EFFECTS.with(|c| *c.borrow_mut() = items);
+}
+
+/// The chosen item of the sound effect combo.
+fn chosen_sound_effect(hwnd: HWND) -> Option<(Option<String>, VoiceEffectSettings, bool)> {
+    let sel = unsafe { GetDlgItem(Some(hwnd), VE_ID_SOUND).map_or(-1, |c| SendMessageW(c, CB_GETCURSEL, None, None).0) };
+    usize::try_from(sel).ok().and_then(|i| SOUND_EFFECTS.with(|c| c.borrow().get(i).cloned()))
+}
+
+/// Sets every effect combo to `s`.
+fn apply(hwnd: HWND, s: VoiceEffectSettings) {
+    SEED.with(|c| c.set(s));
+    fill_combos(hwnd, &s);
+}
+
+fn remove_preset(hwnd: HWND) {
+    let Some((Some(name), settings, built_in)) = chosen_sound_effect(hwnd) else {
+        let _ = crate::show_message_box(hwnd, "Choose an imported sound effect preset to remove.", WINDOW_TITLE);
+        return;
+    };
+    if built_in {
+        let _ = crate::show_message_box(hwnd, &format!("{name} is built in and can't be removed."), WINDOW_TITLE);
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO};
+    let text = framework::to_wide(&format!("Remove the sound effect preset {name}? Voices using it keep its settings."));
+    let title = framework::to_wide(WINDOW_TITLE);
+    if unsafe { MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+        return;
+    }
+    let result = crate::preferences_db_for_dialogs().map_or_else(|| Err("the settings can't be opened".into()), |db| db.delete_sound_effect_preset(&name));
+    match result {
+        Ok(()) => {
+            fill_sound_effects(hwnd, &settings);
+            framework::focus_control(hwnd, VE_ID_SOUND);
+        }
+        Err(e) => {
+            let _ = crate::show_message_box(hwnd, &format!("Couldn't remove it: {e}"), WINDOW_TITLE);
+        }
+    }
 }
 
 /// The settings the combos stand at now.
@@ -246,7 +324,25 @@ unsafe extern "system" fn wndproc(
                 VE_ID_CLOSE_BTN => DONE.with(|c| c.set(true)),
                 VE_ID_OK_BTN => do_ok(hwnd),
                 // CBN_SELCHANGE on one of the effect combos
-                i if notify == 1 && (VE_ID_COMBO0..VE_ID_COMBO0 + 8).contains(&i) => preview(hwnd),
+                i if notify == 1 && (VE_ID_COMBO0..VE_ID_COMBO0 + 8).contains(&i) => {
+                    fill_sound_effects(hwnd, &chosen(hwnd));
+                    preview(hwnd);
+                }
+                VE_ID_SOUND if notify == 1 => {
+                    // "Custom" is what the effects already are.
+                    if let Some((Some(_), s, _)) = chosen_sound_effect(hwnd) {
+                        apply(hwnd, s);
+                        preview(hwnd);
+                    }
+                }
+                VE_ID_IMPORT => {
+                    if super::sound_pack_import::import_with_dialog(hwnd).is_some() {
+                        fill_combos(hwnd, &chosen(hwnd));
+                        fill_sound_effects(hwnd, &chosen(hwnd));
+                    }
+                    framework::focus_control(hwnd, VE_ID_SOUND);
+                }
+                VE_ID_REMOVE => remove_preset(hwnd),
                 _ => {}
             }
             windows::Win32::Foundation::LRESULT(0)

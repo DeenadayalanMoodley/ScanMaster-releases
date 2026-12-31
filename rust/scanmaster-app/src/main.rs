@@ -63,6 +63,7 @@ mod earcons;
 mod image_processing;
 mod page_viewer;
 mod effect_presets;
+mod sound_pack;
 mod ai_providers;
 mod api_keys;
 mod cloud_tts;
@@ -424,6 +425,7 @@ const ID_TOOLS_PREFERENCES: usize = 1513;
 const ID_TOOLS_AUTOCORRECT_ADD: usize = 1514;
 const ID_TOOLS_DETECT_SPEAKERS: usize = 1515;
 const ID_TOOLS_SPEAKER_VOICES: usize = 1516;
+const ID_TOOLS_IMPORT_SOUND_PACK: usize = 1517;
 const ID_TOOLS_CHECK_AI: usize = 1432;
 const ID_FILE_EXPORT_PDF: usize = 1433;
 
@@ -2516,6 +2518,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(tools_menu);
         append_str(tools_menu, ID_TOOLS_SCANNER_DIAGNOSTICS, "Scanner &Diagnostics…");
         append_str(tools_menu, ID_TOOLS_PLUGIN_MANAGER, "&Plugin Manager…");
+        append_str(tools_menu, ID_TOOLS_IMPORT_SOUND_PACK, "Import So&und Pack…");
         append_sep(tools_menu);
         append_str(tools_menu, ID_TOOLS_KEYBOARD_MANAGER, "&Keyboard Manager…");
         append_str(tools_menu, ID_TOOLS_PREFERENCES, "&Preferences…");
@@ -2861,6 +2864,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("tools.preferences", ID_TOOLS_PREFERENCES), ("tools.sort_lines", ID_TOOLS_SORT_LINES),
     ("tools.clips_insert", ID_TOOLS_CLIPS_INSERT), ("tools.clips_manage", ID_TOOLS_CLIPS_MANAGE),
     ("tools.ai_assistant", ID_TOOLS_AI_ASSISTANT), ("tools.plugin_manager", ID_TOOLS_PLUGIN_MANAGER),
+    ("tools.import_sound_pack", ID_TOOLS_IMPORT_SOUND_PACK),
     ("tools.detect_speakers", ID_TOOLS_DETECT_SPEAKERS), ("tools.speaker_voices", ID_TOOLS_SPEAKER_VOICES), ("tools.check_ai_description", ID_TOOLS_CHECK_AI),
 
     ("review.comment_insert", ID_REVIEW_INSERT_COMMENT), ("review.comment_next", ID_REVIEW_NEXT_COMMENT),
@@ -10259,6 +10263,9 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         }
         ID_TOOLS_AI_ASSISTANT => dialogs::ai_assistant::show_ai_assistant_dialog(hwnd),
         ID_TOOLS_PLUGIN_MANAGER => dialogs::plugin_manager::show_plugin_manager_dialog(hwnd),
+        ID_TOOLS_IMPORT_SOUND_PACK => {
+            dialogs::sound_pack_import::import_with_dialog(hwnd);
+        }
         ID_TOOLS_PREFERENCES => dialogs::preferences::show_preferences_dialog(hwnd),
         ID_SPEECH_SETTINGS => dialogs::speech_settings::show_speech_settings_dialog(hwnd),
 
