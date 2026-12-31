@@ -56,7 +56,7 @@ mod cli;
 mod check_ai;
 mod export_pdf;
 mod send_review;
-mod equation_trial;
+mod typeset_equations;
 mod math_speech;
 mod comment_feedback;
 mod earcons;
@@ -486,6 +486,7 @@ const ID_HELP_RELEASE_NOTES: usize = 1703;
 const ID_HELP_CHECK_UPDATES: usize = 1704;
 const ID_HELP_ABOUT: usize = 1705;
 const ID_HELP_REPORT_BUG: usize = 1706;
+const ID_HELP_NVDA_ADDON: usize = 1707;
 
 // Pages menu command ids.
 const ID_PAGES_NEXT: usize = 1800;
@@ -2610,6 +2611,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(help_menu, ID_HELP_RELEASE_NOTES, "&Release Notes…");
         append_str(help_menu, ID_HELP_CHECK_UPDATES, "&Check for updates…");
         append_str(help_menu, ID_HELP_REPORT_BUG, "Report a &Bug or Suggest a Feature…");
+        append_str(help_menu, ID_HELP_NVDA_ADDON, "Install the &NVDA Add-on for Equations…");
         append_sep(help_menu);
         append_str(help_menu, ID_HELP_ABOUT, "&About ScanMaster…");
 
@@ -2875,7 +2877,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("speech.find_next_quoted", ID_SPEECH_FIND_NEXT_QUOTED), ("speech.find_prev_quoted", ID_SPEECH_FIND_PREV_QUOTED),
 
     ("help.manual", ID_HELP_USER_MANUAL), ("help.keyboard", ID_HELP_KEYBOARD_SHORTCUTS),
-    ("help.release_notes", ID_HELP_RELEASE_NOTES), ("help.check_for_updates", ID_HELP_CHECK_UPDATES),
+    ("help.nvda_addon", ID_HELP_NVDA_ADDON), ("help.release_notes", ID_HELP_RELEASE_NOTES), ("help.check_for_updates", ID_HELP_CHECK_UPDATES),
     ("help.about", ID_HELP_ABOUT), ("help.quick_start", ID_HELP_QUICK_START), ("help.report_bug", ID_HELP_REPORT_BUG),
 
     ("navigate.heading_1_next", ID_PAGES_HEADING1_NEXT), ("navigate.heading_2_next", ID_PAGES_HEADING2_NEXT),
@@ -3424,6 +3426,7 @@ fn run_app(
     // silently reset speech rate/volume to defaults (0/100) regardless of
     // what the user had actually configured.
     speech_manager::load_speech_prefs();
+    typeset_equations::clean_up_stale();
     // Real gap fixed: this used to run only for a RichEdit first tab, so
     // with the (default) Qt editor no saved View setting - toolbars,
     // status bar, outline, styles pane, page view, browse mode, zoom - was
@@ -8085,11 +8088,16 @@ fn caret_feedback() {
             announce_for_screen_reader(said);
         }
         // Moving onto an equation says it as MathCAT speaks it.
-        // (In the typeset-equation trial the NVDA add-on says it, from a file; see equation_trial.)
-        if equation_trial::enabled() {
-            with_active_editor(|editor| equation_trial::update_wire(editor));
-        } else if let Some(spoken) = with_active_editor(|editor| math_speech::entered_equation(editor)).flatten() {
-            announce_for_screen_reader(spoken);
+        // With typeset equations the editor tells the NVDA add-on each move in an equation (a file); the add-on says
+        // it. Without the add-on the program says it as before.
+        let typeset = typeset_equations::enabled();
+        if typeset {
+            with_active_editor(|editor| typeset_equations::update_wire(editor));
+        }
+        if !(typeset && typeset_equations::addon_present()) {
+            if let Some(spoken) = with_active_editor(|editor| math_speech::entered_equation(editor)).flatten() {
+                announce_for_screen_reader(spoken);
+            }
         }
     }
     // Reaching a comment or a bookmark (or a line with one): its earcon, and
@@ -10220,6 +10228,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TOOLS_SCANNER_DIAGNOSTICS => dialogs::scanner_diagnostics::show_scanner_diagnostics_dialog(hwnd),
 
         ID_HELP_ABOUT => dialogs::about::show_about_dialog(hwnd),
+        ID_HELP_NVDA_ADDON => typeset_equations::offer_nvda_addon(hwnd),
         ID_HELP_REPORT_BUG => dialogs::bug_report::show_bug_report_dialog(hwnd),
         ID_FORMAT_FONT_DIALOG => dialogs::font::show_font_dialog(hwnd),
         ID_FORMAT_PARAGRAPH_DIALOG => dialogs::paragraph::show_paragraph_dialog(hwnd),
@@ -12824,6 +12833,7 @@ fn main_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                     }
                 }
                 dialogs::grammar::shutdown_language_tool_server();
+                typeset_equations::clean_up_at_exit();
                 request_quit();
                 LRESULT(0)
             }

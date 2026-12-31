@@ -18,7 +18,6 @@ import speech
 import ui
 from logHandler import log
 
-FILE_NAME = "nvda-equation.json"
 DELAY_MS = 120
 
 _SYMBOLS = {
@@ -146,15 +145,24 @@ def what_to_say(data, was_inside=None):
 	return [w for w in words if w]
 
 
-def _candidateFolders(appPath):
-	folders = []
-	if appPath:
-		here = os.path.dirname(appPath)
-		folders.extend([here, os.path.dirname(here)])
+def dataFolder(appPath):
+	"""The folder ScanMaster keeps its data in, as ScanMaster works it out: the folder above the program's own folder
+	when that is an installation (it holds tools, help or a ScanMaster.bat or the portable marker), else the program's
+	folder; for a portable copy that folder, for an installed one %LOCALAPPDATA%\\ScanMaster."""
+	here = os.path.dirname(appPath)
+	home = here
+	parent = os.path.dirname(here)
+	if parent and (
+		os.path.isdir(os.path.join(parent, "tools"))
+		or os.path.isdir(os.path.join(parent, "help"))
+		or os.path.isfile(os.path.join(parent, "ScanMaster.bat"))
+		or os.path.isfile(os.path.join(parent, "portable.marker"))
+	):
+		home = parent
+	if os.path.isfile(os.path.join(home, "portable.marker")):
+		return home
 	local = os.environ.get("LOCALAPPDATA")
-	if local:
-		folders.append(os.path.join(local, "ScanMaster"))
-	return folders
+	return os.path.join(local, "ScanMaster") if local else home
 
 
 class AppModule(appModuleHandler.AppModule):
@@ -163,10 +171,27 @@ class AppModule(appModuleHandler.AppModule):
 		self._seq = None
 		self._data = None
 		self._timer = None
+		self._folder = None
+		self._announce()
 
 	def terminate(self):
 		self._cancelTimer()
+		try:
+			if self._folder:
+				os.remove(os.path.join(self._folder, "nvda-addon-%d.json" % self.processID))
+		except OSError:
+			pass
 		super().terminate()
+
+	def _announce(self):
+		"""Tells this ScanMaster that the add-on is looking at it (so that it leaves equations to the add-on)."""
+		try:
+			self._folder = dataFolder(self.appPath)
+			os.makedirs(self._folder, exist_ok=True)
+			with open(os.path.join(self._folder, "nvda-addon-%d.json" % self.processID), "w", encoding="utf-8") as f:
+				json.dump({"pid": self.processID, "addon": "scanmasterEquations"}, f)
+		except Exception:
+			log.debugWarning("ScanMaster equations: cannot announce the add-on", exc_info=True)
 
 	def _cancelTimer(self):
 		if self._timer is not None:
@@ -177,26 +202,17 @@ class AppModule(appModuleHandler.AppModule):
 			self._timer = None
 
 	def _read(self):
-		"""The newest nvda-equation.json of this ScanMaster, as a dict, or None."""
-		best = None
-		for folder in _candidateFolders(getattr(self, "appPath", None)):
-			path = os.path.join(folder, FILE_NAME)
-			try:
-				stamp = os.path.getmtime(path)
-			except OSError:
-				continue
-			if best is None or stamp > best[0]:
-				best = (stamp, path)
-		if best is None:
+		"""This ScanMaster's equation file, as a dict, or None (each running ScanMaster has its own file)."""
+		if not self._folder:
 			return None
+		path = os.path.join(self._folder, "nvda-equation-%d.json" % self.processID)
 		try:
-			with open(best[1], "r", encoding="utf-8") as f:
+			with open(path, "r", encoding="utf-8") as f:
 				data = json.load(f)
 			if int(data.get("pid", 0)) != self.processID:
 				return None
 			return data
-		except Exception:
-			log.debugWarning("ScanMaster equations: cannot read the equation file", exc_info=True)
+		except (OSError, ValueError):
 			return None
 
 	def _speak(self, data):
@@ -216,6 +232,11 @@ class AppModule(appModuleHandler.AppModule):
 		self._seq = data.get("seq")
 		self._data = data
 		return data
+
+	def event_gainFocus(self, obj, nextHandler):
+		nextHandler()
+		if not self._folder or not os.path.isfile(os.path.join(self._folder, "nvda-addon-%d.json" % self.processID)):
+			self._announce()
 
 	def event_caret(self, obj, nextHandler):
 		# The editor wrote the file before this event; look now, so what NVDA says for the move can be replaced.

@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    Checks the typeset-equation trial in a scratch copy of dist\ScanMaster-equation-trial: the sample opens, the
-    caret goes over each equation as one thing, nvda-equation.json holds the equation under the caret (and nothing
-    when off it), the equation is drawn (a picture of the editor is saved), and a copy without the trial marker
-    writes no file. Posted messages to the copy's own windows only; nothing is heard.
+    Checks typeset equations in a scratch copy of a portable build (-Trial; scripts\build-equation-trial.ps1 makes one):
+    the sample opens, the caret goes over each equation, nvda-equation-<pid>.json holds the equation under the caret,
+    the equation is drawn (a picture of the editor is saved), the file is removed when the program closes, and with
+    SCANMASTER_TYPESET_EQUATIONS=0 no file is written. Posted messages to the copy's own windows only; nothing is heard.
 #>
 param([string]$Trial = 'D:\Projects\ScanMaster\dist\ScanMaster-equation-trial', [string]$ShotDir = "$env:TEMP\sm-eq-shots")
 $ErrorActionPreference = 'Stop'
@@ -27,10 +27,9 @@ public class Shot {
 '@ -ReferencedAssemblies System.Drawing
 New-Item -ItemType Directory $ShotDir -Force | Out-Null
 $script:dst = Join-Path $env:TEMP 'sm-eq-trial'
-function Prepare([bool]$marker) {
+function Prepare {
   if (Test-Path $script:dst) { Remove-Item $script:dst -Recurse -Force }
   Copy-Item $Trial $script:dst -Recurse
-  if (-not $marker) { Remove-Item "$script:dst\equation-trial.marker" }
   $script:work = Join-Path $script:dst 'work'; New-Item -ItemType Directory $script:work | Out-Null
   $script:file = Join-Path $script:work 'Sample equations.html'; Copy-Item "$Trial\Sample equations.html" $script:file
 }
@@ -39,7 +38,7 @@ function Key([int]$vk, [int]$ms = 60) {
   [TB]::PostMessage($script:editor, 0x0101, [IntPtr]$vk, [IntPtr]0xC0000001L) | Out-Null
   Start-Sleep -Milliseconds $ms
 }
-function Wire { $p = "$script:dst\nvda-equation.json"; if (Test-Path $p) { Get-Content $p -Raw | ConvertFrom-Json } else { $null } }
+function Wire { $p = "$script:dst\nvda-equation-$($script:proc.Id).json"; if (Test-Path $p) { Get-Content $p -Raw | ConvertFrom-Json } else { $null } }
 function Start-Trial {
   $p = Start-Process "$script:dst\app\ScanMaster.exe" -ArgumentList "`"$script:file`"" -PassThru
   $child = $null
@@ -53,7 +52,7 @@ function Start-Trial {
   if (-not $script:editor) { throw 'no editor window' }
 }
 try {
-  Prepare $true
+  Prepare
   Start-Trial
   # Walk right until the file names an equation.
   $found = 0; $names = @()
@@ -81,12 +80,20 @@ try {
   Save-As-To $out 0 | Out-Null
   $saved = if (Test-Path $out) { Get-Content $out -Raw } else { '' }
   Check 'the saved page has all four equations' ((([regex]::Matches($saved, 'data-math=|<math')).Count) -ge 4) "$(([regex]::Matches($saved, 'data-math=|<math')).Count)"
+  # Closing the program properly removes its file.
+  $file1 = "$script:dst\nvda-equation-$($script:proc.Id).json"
+  Check 'the file exists while the program runs' (Test-Path $file1)
+  [TB]::PostMessage($script:main, 0x0010, [IntPtr]0, [IntPtr]0) | Out-Null
+  for ($i = 0; $i -lt 100 -and -not $script:proc.HasExited; $i++) { Start-Sleep -Milliseconds 100 }
+  Check 'the program closed' $script:proc.HasExited
+  Check 'its equation file was removed at exit' (-not (Test-Path $file1))
 } finally { Stop-App }
-Prepare $false
+Prepare
+$env:SCANMASTER_TYPESET_EQUATIONS = '0'
 try {
   Start-Trial
   for ($i = 0; $i -lt 150; $i++) { Key 0x27 40 }
   Start-Sleep -Milliseconds 500
-  Check 'without the marker no equation file is written' (-not (Test-Path "$script:dst\nvda-equation.json"))
-} finally { Stop-App }
+  Check 'turned off, no equation file is written' (-not (Get-ChildItem $script:dst -Filter 'nvda-equation-*.json'))
+} finally { Remove-Item Env:\SCANMASTER_TYPESET_EQUATIONS; Stop-App }
 if ($script:failed) { Write-Host "$script:failed check(s) failed"; exit 1 } else { Write-Host 'all checks passed' }

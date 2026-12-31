@@ -5,6 +5,37 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.94.0] - 2026-12-31
+
+### Added
+- **Typeset equations in the editor, read by NVDA as Word does.** Each equation is drawn typeset (a real fraction bar, root sign,
+  raised powers) over its one-line text. With the new NVDA add-on **ScanMaster Equations**, Left and Right move a symbol at a time
+  through an equation and NVDA says each in maths terms (x, equals, minus, squared, start of root; "equation" on going in, "out of
+  equation" on leaving); Ctrl+Left and Ctrl+Right move a part at a time (a term, an operator, a bracket group) and carry on out of the
+  equation into the text; Shift and Ctrl+Shift select the same way; NVDA+Alt+M explores the equation with MathCAT and maths braille.
+  Without the add-on ScanMaster announces an equation itself, as before. The add-on is in the `addons` folder of the installer and the
+  portable zip; **Help > Install the NVDA Add-on for Equations** opens it for NVDA to install (only on that command). It needs NVDA
+  2024.1 or later (tested with 2026.3). JAWS and Narrator are not covered. The editor and the add-on talk through a small file in the
+  data folder per running program (`nvda-equation-<number>.json`, `nvda-addon-<number>.json`), removed at exit; several copies can run
+  at once. Set the environment variable `SCANMASTER_TYPESET_EQUATIONS` to `0` to turn the drawing off.
+
+### Fixed
+- **Ctrl+Left and Ctrl+Right no longer stop at the end of each line and on each blank line.** A line ending belongs to the word before it,
+  so the keys go from the last word of a line straight to the first word of the next (blank lines included); Ctrl+Shift selects the
+  same way. (Before, each line ending took an extra key press.)
+
+### Removed
+- The old NVDA add-on "ScanMaster Accessibility" 1.1.0 (for the old editor) is no longer mentioned or offered: it uses the same
+  application name as the new one, so only one can work. Remove it in NVDA's Manage add-ons if it is installed. NVDA+F7 no longer opens
+  the links list; use Ctrl+Shift+F7 (Insert > Hyperlinks List).
+
+### Not done
+- Parts and symbol names come from the equation's readable text, not its MathML structure. Maths braille is only shown while exploring.
+  The picture's caret and selection are placed by estimate. Typing inside an equation edits its text and not the picture. Two identical
+  equations side by side count as one.
+
+---
+
 ## [2.93.0] - 2026-12-31
 
 ### Added

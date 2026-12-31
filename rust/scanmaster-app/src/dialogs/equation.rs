@@ -275,6 +275,9 @@ fn insert(hwnd: HWND) {
             editor.set_selection(crate::editor_backend::SelectionRange { start, end });
         }
         editor.insert_math(&mathml, &text);
+        if crate::typeset_equations::enabled() {
+            crate::typeset_equations::refresh_pictures(editor);
+        }
         editor.mark_dirty();
     });
     // Said back, so it can be checked.

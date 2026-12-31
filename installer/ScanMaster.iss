@@ -430,6 +430,9 @@ Source: "{#DistDir}\app\*"; DestDir: "{app}\app"; Components: core; Flags: ignor
 ; The Rust app loads tools\dtwain\dtwain64u.dll for TWAIN scanners.
 Source: "{#DistDir}\tools\dtwain\dtwain64u.dll"; DestDir: "{app}\tools\dtwain"; Components: core; Flags: ignoreversion skipifsourcedoesntexist
 
+; --- NVDA add-on for typeset equations (Help > Install the NVDA Add-on for Equations opens it) ---
+Source: "{#DistDir}\addons\*"; DestDir: "{app}\addons"; Components: core; Flags: ignoreversion recursesubdirs createallsubdirs
+
 ; --- Help files ---
 Source: "{#DistDir}\help\*"; DestDir: "{app}\help"; Components: core\help; Flags: ignoreversion recursesubdirs createallsubdirs
 

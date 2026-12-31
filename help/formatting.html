@@ -47,6 +47,7 @@
 <li><a href="#equations">Equations (mathematics)</a><ul>
 <li><a href="#typing-an-equation">Typing an equation</a></li>
 <li><a href="#exploring-an-equation">Exploring an equation</a></li>
+<li><a href="#equations-on-the-page-and-nvda">Seeing equations, and the NVDA add-on</a></li>
 <li><a href="#where-equations-come-from-and-go">Where equations come from and go</a></li>
 </ul></li>
 <li><a href="#headers-and-footers">Headers and footers</a></li>
@@ -302,6 +303,36 @@ symbols. It is an ordinary tree, so your screen reader says each part, how deep 
 </ul>
 <p>(Before 2.52.0 the arrow keys went through the equation in the document itself. NVDA says the character at the cursor
 on every arrow key, and the cursor does not move while an equation is explored, so it said the same symbol each time.)</p>
+<h3 id="equations-on-the-page-and-nvda">Seeing equations, and the NVDA add-on</h3>
+<p>In the editor each equation is drawn typeset (a real fraction bar, root sign, raised powers) over its one-line
+text, so a sighted reader sees it as in Word. Your screen reader still gets the one-line text; the picture is
+only for the eyes.</p>
+<p>With NVDA the add-on <strong>ScanMaster Equations</strong> makes equations behave as they do in Word:</p>
+<ul>
+  <li><kbd>Left</kbd> and <kbd>Right</kbd> move a symbol at a time through the equation, and NVDA says each in maths
+      terms (&ldquo;x&rdquo;, &ldquo;equals&rdquo;, &ldquo;minus&rdquo;, &ldquo;squared&rdquo;, &ldquo;start of root&rdquo;),
+      with &ldquo;equation&rdquo; when you go in and &ldquo;out of equation&rdquo; when you leave.</li>
+  <li><kbd>Ctrl+Left</kbd> and <kbd>Ctrl+Right</kbd> move a part at a time (a term, an operator, a bracket group),
+      and carry on out of the equation into the text. <kbd>Shift</kbd> and <kbd>Ctrl+Shift</kbd> select the same way.</li>
+  <li><kbd>NVDA+Alt+M</kbd> on an equation opens it for exploring and maths braille, from MathCAT, as in Word.</li>
+</ul>
+<p>The parts and symbol names come from the equation&rsquo;s readable text, not from its MathML structure, so
+&ldquo;start of numerator&rdquo; and the like are worked out from the brackets. Maths braille is only shown
+while exploring with <kbd>NVDA+Alt+M</kbd>; on the arrow keys braille shows the one-line text. The typeset picture&rsquo;s
+cursor and selection are placed by estimate. Two identical equations next to each other count as one.</p>
+<p><strong>Installing it:</strong> choose <strong>Help &rsaquo; Install the NVDA Add-on for Equations…</strong> and answer
+Yes. NVDA asks whether to install it; answer Yes and restart NVDA. (Only when you choose that command does anything
+open; installing is NVDA&rsquo;s own question.) The file is also in the <code>addons</code> folder next to ScanMaster.</p>
+<p><strong>Old add-on:</strong> if you have the older add-on <strong>ScanMaster Accessibility</strong> (version 1.1.0, made
+for the old editor), remove it first in NVDA&rsquo;s <strong>Tools &rsaquo; Manage add-ons</strong>: both use the same name for
+ScanMaster, so only one can work. ScanMaster no longer offers it; <kbd>NVDA+F7</kbd> no longer opens the links
+list, use <kbd>Ctrl+Shift+F7</kbd> (Insert &rsaquo; Hyperlinks List).</p>
+<p>Without the add-on nothing changes for the worse: ScanMaster says an equation itself when the cursor
+enters it, as before. <strong>JAWS and Narrator</strong> are not covered by the add-on; they read the one-line text.
+Typeset equations can be turned off by setting the environment variable <code>SCANMASTER_TYPESET_EQUATIONS</code>
+to <code>0</code> before starting ScanMaster. The files ScanMaster and the add-on use to talk to each other
+(<code>nvda-equation-</code> and <code>nvda-addon-</code> with the program&rsquo;s number) are in ScanMaster&rsquo;s data folder
+and are removed when it closes.</p>
 <h3 id="where-equations-come-from-and-go">Where equations come from and go</h3>
 <ul>
   <li><strong>Word documents:</strong> equations made with Word's equation editor are brought in whole:
@@ -313,7 +344,7 @@ on every arrow key, and the cursor does not move while an equation is explored, 
       equations too.</li>
   <li><strong>In the editor</strong> an equation shows as one line of text, for example
       <code>x = (−b ± √(b² − 4ac))/(2a)</code>, which you can read character by character. When the cursor
-      moves onto an equation, your screen reader is told it as MathCAT speaks it, for example &ldquo;x is
+      moves onto an equation, your screen reader is told it as MathCAT speaks it (with the NVDA add-on, a symbol at a time as described above), for example &ldquo;x is
       equal to the fraction with numerator negative b plus or minus the square root of b squared minus 4 a
       c; and denominator 2 a&rdquo;.</li>
   <li><strong>Reading aloud</strong> (Read All, Read From Cursor) and <strong>Save as Audio</strong> speak
@@ -432,9 +463,7 @@ context menu (<kbd>Applications</kbd> key or <kbd>Shift+F10</kbd>), which starts
 <p><strong>Insert &rsaquo; Hyperlinks List</strong> (<kbd>Ctrl+Shift+F7</kbd>) lists every link in the
 document with its address. <kbd>Enter</kbd> goes to the link; the buttons open, edit or remove it.</p>
 <p>NVDA&rsquo;s own Elements List (<kbd>NVDA+F7</kbd>) only works in browse-mode documents, which the editor
-is not. The ScanMaster NVDA add-on (version 1.1.0 or later) makes <kbd>NVDA+F7</kbd> open this list in
-ScanMaster instead. The add-on is the file <code>scanMaster-1.1.0.nvda-addon</code> that comes with the
-release; open it to install it, then restart NVDA.</p>
+is not, so use <kbd>Ctrl+Shift+F7</kbd> here.</p>
 <p>Links are kept when you save as a Scan Master document (.smdx), Word, or a web page, and are read from
 Word documents and web pages.</p>
 

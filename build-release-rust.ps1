@@ -285,6 +285,15 @@ if (Test-Path $ShimSrc) {
 }
 
 # ---------------------------------------------------------------------------
+# 4c. The NVDA add-on for typeset equations, packed from nvda-addon\scanmaster-equations
+#     into addons\ (Help > Install the NVDA Add-on for Equations opens it).
+# ---------------------------------------------------------------------------
+$AddonDir = Join-Path $DistPath "addons"
+New-Item -ItemType Directory -Force -Path $AddonDir | Out-Null
+& (Join-Path $RepoRoot "scripts\build-nvda-equation-addon.ps1") -Out (Join-Path $AddonDir "ScanMaster-equations.nvda-addon")
+if (-not (Test-Path (Join-Path $AddonDir "ScanMaster-equations.nvda-addon"))) { throw "The NVDA add-on was not packed." }
+
+# ---------------------------------------------------------------------------
 # 5. Write or remove portable.marker to match -Portable - see that
 #    parameter's own doc comment for the real bug this fixes.
 # ---------------------------------------------------------------------------

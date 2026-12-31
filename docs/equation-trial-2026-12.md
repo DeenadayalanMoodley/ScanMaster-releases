@@ -1,32 +1,45 @@
-# Typeset equations and the NVDA add-on (trial, 2026-12-31)
+# Typeset equations and the NVDA add-on (2.94.0)
 
-Not released. Branch `equation-trial` (a separate worktree, `D:\Projects\ScanMaster-eqtrial`), so the 2.93.0 release tree is untouched.
-Everything is off unless `equation-trial.marker` is in the program's data folder (or `SCANMASTER_EQUATION_TRIAL=1`).
+Built as a trial on branch `equation-trial` (builds `dist\ScanMaster-equation-trial*`), released as 2.94.0, on by default.
+Set the environment variable `SCANMASTER_TYPESET_EQUATIONS=0` (or the setting `prefs.equation_typeset` to 0) to turn the drawing off.
 
 ## What it does
-- **Drawing.** `rust/scanmaster-app/src/equation_trial.rs` turns each equation's MathML into an SVG with `math_svg` (Cambria Math outlines) and
+- **Drawing.** `rust/scanmaster-app/src/typeset_equations.rs` turns each equation's MathML into an SVG with `math_svg` (Cambria Math outlines) and
   gives it to the shim (`smqh_editor_set_equation_picture`). The shim (`native/qt_host/src/qt_host.cpp`, class `EquationEdit`) draws it over the
-  equation's readable text after the normal paint: it covers the text's rectangle with the base colour (or the selection colour) and fills the glyph
-  path. Equations wrapped over two lines keep their readable text. Nothing in the text, the formats, the saving or the UI Automation text changes,
-  so the qwindows patch and NVDA's text reading are as before.
-- **Caret.** Once a picture exists, a `cursorPositionChanged` handler moves a caret that lands inside an equation to its start or end (the
-  direction of travel; the nearer end for a mouse click). Before any picture it returns at once.
-- **Wire.** When the equation under the caret (just before its first character) or the whole selected equation changes, the app writes
-  `nvda-equation.json` (`{"seq","pid","mathml"}`) in its data folder, atomically. Nothing is written when there is no equation involved.
-- **NVDA add-on.** `nvda-addon/scanmaster-equations` (appModule `scanmaster`): after a caret or focus event it waits 120 ms, reads the file (only
-  the one of its own process), and speaks the equation with `mathPres.speechProvider` (MathCAT) or says "Out of equation". NVDA+Alt+M calls
-  `mathPres.interactWithMathMl`, which is what NVDA's own command calls for Word. In the trial the app's own equation announcement is off.
+  equation's readable text after the normal paint (covers the text's rectangle with the base colour, fills the glyph path). The caret and selection
+  are drawn in the picture at the same fraction of its width as the position in the text (an estimate). Nothing in the text, the formats, saving or
+  the UI Automation text changes, so the qwindows patch and NVDA's text reading are as before.
+- **Movement.** No hop: Left/Right go a character of the readable text at a time. `SmqhEditor::equationKey` takes Ctrl(+Shift)+Left/Right only
+  when a picture exists and an equation is involved: inside an equation to the next/previous *part* (`equationParts`, a tokenizer on the text: digit runs,
+  letters or function names, runs of super/subscripts, brackets, other symbols), else to the end/start of the equation, and from outside the usual
+  word move that stops at the start/end of an equation it would pass.
+- **Line endings.** `SmqhEditor::wordKey` takes Ctrl(+Shift)+Left/Right everywhere: Qt's word move stops at the end of every non-empty line and on every
+  blank line; `wordTarget` passes over those stops (a line ending belongs to the word before it). Tests: `spike/word_move_test.cpp`, `spike/eq_nav_test.cpp`.
+- **The wire.** On every caret move in or at the edge of an equation (and once when it leaves) the **shim** writes `nvda-equation-<pid>.json` in the
+  data folder (QSaveFile), before NVDA's own UIA event: `seq, pid, unit (char|part), selecting, inside, caret, text, mathml, moved, movedFrom,
+  wasInside, grew, partStart, partEnd`. The data folder is the one ScanMaster uses (portable: next to `portable.marker`; installed:
+  `%LOCALAPPDATA%\ScanMaster`). One file per running program, removed at exit (`typeset_equations::clean_up_at_exit`); files a day old are removed at start.
+- **NVDA add-on.** `nvda-addon/scanmaster-equations` (appModule `scanmaster`, version 1.0.0, NVDA 2024.1 to 2026.3): finds the data folder the same way
+  ScanMaster does (`dataFolder`), writes `nvda-addon-<pid>.json` to tell the program it is there (the program then leaves equations to the add-on;
+  without it the program announces an equation itself, as in 2.93), reads the program's own file on each caret event, cancels NVDA's raw reading of the move and
+  speaks the symbol or part in maths terms, "Equation" on entering, "Out of equation" on leaving, "selected/unselected". NVDA+Alt+M calls
+  `mathPres.interactWithMathMl` with the MathML from the file.
+- **Shipping.** `build-release-rust.ps1` packs the add-on into `dist\...\addons\ScanMaster-equations.nvda-addon` (installer and portable zip both carry it).
+  Help > Install the NVDA Add-on for Equations asks, then opens the file (NVDA offers to install it); never opened otherwise.
+- **Old add-on.** "ScanMaster Accessibility" 1.1.0 (`nvda-addon/addon`, `buildVars.py`, `scanMaster-1.1.0.nvda-addon`, for the old RichEdit editor) uses the
+  same appModule name and was never shipped by the build scripts; help no longer offers it (it said NVDA+F7 opened the links list). Left in the tree as history.
 
 ## Facts checked in NVDA's source (master, 2026-12-31)
 Maths comes from `mathPres`: Word's through the UIA property `Word.MathML` read only by `NVDAObjects/UIA/wordDocument.py`; `script_interactWithMath`
 needs a review position with MathML or a navigator object with role MATH. There is no way to hand NVDA a MathML from a plain edit's text, hence the add-on.
-NVDA 2025.x and later ship MathCAT; older versions have it as an add-on that registers with the same `mathPres` providers.
+Add-on API: current 2027.2 dev, `BACK_COMPAT_TO` 2027.1; the latest release is 2026.3.3.
 
 ## Verified
-`scripts/equation-trial-e2e.ps1` (posted messages to a scratch copy; picture of the editor saved): the four sample equations are drawn typeset, the caret
-stops at each equation's start, the wire file names the equation and empties after it, the saved HTML still has all four, and a copy without the marker
-writes no file. The add-on's logic was run with stubbed NVDA modules. Nothing was heard through a screen reader.
+Key-event tests with the real shim (`eq_nav_test`, `word_move_test`), the add-on's logic with stubbed NVDA modules (`nvda-addon/tests`), and
+`scripts/equation-trial-e2e.ps1` in a scratch copy (posted messages; a picture of the editor is saved). Nothing was heard through a screen reader.
 
-## Not verified
-Real NVDA behaviour (speech, interrupting the character NVDA reads when it lands on the equation, NVDA+Alt+M, braille), Shift+selection painting,
-high-contrast/dark colours, very long documents (every caret move scans the equation ranges), that the qwindows/NVDA-verified editing is unchanged.
+## Not verified / limits
+Real NVDA behaviour (speech timing, whether the default reading of a move is fully replaced, NVDA+Alt+M, braille), JAWS and Narrator (not covered),
+parts and symbol names come from the readable text and not the MathML structure, maths braille only while exploring, Shift+selection painting,
+high-contrast/dark colours, very long documents (every caret move scans the equation ranges), identical adjacent equations merge, typing inside an
+equation edits its text and not the picture.

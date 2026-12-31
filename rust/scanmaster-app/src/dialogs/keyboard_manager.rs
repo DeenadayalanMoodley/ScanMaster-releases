@@ -280,6 +280,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("help.manual", "F1", "Help manual", "Help"),
     ("help.keyboard", "", "Keyboard shortcuts", "Help"),
     ("help.release_notes", "", "Release notes", "Help"),
+    ("help.nvda_addon", "", "Install the NVDA add-on for equations", "Help"),
     ("help.check_for_updates", "", "Check for updates", "Help"),
     ("help.about", "", "About", "Help"),
     // Additional menu items (no default chord; assignable in Keyboard Manager)
