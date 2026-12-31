@@ -19,7 +19,7 @@ Set the environment variable `SCANMASTER_TYPESET_EQUATIONS=0` (or the setting `p
   data folder (QSaveFile), before NVDA's own UIA event: `seq, pid, unit (char|part), selecting, inside, caret, text, mathml, moved, movedFrom,
   wasInside, grew, partStart, partEnd`. The data folder is the one ScanMaster uses (portable: next to `portable.marker`; installed:
   `%LOCALAPPDATA%\ScanMaster`). One file per running program, removed at exit (`typeset_equations::clean_up_at_exit`); files a day old are removed at start.
-- **NVDA add-on.** `nvda-addon/scanmaster-equations` (appModule `scanmaster`, version 1.0.0, NVDA 2024.1 to 2026.3): finds the data folder the same way
+- **NVDA add-on.** `nvda-addon/scanmaster-equations` (appModule `scanmaster`, version 1.0.0, minimumNVDAVersion 2026.1.0 (first 64-bit-only NVDA, add-on API BACK_COMPAT_TO 2026.1.0, Python 3.13), lastTestedNVDAVersion 2026.3.3 (the user's version; not run by us), Python only, no native code): finds the data folder the same way
   ScanMaster does (`dataFolder`), writes `nvda-addon-<pid>.json` to tell the program it is there (the program then leaves equations to the add-on;
   without it the program announces an equation itself, as in 2.93), reads the program's own file on each caret event, cancels NVDA's raw reading of the move and
   speaks the symbol or part in maths terms, "Equation" on entering, "Out of equation" on leaving, "selected/unselected". NVDA+Alt+M calls
@@ -32,7 +32,7 @@ Set the environment variable `SCANMASTER_TYPESET_EQUATIONS=0` (or the setting `p
 ## Facts checked in NVDA's source (master, 2026-12-31)
 Maths comes from `mathPres`: Word's through the UIA property `Word.MathML` read only by `NVDAObjects/UIA/wordDocument.py`; `script_interactWithMath`
 needs a review position with MathML or a navigator object with role MATH. There is no way to hand NVDA a MathML from a plain edit's text, hence the add-on.
-Add-on API: current 2027.2 dev, `BACK_COMPAT_TO` 2027.1; the latest release is 2026.3.3.
+Add-on API in 2026.3.3: `BACK_COMPAT_TO` 2026.1.0 (2026.1: Python 3.13 and 64-bit); manifest fields as in source/addonHandler; `mathPres.interactWithMathMl(mathMl, sourceObj=None)` unchanged for us.
 
 ## Verified
 Key-event tests with the real shim (`eq_nav_test`, `word_move_test`), the add-on's logic with stubbed NVDA modules (`nvda-addon/tests`), and

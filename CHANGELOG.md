@@ -15,7 +15,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
   equation into the text; Shift and Ctrl+Shift select the same way; NVDA+Alt+M explores the equation with MathCAT and maths braille.
   Without the add-on ScanMaster announces an equation itself, as before. The add-on is in the `addons` folder of the installer and the
   portable zip; **Help > Install the NVDA Add-on for Equations** opens it for NVDA to install (only on that command). It needs NVDA
-  2024.1 or later (tested with 2026.3). JAWS and Narrator are not covered. The editor and the add-on talk through a small file in the
+  2026.1 or later, which is 64-bit only (made for the 2026.3.3 add-on rules; it is marked as last tested on 2026.3.3, the version the user will try it on, but has not been run in a real NVDA yet). JAWS and Narrator are not covered. The editor and the add-on talk through a small file in the
   data folder per running program (`nvda-equation-<number>.json`, `nvda-addon-<number>.json`), removed at exit; several copies can run
   at once. Set the environment variable `SCANMASTER_TYPESET_EQUATIONS` to `0` to turn the drawing off.
 

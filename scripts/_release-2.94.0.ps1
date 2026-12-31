@@ -14,7 +14,7 @@ foreach ($t in 'word_move_test', 'eq_nav_test') {
   $out = & "$dir\$t.exe" 2>&1 | Out-String
   if ($out -notmatch '0 failed') { throw "$t failed: $out" }
 }
-foreach ($py in 'test_describe.py', 'test_flow.py') { python -I "nvda-addon\tests\$py"; if ($LASTEXITCODE) { throw "$py failed" } }
+foreach ($py in 'test_describe.py', 'test_flow.py', 'test_manifest.py') { python -I "nvda-addon\tests\$py"; if ($LASTEXITCODE) { throw "$py failed" } }
 $built = 'native\qt_host\build\ScanMaster.Editor.QtHost.dll'
 Push-Location rust
 cargo test -q --no-fail-fast *> "$env:TEMP\sm-2940-test.log"; $code = $LASTEXITCODE
