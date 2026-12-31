@@ -32,6 +32,7 @@ mod job_mailbox;
 mod library;
 mod menu_bar_check;
 mod speaker_detect;
+mod speaker_voices;
 mod barcodes;
 mod global_scan;
 mod photo_folder;
@@ -420,6 +421,7 @@ const ID_TOOLS_KEYBOARD_MANAGER: usize = 1512;
 const ID_TOOLS_PREFERENCES: usize = 1513;
 const ID_TOOLS_AUTOCORRECT_ADD: usize = 1514;
 const ID_TOOLS_DETECT_SPEAKERS: usize = 1515;
+const ID_TOOLS_SPEAKER_VOICES: usize = 1516;
 const ID_TOOLS_CHECK_AI: usize = 1432;
 const ID_FILE_EXPORT_PDF: usize = 1433;
 
@@ -2501,6 +2503,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(tools_menu, ID_TOOLS_AUTOCORRECT_ADD, "Add Autocorrect &Entry for Word…");
         append_str(tools_menu, ID_TOOLS_AI_ASSISTANT, "A&I Assistant…");
         append_str(tools_menu, ID_TOOLS_DETECT_SPEAKERS, "Detect Sp&eakers with AI…");
+        append_str(tools_menu, ID_TOOLS_SPEAKER_VOICES, "Speaker &Voice Report…");
         append_str(tools_menu, ID_TOOLS_CHECK_AI, "C&heck AI Description…");
         append_sep(tools_menu);
         append_str(tools_menu, ID_TOOLS_SORT_LINES, "S&ort Lines…");
@@ -2853,7 +2856,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("tools.preferences", ID_TOOLS_PREFERENCES), ("tools.sort_lines", ID_TOOLS_SORT_LINES),
     ("tools.clips_insert", ID_TOOLS_CLIPS_INSERT), ("tools.clips_manage", ID_TOOLS_CLIPS_MANAGE),
     ("tools.ai_assistant", ID_TOOLS_AI_ASSISTANT), ("tools.plugin_manager", ID_TOOLS_PLUGIN_MANAGER),
-    ("tools.detect_speakers", ID_TOOLS_DETECT_SPEAKERS), ("tools.check_ai_description", ID_TOOLS_CHECK_AI),
+    ("tools.detect_speakers", ID_TOOLS_DETECT_SPEAKERS), ("tools.speaker_voices", ID_TOOLS_SPEAKER_VOICES), ("tools.check_ai_description", ID_TOOLS_CHECK_AI),
 
     ("review.comment_insert", ID_REVIEW_INSERT_COMMENT), ("review.comment_next", ID_REVIEW_NEXT_COMMENT),
     ("review.comment_prev", ID_REVIEW_PREV_COMMENT), ("review.comment_list", ID_REVIEW_MANAGE_COMMENTS),
@@ -3556,6 +3559,7 @@ fn run_app(
                 || dialogs::sapi_voice::route_sapi_voice_is_dialog_message(&msg)
                 || dialogs::heading_lint::route_heading_lint_is_dialog_message(&msg)
                 || dialogs::equation_explorer::route_equation_explorer_is_dialog_message(&msg)
+                || dialogs::voice_report::route_voice_report_is_dialog_message(&msg)
                 || dialogs::accessibility_check::route_accessibility_is_dialog_message(&msg)
                 || dialogs::update::route_update_is_dialog_message(&msg)
                 || dialogs::language_packs::route_language_packs_is_dialog_message(&msg)
@@ -10208,6 +10212,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TOOLS_SORT_LINES => dialogs::sort_lines::show_sort_lines_dialog(hwnd),
         ID_TOOLS_CHECK_AI => check_ai::start(hwnd),
         ID_TOOLS_DETECT_SPEAKERS => dialogs::speaker_detect::show_detect_speakers_dialog(hwnd),
+        ID_TOOLS_SPEAKER_VOICES => dialogs::voice_report::show_voice_report(hwnd),
         ID_TOOLS_SCANNER_DIAGNOSTICS => dialogs::scanner_diagnostics::show_scanner_diagnostics_dialog(hwnd),
 
         ID_HELP_ABOUT => dialogs::about::show_about_dialog(hwnd),

@@ -90,6 +90,7 @@ pub mod bug_report;
 pub mod library;
 pub mod library_add;
 pub mod speaker_detect;
+pub mod voice_report;
 pub mod split_convert;
 pub mod styles;
 pub mod symbol;

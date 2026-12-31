@@ -26,6 +26,7 @@ use super::framework;
 use crate::editor_backend::SelectionRange;
 use crate::job_mailbox::{JobGate, Mailbox};
 use crate::speaker_detect::{self, Detection};
+use crate::speaker_voices::{self, EngineVoice};
 
 pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterSpeakerDetectDialogClass";
 const WINDOW_TITLE: &str = "Detect Speakers with AI";
@@ -44,17 +45,30 @@ const ID_SAME_LABEL: i32 = 7411;
 const ID_SAME: i32 = 7412;
 const ID_SUMMARY: i32 = 7413;
 const ID_APPLY: i32 = 7414;
+const ID_ACCENT_LABEL: i32 = 7415;
+const ID_ACCENT: i32 = 7416;
+const ID_VOICE_LABEL: i32 = 7417;
+const ID_VOICE: i32 = 7418;
+const ID_ASSIGN: i32 = 7419;
+const ID_NOTE: i32 = 7420;
+const ID_ASK_ACCENTS: i32 = 7421;
 const ID_CLOSE: i32 = 2;
 
 /// Setup and progress controls, and the review controls: one group is shown at a time.
-const SETUP_IDS: [i32; 6] = [ID_INFO, ID_SCOPE_LABEL, ID_SCOPE, ID_KEEP, ID_STATUS, ID_START];
-const REVIEW_IDS: [i32; 8] = [ID_LIST_LABEL, ID_LIST, ID_STYLE_LABEL, ID_STYLE, ID_SAME_LABEL, ID_SAME, ID_SUMMARY, ID_APPLY];
+const SETUP_IDS: [i32; 7] = [ID_INFO, ID_SCOPE_LABEL, ID_SCOPE, ID_KEEP, ID_ASK_ACCENTS, ID_STATUS, ID_START];
+const REVIEW_IDS: [i32; 14] = [
+    ID_LIST_LABEL, ID_LIST, ID_STYLE_LABEL, ID_STYLE, ID_SAME_LABEL, ID_SAME, ID_ACCENT_LABEL, ID_ACCENT, ID_VOICE_LABEL, ID_VOICE, ID_ASSIGN, ID_NOTE,
+    ID_SUMMARY, ID_APPLY,
+];
 
 const WM_PROGRESS: u32 = 0x80B4;
 const WM_DONE: u32 = 0x80B5;
 
 const NO_STYLE: &str = "No style (the narrator's voice)";
 const DIFFERENT: &str = "(a different character)";
+const NO_ACCENT: &str = "No accent (no voice is chosen)";
+const NO_VOICE: &str = "No voice (the narrator's voice)";
+const ENGINE_NOTE: &str = "Whether a voice reads another language's text with that language's accent depends on the engine: some voices read only their own language well. Text in the character's own language is read in that language by a voice of that language. A passage of another language inside a narrator's paragraph is not switched.";
 
 /// One run's result and numbering: a result from a run that was stopped and replaced is ignored.
 static JOB: JobGate = JobGate::new();
@@ -76,6 +90,18 @@ struct Review {
     document_length: i32,
     text_hash: u64,
     keep_existing: bool,
+    /// The language (tag) of each speaker's accent, parallel to `detection.speakers`; None = no accent.
+    accent: Vec<Option<String>>,
+    /// The voice (id) chosen for each speaker, parallel to `detection.speakers`.
+    voice: Vec<Option<String>>,
+    /// The voices of the engine in use, and its name.
+    voices: Vec<EngineVoice>,
+    engine: String,
+    /// The active speech profile (None when there is none) and the voice each style already has in it.
+    profile_id: Option<i64>,
+    profile_voices: HashMap<String, String>,
+    /// Whether to give the Speaker styles the chosen voices.
+    assign: bool,
 }
 
 thread_local! {
@@ -184,7 +210,7 @@ fn describe(hwnd: HWND) {
                 if selected { "The selection has no text.".to_string() } else { "The document has no text.".to_string() }
             } else {
                 format!(
-                    "{parts} part(s) of the text will be sent to {} ({}), which is asked who says each line of dialogue.",
+                    "{parts} part(s) of the text will be sent to {} ({}), which is asked who says each line of dialogue; with \"likely accent\" ticked, short pieces of the text around each character's name and some of their lines are sent too.",
                     c.provider_name, c.cfg.model
                 )
             };
@@ -244,7 +270,7 @@ fn ensure_dialog() -> HWND {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             530,
-            430,
+            585,
             OWNER.with(Cell::get),
             None,
             Some(instance),
@@ -267,8 +293,10 @@ fn ensure_dialog() -> HWND {
     framework::control(hwnd, instance, &combo_class, "", combo_style, 110, 108, 398, 120, ID_SCOPE);
     framework::control(hwnd, instance, &button_class, "&Leave text that already has a character style alone", framework::CHECKBOX_STYLE, 12, 142, 496, 20, ID_KEEP);
     framework::set_checked(item(hwnd, ID_KEEP), true);
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 176, 496, 60, ID_STATUS);
-    framework::control(hwnd, instance, &button_class, "&Detect Speakers", framework::DEFAULT_PUSHBUTTON_STYLE, 12, 352, 140, 26, ID_START);
+    framework::control(hwnd, instance, &button_class, "Also ask for each character's likely &accent (from what the text says)", framework::CHECKBOX_STYLE, 12, 166, 496, 20, ID_ASK_ACCENTS);
+    framework::set_checked(item(hwnd, ID_ASK_ACCENTS), true);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 200, 496, 60, ID_STATUS);
+    framework::control(hwnd, instance, &button_class, "&Detect Speakers", framework::DEFAULT_PUSHBUTTON_STYLE, 12, 500, 140, 26, ID_START);
 
     // Second screen: the characters found.
     framework::control(hwnd, instance, &static_class, "Characters &found:", 0, 12, 12, 300, 18, ID_LIST_LABEL);
@@ -277,10 +305,16 @@ fn ensure_dialog() -> HWND {
     framework::control(hwnd, instance, &combo_class, "", combo_style, 250, 192, 258, 200, ID_STYLE);
     framework::control(hwnd, instance, &static_class, "&Same character as:", 0, 12, 226, 230, 18, ID_SAME_LABEL);
     framework::control(hwnd, instance, &combo_class, "", combo_style, 250, 224, 258, 200, ID_SAME);
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 262, 496, 76, ID_SUMMARY);
-    framework::control(hwnd, instance, &button_class, "&Apply Styles", framework::PUSHBUTTON_STYLE, 12, 352, 140, 26, ID_APPLY);
+    framework::control(hwnd, instance, &static_class, "Accent or native &language:", 0, 12, 258, 230, 18, ID_ACCENT_LABEL);
+    framework::control(hwnd, instance, &combo_class, "", combo_style, 250, 256, 258, 240, ID_ACCENT);
+    framework::control(hwnd, instance, &static_class, "&Voice for this character:", 0, 12, 290, 230, 18, ID_VOICE_LABEL);
+    framework::control(hwnd, instance, &combo_class, "", combo_style, 250, 288, 258, 240, ID_VOICE);
+    framework::control(hwnd, instance, &button_class, "&Give the styles these voices in the active speech profile (a voice you already set is kept)", framework::CHECKBOX_STYLE, 12, 320, 496, 34, ID_ASSIGN);
+    framework::control(hwnd, instance, &static_class, ENGINE_NOTE, 0, 12, 358, 496, 62, ID_NOTE);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 424, 496, 70, ID_SUMMARY);
+    framework::control(hwnd, instance, &button_class, "&Apply", framework::PUSHBUTTON_STYLE, 12, 500, 140, 26, ID_APPLY);
 
-    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 408, 352, 100, 26, ID_CLOSE);
+    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 408, 500, 100, 26, ID_CLOSE);
     show_group(hwnd, &REVIEW_IDS, false);
     DIALOG.with(|c| c.set(Some(hwnd)));
     hwnd
@@ -296,6 +330,8 @@ fn start(hwnd: HWND) {
     };
     let selected_only = unsafe { SendMessageW(item(hwnd, ID_SCOPE), CB_GETCURSEL, None, None).0 } == 1;
     let keep = framework::is_checked(item(hwnd, ID_KEEP));
+    let ask_accents = framework::is_checked(item(hwnd, ID_ASK_ACCENTS));
+    ASKING_ACCENTS.with(|c| c.set(ask_accents));
     let Some((tab_id, text, base)) = scope_text(selected_only).filter(|(_, t, _)| !t.trim().is_empty()) else {
         return message(hwnd, if selected_only { "The selection has no text." } else { "The document has no text." });
     };
@@ -318,7 +354,7 @@ fn start(hwnd: HWND) {
         let post = |msg: u32| unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), msg, WPARAM(0), LPARAM(0));
         };
-        let result = speaker_detect::detect(&configured, &text, base, &cancel, &mut |done, total| {
+        let result = speaker_detect::detect(&configured, &text, base, &cancel, ask_accents, &mut |done, total| {
             PROGRESS_DONE.store(done, Ordering::SeqCst);
             PROGRESS_TOTAL.store(total, Ordering::SeqCst);
             post(WM_PROGRESS);
@@ -331,6 +367,8 @@ fn start(hwnd: HWND) {
 thread_local! {
     /// Whether "leave styled text alone" was ticked when the run started.
     static KEEP: Cell<bool> = const { Cell::new(true) };
+    /// Whether this run also asks about accents.
+    static ASKING_ACCENTS: Cell<bool> = const { Cell::new(true) };
 }
 
 fn on_done(hwnd: HWND) {
@@ -382,6 +420,12 @@ fn show_review(hwnd: HWND, detection: Detection, tab_id: u64, document_length: i
         }
     }
     let count = detection.speakers.len();
+    // The engine in use and its voices, and what the active profile already gives each style.
+    let engine = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_engine")).filter(|e| !e.is_empty()).unwrap_or_else(|| "sapi5".to_string());
+    let voices = speaker_voices::engine_voices(&engine);
+    let (profile_id, profile_voices) = profile_voices_now();
+    let accent: Vec<Option<String>> = detection.speakers.iter().map(|s| detection.accents.get(&s.name).map(|a| a.language.clone())).collect();
+    let voice = suggested_voices(&accent, &voices, &profile_voices);
     REVIEW.with(|r| {
         *r.borrow_mut() = Some(Review {
             detection,
@@ -392,8 +436,16 @@ fn show_review(hwnd: HWND, detection: Detection, tab_id: u64, document_length: i
             document_length,
             text_hash,
             keep_existing: KEEP.with(Cell::get),
+            accent,
+            voice,
+            voices,
+            engine,
+            profile_id,
+            profile_voices,
+            assign: true,
         });
     });
+    framework::set_checked(item(hwnd, ID_ASSIGN), true);
     show_group(hwnd, &SETUP_IDS, false);
     show_group(hwnd, &REVIEW_IDS, true);
     set_default(hwnd, ID_APPLY);
@@ -412,7 +464,72 @@ fn list_entry(review: &Review, i: usize) -> String {
         (None, Some(style)) => style.clone(),
         (None, None) => "no style".to_string(),
     };
-    format!("{}, {lines}, {what}", speaker.name)
+    let mut entry = format!("{}, {lines}, {what}", speaker.name);
+    if review.same_as[i].is_none() {
+        if let Some(tag) = &review.accent[i] {
+            entry.push_str(&format!(", accent {}", speaker_detect::language_name(tag)));
+        }
+        match review.voice[i].as_ref().and_then(|id| review.voices.iter().find(|v| &v.id == id)) {
+            Some(v) => entry.push_str(&format!(", voice {}", v.name)),
+            None if review.accent[i].is_some() => entry.push_str(", no voice for that language"),
+            None => {}
+        }
+        if let (Some(style), Some(_)) = (&review.style[i], &review.voice[i]) {
+            if let Some(own) = review.profile_voices.get(style).filter(|v| !v.is_empty()) {
+                entry.push_str(&format!(" (the style keeps its voice {})", voice_name(review, own)));
+            }
+        }
+    }
+    entry
+}
+
+fn voice_name(review: &Review, id: &str) -> String {
+    review.voices.iter().find(|v| v.id == id).map_or_else(|| id.to_string(), |v| v.name.clone())
+}
+
+/// The active speech profile and the voice each of its styles already has.
+fn profile_voices_now() -> (Option<i64>, HashMap<String, String>) {
+    let Some(db) = crate::preferences_db_for_dialogs() else { return (None, HashMap::new()) };
+    let Some(profile) = db.get_active_speech_profile().ok().flatten() else { return (None, HashMap::new()) };
+    let voices = db.get_element_speech_styles(profile.id).unwrap_or_default().into_iter().filter(|s| !s.voice_id.is_empty()).map(|s| (s.element, s.voice_id)).collect();
+    (Some(profile.id), voices)
+}
+
+/// A voice for each speaker's accent, different from each other and from the voices the profile already gives its styles.
+fn suggested_voices(accent: &[Option<String>], voices: &[EngineVoice], profile_voices: &HashMap<String, String>) -> Vec<Option<String>> {
+    let taken: Vec<String> = profile_voices.values().cloned().collect();
+    speaker_voices::suggest_voices(accent, voices, &taken)
+}
+
+/// What giving the styles their voices would do: the voices to give, and the styles that keep a voice already set.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct VoicePlan {
+    give: Vec<(String, String)>,
+    kept: Vec<(String, String)>,
+}
+
+fn voice_plan(review: &Review) -> VoicePlan {
+    let mut plan = VoicePlan::default();
+    if !review.assign {
+        return plan;
+    }
+    let styles = final_styles(review);
+    for (i, style) in styles.iter().enumerate() {
+        // A character that is the same as another takes that one's style and voice.
+        let (Some(style), None, Some(voice)) = (style, review.same_as[i], &review.voice[i]) else { continue };
+        if plan.give.iter().any(|(s, _)| s == style) || plan.kept.iter().any(|(s, _)| s == style) {
+            continue;
+        }
+        match review.profile_voices.get(style).filter(|v| !v.is_empty()) {
+            Some(own) => {
+                if own != voice {
+                    plan.kept.push((style.clone(), own.clone()));
+                }
+            }
+            None => plan.give.push((style.clone(), voice.clone())),
+        }
+    }
+    plan
 }
 
 fn fill_list(hwnd: HWND, select: usize) {
@@ -466,7 +583,97 @@ fn on_list_selected(hwnd: HWND) {
             SendMessageW(same_box, CB_SETCURSEL, Some(WPARAM(chosen)), None);
         }
         framework::set_enabled(hwnd, ID_STYLE, review.same_as[i].is_none());
+        fill_accent_and_voice(hwnd, review, i);
     });
+}
+
+/// The voices in the voice list for speaker `i`: those of the accent's language first, then the others.
+fn voice_choices(review: &Review, i: usize) -> Vec<usize> {
+    let mut first: Vec<usize> = Vec::new();
+    if let Some(tag) = &review.accent[i] {
+        for v in speaker_voices::voices_of_language(&review.voices, tag) {
+            if let Some(at) = review.voices.iter().position(|x| x.id == v.id) {
+                first.push(at);
+            }
+        }
+    }
+    let rest = (0..review.voices.len()).filter(|k| !first.contains(k));
+    first.iter().copied().chain(rest.collect::<Vec<_>>()).collect()
+}
+
+fn fill_accent_and_voice(hwnd: HWND, review: &Review, i: usize) {
+    let accent_box = item(hwnd, ID_ACCENT);
+    let voice_box = item(hwnd, ID_VOICE);
+    let add = |combo: HWND, label: &str| unsafe {
+        let w = framework::to_wide(label);
+        SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
+    };
+    unsafe {
+        SendMessageW(accent_box, CB_RESETCONTENT, None, None);
+        SendMessageW(voice_box, CB_RESETCONTENT, None, None);
+    }
+    add(accent_box, NO_ACCENT);
+    for (_, name) in speaker_detect::LANGUAGES {
+        add(accent_box, name);
+    }
+    let accent_at = review.accent[i]
+        .as_ref()
+        .and_then(|tag| {
+            let p = scanmaster_core::voice_language::primary(tag);
+            speaker_detect::LANGUAGES.iter().position(|(c, _)| *c == p)
+        })
+        .map_or(0, |p| p + 1);
+    add(voice_box, NO_VOICE);
+    let choices = voice_choices(review, i);
+    for k in &choices {
+        let v = &review.voices[*k];
+        if v.tag.is_empty() {
+            add(voice_box, &v.name);
+        } else {
+            add(voice_box, &format!("{} ({})", v.name, speaker_detect::language_name(&v.tag)));
+        }
+    }
+    let voice_at = review.voice[i].as_ref().and_then(|id| choices.iter().position(|k| &review.voices[*k].id == id)).map_or(0, |p| p + 1);
+    unsafe {
+        SendMessageW(accent_box, CB_SETCURSEL, Some(WPARAM(accent_at)), None);
+        SendMessageW(voice_box, CB_SETCURSEL, Some(WPARAM(voice_at)), None);
+    }
+    let usable = review.same_as[i].is_none() && !review.voices.is_empty();
+    framework::set_enabled(hwnd, ID_ACCENT, review.same_as[i].is_none());
+    framework::set_enabled(hwnd, ID_VOICE, usable);
+    framework::set_enabled(hwnd, ID_ASSIGN, !review.voices.is_empty());
+}
+
+fn on_accent_changed(hwnd: HWND) {
+    let i = selected(hwnd);
+    let pick = unsafe { SendMessageW(item(hwnd, ID_ACCENT), CB_GETCURSEL, None, None).0 }.max(0) as usize;
+    REVIEW.with(|r| {
+        if let Some(review) = r.borrow_mut().as_mut() {
+            if i < review.accent.len() {
+                review.accent[i] = pick.checked_sub(1).and_then(|p| speaker_detect::LANGUAGES.get(p)).map(|(c, _)| (*c).to_string());
+                // A new accent gets a fresh suggestion: a voice of that language not given to the others.
+                let mut taken: Vec<String> = review.profile_voices.values().cloned().collect();
+                taken.extend(review.voice.iter().enumerate().filter(|(j, _)| *j != i).filter_map(|(_, v)| v.clone()));
+                review.voice[i] = speaker_voices::suggest_voices(&[review.accent[i].clone()], &review.voices, &taken).remove(0);
+            }
+        }
+    });
+    fill_list(hwnd, i);
+    on_list_selected(hwnd);
+}
+
+fn on_voice_changed(hwnd: HWND) {
+    let i = selected(hwnd);
+    let pick = unsafe { SendMessageW(item(hwnd, ID_VOICE), CB_GETCURSEL, None, None).0 }.max(0) as usize;
+    REVIEW.with(|r| {
+        if let Some(review) = r.borrow_mut().as_mut() {
+            if i < review.voice.len() {
+                let choices = voice_choices(review, i);
+                review.voice[i] = pick.checked_sub(1).and_then(|p| choices.get(p)).map(|k| review.voices[*k].id.clone());
+            }
+        }
+    });
+    fill_list(hwnd, i);
 }
 
 fn on_style_changed(hwnd: HWND) {
@@ -552,6 +759,19 @@ fn update_summary(hwnd: HWND) {
             s.push_str(" You stopped it before the end: the rest was not read.");
         }
         s.push_str(" One Undo takes all the styles off again.");
+        let vp = voice_plan(review);
+        if review.assign && !review.voices.is_empty() {
+            s.push_str(&format!(" {} style(s) will be given a voice in the active speech profile", vp.give.len()));
+            if !vp.kept.is_empty() {
+                s.push_str(&format!("; {} keep a voice you already set", vp.kept.len()));
+            }
+            s.push('.');
+        } else if review.voices.is_empty() {
+            s.push_str(" The engine in use does not say which language its voices speak, so no voices are chosen; give each style its voice in Speech Settings.");
+        }
+        if let Some(e) = &review.detection.accent_error {
+            s.push_str(&format!(" The accents could not all be asked for: {e}"));
+        }
         Some(s)
     });
     if let Some(text) = text {
@@ -560,7 +780,7 @@ fn update_summary(hwnd: HWND) {
 }
 
 /// Puts the styles on the document. Returns what to tell the user.
-fn apply(hwnd: HWND) -> Result<String, String> {
+fn apply(hwnd: HWND) -> Result<(String, bool), String> {
     let Some(review) = REVIEW.with(|r| r.borrow_mut().take()) else { return Err("There is nothing to apply.".into()) };
     // Make sure the document is the one the speakers were found in, and unchanged.
     match fingerprint(review.tab_id) {
@@ -604,6 +824,9 @@ fn apply(hwnd: HWND) -> Result<String, String> {
     }
     let used: std::collections::BTreeSet<&String> = styles.iter().flatten().collect();
     let _ = hwnd;
+    let voices_note = give_voices(&review);
+    remember_session(&review, &styles);
+    let gave_voices = review.assign && !review.voices.is_empty();
     let mut s = format!("Styled {applied} line(s) in {} speaker style(s).", used.len());
     if confirmed < spans.len() {
         s.push_str(&format!(" Only {confirmed} of {} could be confirmed in the document afterwards: check it.", spans.len()));
@@ -611,15 +834,101 @@ fn apply(hwnd: HWND) -> Result<String, String> {
     if skipped > 0 {
         s.push_str(&format!(" {skipped} line(s) that already had a character style were left alone."));
     }
-    s.push_str(" Give each style its own voice in Speech Settings. One Undo (Ctrl+Z) takes all the styles off again.");
-    Ok(s)
+    if !voices_note.is_empty() {
+        s.push(' ');
+        s.push_str(&voices_note);
+    } else {
+        s.push_str(" Give each style its own voice in Speech Settings.");
+    }
+    s.push_str(" One Undo (Ctrl+Z) takes the styles off again (it does not change the voices).");
+    Ok((s, gave_voices))
+}
+
+/// Gives the styles the chosen voices in the active speech profile (never over a voice already set). What to tell the user.
+fn give_voices(review: &Review) -> String {
+    if !review.assign || review.voices.is_empty() {
+        return String::new();
+    }
+    let plan = voice_plan(review);
+    let Some(db) = crate::preferences_db_for_dialogs() else { return "There is no speech profile to give voices to.".to_string() };
+    // A fresh installation may have no speech profile yet: make "Default" from the settings in use (as Speech Settings does).
+    let profile = match review.profile_id {
+        Some(id) => id,
+        None => {
+            let p = crate::preferences_db::SpeechProfile {
+                id: 0,
+                name: "Default".to_string(),
+                engine: db.get_setting("prefs.speech_engine").filter(|e| !e.is_empty()).unwrap_or_else(|| "sapi5".to_string()),
+                voice: db.get_setting("prefs.speech_voice").unwrap_or_default(),
+                rate: db.get_setting_int("prefs.speech_rate", 0),
+                volume: db.get_setting_int("prefs.speech_volume", 100),
+                is_active: true,
+                output_device_id: None,
+                pan: 0.0,
+                effects: Default::default(),
+            };
+            match db.upsert_speech_profile(&p).and_then(|_| db.get_active_speech_profile()) {
+                Ok(Some(made)) => made.id,
+                _ => return "There is no speech profile to give voices to.".to_string(),
+            }
+        }
+    };
+    let mut done = Vec::new();
+    for (style, voice) in &plan.give {
+        let now = db.get_element_speech_style(profile, style).ok().flatten();
+        let (rate, volume, pitch, pan, effects, before, after) = match &now {
+            Some(s) => (s.rate, s.volume, s.pitch, s.pan, s.effects, s.pause_before_ms, s.pause_after_ms),
+            None => (0, 100, 0, 0.0, Default::default(), 0, 0),
+        };
+        if db.upsert_element_speech_style(profile, style, voice, rate, volume, pitch, pan, &effects, before, after).is_ok() {
+            done.push(format!("{style}: {}", voice_name(review, voice)));
+        }
+    }
+    scanmaster_core::logging::log_info("Speakers", &format!("voices given in profile {profile}: {}", done.join("; ")));
+    let mut s = if done.is_empty() { "No voices were given.".to_string() } else { format!("Gave voices in the active speech profile ({}).", done.join("; ")) };
+    if !plan.kept.is_empty() {
+        s.push_str(&format!(" Kept the voice you had set for {}.", plan.kept.iter().map(|(st, v)| format!("{st} ({})", voice_name(review, v))).collect::<Vec<_>>().join(", ")));
+    }
+    s
+}
+
+/// What this session knows about each style the characters went into, for the voice report (never saved).
+fn remember_session(review: &Review, styles: &[Option<String>]) {
+    let mut by_style: Vec<(String, speaker_voices::Known)> = Vec::new();
+    for (i, style) in styles.iter().enumerate() {
+        let Some(style) = style else { continue };
+        let name = review.detection.speakers[i].name.clone();
+        let at = match by_style.iter().position(|(s, _)| s == style) {
+            Some(p) => p,
+            None => {
+                by_style.push((style.clone(), speaker_voices::Known::default()));
+                by_style.len() - 1
+            }
+        };
+        let known = &mut by_style[at].1;
+        known.characters.push(name.clone());
+        if review.same_as[i].is_none() {
+            known.accent = review.accent[i].as_ref().map(|tag| {
+                let evidence = review.detection.accents.get(&name).filter(|a| scanmaster_core::voice_language::primary(&a.language) == scanmaster_core::voice_language::primary(tag)).map_or_else(|| "chosen by you".to_string(), |a| a.evidence.clone());
+                (tag.clone(), evidence)
+            });
+        }
+    }
+    speaker_voices::remember(by_style);
 }
 
 fn on_apply(hwnd: HWND) {
     match apply(hwnd) {
-        Ok(summary) => {
+        Ok((summary, offer_report)) => {
             framework::hide_dialog(hwnd);
-            let _ = crate::show_message_box(OWNER.with(Cell::get).unwrap_or(hwnd), &summary, WINDOW_TITLE);
+            let owner = OWNER.with(Cell::get).unwrap_or(hwnd);
+            if offer_report {
+                if ask_report(owner, &summary) {
+                    super::voice_report::show_voice_report(owner);
+                }
+            } else {
+                let _ = crate::show_message_box(owner, &summary, WINDOW_TITLE);
+            }
         }
         Err(e) => {
             let _ = crate::show_message_box(hwnd, &e, WINDOW_TITLE);
@@ -629,6 +938,14 @@ fn on_apply(hwnd: HWND) {
             }
         }
     }
+}
+
+/// The summary, and whether to open the voice report now.
+fn ask_report(owner: HWND, summary: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO};
+    let t = framework::to_wide(&format!("{summary}\n\nShow the speaker voice report now?"));
+    let title = framework::to_wide(WINDOW_TITLE);
+    unsafe { MessageBoxW(Some(owner), PCWSTR(t.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONQUESTION) == IDYES }
 }
 
 fn close(hwnd: HWND) {
@@ -667,6 +984,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ID_LIST if notify == SELCHANGE => on_list_selected(hwnd),
                 ID_STYLE if notify == SELCHANGE => on_style_changed(hwnd),
                 ID_SAME if notify == SELCHANGE => on_same_changed(hwnd),
+                ID_ACCENT if notify == SELCHANGE => on_accent_changed(hwnd),
+                ID_VOICE if notify == SELCHANGE => on_voice_changed(hwnd),
+                ID_ASSIGN => {
+                    REVIEW.with(|r| {
+                        if let Some(review) = r.borrow_mut().as_mut() {
+                            review.assign = framework::is_checked(item(hwnd, ID_ASSIGN));
+                        }
+                    });
+                    update_summary(hwnd);
+                }
                 ID_KEEP => {
                     // The tick decides which lines are left alone: keep the count in step.
                     REVIEW.with(|r| {
@@ -681,7 +1008,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_PROGRESS => {
             let (done, total) = (PROGRESS_DONE.load(Ordering::SeqCst), PROGRESS_TOTAL.load(Ordering::SeqCst));
-            set(hwnd, ID_STATUS, &format!("Read {done} of {total} part(s) of the text…"));
+            if done >= total && total > 0 && ASKING_ACCENTS.with(Cell::get) {
+                set(hwnd, ID_STATUS, "Asking about each character's likely accent…");
+            } else {
+                set(hwnd, ID_STATUS, &format!("Read {done} of {total} part(s) of the text…"));
+            }
             LRESULT(0)
         }
         WM_DONE => {
@@ -717,6 +1048,13 @@ mod tests {
             document_length: 100,
             text_hash: 0,
             keep_existing,
+            accent: vec![None; 3],
+            voice: vec![None; 3],
+            voices: Vec::new(),
+            engine: "test".into(),
+            profile_id: None,
+            profile_voices: HashMap::new(),
+            assign: true,
         }
     }
 
@@ -773,6 +1111,85 @@ mod tests {
         assert_eq!(list_entry(&r, 1), "Ben, 1 line, no style");
         r.same_as[2] = Some(0);
         assert_eq!(list_entry(&r, 2), "Bea, 1 line, same as Anna");
+    }
+
+    fn with_voices(mut r: Review) -> Review {
+        r.voices = [("nele", "de-DE"), ("hans", "de-DE"), ("coralie", "fr-FR"), ("maeve", "en-GB")]
+            .iter()
+            .map(|(id, tag)| EngineVoice { id: (*id).into(), name: id.to_string(), tag: (*tag).into() })
+            .collect();
+        r.accent = vec![Some("de".into()), Some("fr".into()), None];
+        r.voice = suggested_voices(&r.accent, &r.voices, &r.profile_voices);
+        r
+    }
+
+    #[test]
+    fn each_accent_gets_a_voice_of_its_language_and_no_accent_gets_none() {
+        let r = with_voices(review(true));
+        assert_eq!(r.voice, vec![Some("nele".to_string()), Some("coralie".to_string()), None]);
+        let plan = voice_plan(&r);
+        assert_eq!(plan.give, vec![("Speaker 1".to_string(), "nele".to_string()), ("Speaker 2".to_string(), "coralie".to_string())]);
+        assert!(plan.kept.is_empty());
+    }
+
+    #[test]
+    fn a_voice_already_set_for_a_style_is_never_replaced() {
+        let mut r = with_voices(review(true));
+        r.profile_voices.insert("Speaker 1".into(), "maeve".into());
+        // The voice the profile already uses is not suggested again for another character.
+        r.voice = suggested_voices(&r.accent, &r.voices, &r.profile_voices);
+        let plan = voice_plan(&r);
+        assert_eq!(plan.give, vec![("Speaker 2".to_string(), "coralie".to_string())]);
+        assert_eq!(plan.kept, vec![("Speaker 1".to_string(), "maeve".to_string())]);
+        assert!(list_entry(&r, 0).contains("keeps its voice maeve"), "{}", list_entry(&r, 0));
+        // The same voice already set is not even reported as kept.
+        r.profile_voices.insert("Speaker 1".into(), r.voice[0].clone().unwrap());
+        assert!(voice_plan(&r).kept.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_given_when_the_box_is_not_ticked_and_a_twin_follows_its_original() {
+        let mut r = with_voices(review(true));
+        r.assign = false;
+        assert_eq!(voice_plan(&r), VoicePlan::default());
+        r.assign = true;
+        // Ben is the same character as Anna: one style, Anna's voice, nothing for Ben.
+        r.same_as[1] = Some(0);
+        let plan = voice_plan(&r);
+        assert_eq!(plan.give, vec![("Speaker 1".to_string(), "nele".to_string())]);
+    }
+
+    #[test]
+    fn the_list_says_the_accent_and_voice_or_that_there_is_no_voice_for_the_language() {
+        let mut r = with_voices(review(true));
+        assert_eq!(list_entry(&r, 0), "Anna, 2 lines, Speaker 1, accent German, voice nele");
+        r.accent[2] = Some("sw".into());
+        r.voice[2] = None;
+        assert_eq!(list_entry(&r, 2), "Bea, 1 line, Speaker 3, accent Swahili, no voice for that language");
+        assert!(!list_entry(&review(true), 0).contains("accent"));
+    }
+
+    #[test]
+    fn the_voices_listed_for_a_character_start_with_those_of_its_accent() {
+        let r = with_voices(review(true));
+        let names: Vec<&str> = voice_choices(&r, 1).iter().map(|k| r.voices[*k].name.as_str()).collect();
+        assert_eq!(names, vec!["coralie", "nele", "hans", "maeve"]);
+        let none: Vec<&str> = voice_choices(&r, 2).iter().map(|k| r.voices[*k].name.as_str()).collect();
+        assert_eq!(none, vec!["nele", "hans", "coralie", "maeve"]);
+    }
+
+    #[test]
+    fn what_the_session_keeps_for_the_report_is_by_style_and_never_in_the_document() {
+        let mut r = with_voices(review(true));
+        r.detection.accents.insert("Anna".into(), speaker_detect::Accent { language: "de".into(), evidence: "the German banker".into() });
+        r.same_as[1] = Some(0);
+        let styles = final_styles(&r);
+        remember_session(&r, &styles);
+        let known = speaker_voices::recall();
+        assert_eq!(known["Speaker 1"].characters, vec!["Anna".to_string(), "Ben".to_string()]);
+        assert_eq!(known["Speaker 1"].accent, Some(("de".to_string(), "the German banker".to_string())));
+        assert_eq!(known["Speaker 3"].characters, vec!["Bea".to_string()]);
+        assert_eq!(known["Speaker 3"].accent, None);
     }
 
     #[test]

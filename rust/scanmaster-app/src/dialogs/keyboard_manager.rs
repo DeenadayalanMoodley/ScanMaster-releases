@@ -269,6 +269,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("tools.preferences", "", "Preferences", "Tools"),
     ("tools.sort_lines", "", "Sort lines", "Tools"),
     ("tools.detect_speakers", "", "Detect speakers with AI", "Tools"),
+    ("tools.speaker_voices", "", "Speaker voice report", "Tools"),
     ("tools.check_ai_description", "", "Check AI description", "Tools"),
     // Review
     ("review.comment_insert", "Ctrl+Alt+M", "Insert comment", "Review"),

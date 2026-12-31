@@ -75,6 +75,7 @@ pub(crate) const DIALOG_HELP: &[(&str, &str, &str)] = &[
     ("ScanMasterScanDialogClass", "scanning_ocr", "scan-a-paper-document"),
     ("ScanMasterScannerDiagnosticsDialogClass", "troubleshooting", "the-scanner-is-not-found"),
     ("ScanMasterSortLinesDialogClass", "formatting", ""),
+    ("ScanMasterVoiceReportDialogClass", "ai_features", "speaker-voice-report"),
     ("ScanMasterSpeakerDetectDialogClass", "ai_features", "detect-speakers-tools-detect-speakers-with-ai"),
     ("ScanMasterSpeechSettingsDialogClass", "speech_navigation", "choose-a-voice-speed-and-volume"),
     ("ScanMasterSpellCheckDialogClass", "formatting", "check-your-spelling-grammar-and-word-choice"),

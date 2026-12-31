@@ -32,6 +32,10 @@ pub(crate) struct Detection {
     pub failed_parts: usize,
     /// Stopped by the user before the end of the text.
     pub stopped: bool,
+    /// Each character's likely accent, where the text gave evidence (by the character's name).
+    pub accents: HashMap<String, Accent>,
+    /// Why the accent question could not be answered, if it could not.
+    pub accent_error: Option<String>,
 }
 
 /// The name used for dialogue whose speaker the model could not work out.
@@ -561,6 +565,240 @@ pub(crate) fn default_styles(speakers: &[SpeakerInfo]) -> Vec<Option<String>> {
         .collect()
 }
 
+// ---- Each character's likely accent -------------------------------------------------------------------
+
+/// What the text says about where a character comes from: the language (as its two or three letter code) and
+/// the evidence for it, in the model's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Accent {
+    pub language: String,
+    pub evidence: String,
+}
+
+/// The instructions for the accent question. The model is told to answer "none" without clear evidence, and
+/// to give the evidence, so a guess from a name alone is not passed on as a fact.
+pub(crate) const ACCENT_PROMPT: &str = "You help to choose voices for the characters of a story that is read aloud. For each character listed, decide from the text given whether the text says or clearly shows that the character speaks with the accent of another language, or has another native language than the language the story is written in: for example that the character is German, a French speaker, or speaks with a Scottish or Indian accent, or that their speech is mixed with words of another language.\n\
+Use only what the text says: a nationality, a place they come from, an accent that is described, speech written with another language's words. A name alone is NOT evidence. If the text gives no clear evidence, the language is \"none\".\n\
+Give the language as its two letter code (de, fr, es, it, hi, ja, ...), and the evidence as a few words quoted or paraphrased from the text. For an English-language accent such as Scottish or Irish use en-GB or en-IE, and for American en-US; use \"none\" for the story's own language when there is no other accent.\n\
+Answer with JSON only: {\"characters\":[{\"name\":\"Name\",\"language\":\"de\",\"evidence\":\"described as the German banker\"}]}. Include every character listed.";
+
+/// How many characters are asked about in one request.
+const ACCENT_BATCH: usize = 6;
+/// How much of the text goes in about each character.
+const ACCENT_SNIPPETS: usize = 4;
+const ACCENT_SNIPPET_CHARS: usize = 360;
+
+/// The language codes the page offers, with their names; also what the model's words are turned back into.
+pub(crate) const LANGUAGES: &[(&str, &str)] = &[
+    ("ar", "Arabic"), ("bg", "Bulgarian"), ("zh", "Chinese"), ("cs", "Czech"), ("da", "Danish"), ("nl", "Dutch"), ("en", "English"),
+    ("fi", "Finnish"), ("fr", "French"), ("de", "German"), ("el", "Greek"), ("he", "Hebrew"), ("hi", "Hindi"), ("hu", "Hungarian"),
+    ("id", "Indonesian"), ("it", "Italian"), ("ja", "Japanese"), ("ko", "Korean"), ("no", "Norwegian"), ("fa", "Persian"), ("pl", "Polish"),
+    ("pt", "Portuguese"), ("ro", "Romanian"), ("ru", "Russian"), ("sk", "Slovak"), ("es", "Spanish"), ("sw", "Swahili"), ("sv", "Swedish"),
+    ("ta", "Tamil"), ("th", "Thai"), ("tr", "Turkish"), ("uk", "Ukrainian"), ("ur", "Urdu"), ("vi", "Vietnamese"), ("zu", "Zulu"),
+];
+
+/// The name of a language code (`de-DE` is German), or the code itself.
+pub(crate) fn language_name(tag: &str) -> String {
+    let primary = scanmaster_core::voice_language::primary(tag);
+    LANGUAGES.iter().find(|(c, _)| *c == primary).map_or_else(|| tag.to_string(), |(_, n)| (*n).to_string())
+}
+
+/// A language the model named (a code such as `de` or `en-GB`, or its English name) as a tag; `None` for "none",
+/// "unknown" and the like.
+fn language_of(word: &str) -> Option<String> {
+    let w = word.trim().trim_matches('"').to_lowercase();
+    if w.is_empty() || matches!(w.as_str(), "none" | "unknown" | "n/a" | "null" | "no accent" | "no" | "same" | "native" | "neutral" | "-") {
+        return None;
+    }
+    if let Some((code, _)) = LANGUAGES.iter().find(|(c, n)| *c == w || n.to_lowercase() == w) {
+        return Some((*code).to_string());
+    }
+    // A tag such as en-GB, de_DE: letters, a dash, letters.
+    let mut parts = w.split(['-', '_']);
+    let first = parts.next()?;
+    let ok_first = (2..=3).contains(&first.len()) && first.chars().all(|c| c.is_ascii_lowercase());
+    let rest_ok = parts.all(|p| (2..=4).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphabetic()));
+    if ok_first && rest_ok && LANGUAGES.iter().any(|(c, _)| *c == scanmaster_core::voice_language::primary(&w)) {
+        let mut tag = w.replace('_', "-");
+        if let Some(i) = tag.find('-') {
+            let (head, region) = tag.split_at(i + 1);
+            tag = format!("{head}{}", region.to_uppercase());
+        }
+        return Some(tag);
+    }
+    None
+}
+
+/// The accents in the model's reply, by the character's name. A character with no language, or with no
+/// evidence given for it, is left out: nothing is guessed.
+pub(crate) fn accents_from_reply(reply: &str) -> HashMap<String, Accent> {
+    let json = crate::ocr_proofreader::extract_json(reply);
+    let list = match serde_json::from_str::<serde_json::Value>(&json) {
+        Ok(value) => value.get("characters").or_else(|| value.get("speakers")).and_then(|v| v.as_array()).cloned().or_else(|| value.as_array().cloned()).unwrap_or_default(),
+        // Models sometimes break the JSON (two strings where one belongs): read the objects field by field.
+        Err(_) => objects_loosely(&json),
+    };
+    let mut out = HashMap::new();
+    for item in list {
+        let name = ["name", "character", "speaker"].iter().find_map(|k| item.get(*k).and_then(|v| v.as_str())).map(|s| s.trim().to_string());
+        let language = ["language", "accent", "native_language", "lang"].iter().find_map(|k| item.get(*k).and_then(|v| v.as_str())).and_then(language_of);
+        let evidence = ["evidence", "reason", "why"].iter().find_map(|k| item.get(*k).and_then(|v| v.as_str())).map(|s| s.trim().to_string()).unwrap_or_default();
+        // A model that gives a language but says in the evidence that there is no accent has answered "none".
+        let denies = ["no accent", "no evidence", "no clear", "not described", "not stated", "standard english", "no mention", "nothing in the text"].iter().any(|d| evidence.to_lowercase().contains(d));
+        let none_like = denies || matches!(evidence.to_lowercase().trim_matches('.'), "" | "none" | "no evidence" | "unknown" | "n/a" | "no clear evidence" | "not stated" | "not specified");
+        if let (Some(name), Some(language)) = (name, language) {
+            if !none_like && evidence.chars().count() >= 3 {
+                out.insert(name, Accent { language, evidence });
+            }
+        }
+    }
+    out
+}
+
+/// The `{...}` objects in `text`, each read for its first string value of every key, however broken the rest of the JSON is.
+fn objects_loosely(text: &str) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for chunk in text.split('{').skip(1) {
+        let body = chunk.split('}').next().unwrap_or("");
+        let mut map = serde_json::Map::new();
+        let mut rest = body;
+        while let Some(q) = rest.find('"') {
+            let after = &rest[q + 1..];
+            let Some(end) = after.find('"') else { break };
+            let key = &after[..end];
+            let tail = after[end + 1..].trim_start();
+            if let Some(value) = tail.strip_prefix(':') {
+                let value = value.trim_start();
+                if let Some(v) = value.strip_prefix('"') {
+                    let close = v.find('"').unwrap_or(v.len());
+                    map.entry(key.to_string()).or_insert_with(|| serde_json::Value::String(v[..close].to_string()));
+                    rest = &v[(close + 1).min(v.len())..];
+                    continue;
+                }
+            }
+            rest = &after[end + 1..];
+        }
+        if !map.is_empty() {
+            out.push(serde_json::Value::Object(map));
+        }
+    }
+    out
+}
+
+/// The part of `text` between UTF-16 positions `from` and `to` (counted from the start of `text`).
+fn utf16_slice(text: &str, from: usize, to: usize) -> String {
+    let mut pos = 0;
+    let mut out = String::new();
+    for c in text.chars() {
+        let w = c.len_utf16();
+        if pos >= from && pos + w <= to {
+            out.push(c);
+        }
+        pos += w;
+        if pos >= to {
+            break;
+        }
+    }
+    out
+}
+
+/// A shortened stretch of `text` around byte offset `at`, cut at word boundaries.
+fn around(text: &str, at: usize, max_chars: usize) -> String {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let centre = chars.iter().position(|(i, _)| *i >= at).unwrap_or(0);
+    let from = centre.saturating_sub(max_chars / 2);
+    let to = (centre + max_chars / 2).min(chars.len());
+    let s: String = chars[from..to].iter().map(|(_, c)| *c).collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}{}{}", if from > 0 { "..." } else { "" }, s, if to < chars.len() { "..." } else { "" })
+}
+
+/// What is sent about one character: the places in the text where the name occurs (first ones, then spread
+/// out), and some of their own lines.
+pub(crate) fn character_notes(text: &str, base: i32, name: &str, lines: &[SpokenLine]) -> (Vec<String>, Vec<String>) {
+    let mut spots: Vec<usize> = Vec::new();
+    let needles: Vec<&str> = std::iter::once(name).chain(name.split_whitespace().filter(|w| w.chars().count() > 2 && name.split_whitespace().count() > 1)).collect();
+    for needle in needles {
+        for (i, _) in text.match_indices(needle) {
+            if !spots.iter().any(|s| s.abs_diff(i) < ACCENT_SNIPPET_CHARS) {
+                spots.push(i);
+            }
+        }
+    }
+    spots.sort_unstable();
+    let picked: Vec<usize> = if spots.len() <= ACCENT_SNIPPETS {
+        spots
+    } else {
+        // The first two, then spread over the rest.
+        let rest = &spots[2..];
+        let step = rest.len() as f64 / (ACCENT_SNIPPETS - 2) as f64;
+        let mut v = vec![spots[0], spots[1]];
+        v.extend((0..ACCENT_SNIPPETS - 2).map(|k| rest[((k as f64 + 0.5) * step) as usize % rest.len()]));
+        v
+    };
+    let snippets = picked.into_iter().map(|at| around(text, at, ACCENT_SNIPPET_CHARS)).collect();
+    let quotes = lines
+        .iter()
+        .filter(|l| l.speaker == name)
+        .take(3)
+        .map(|l| utf16_slice(text, (l.start - base).max(0) as usize, (l.end - base).max(0) as usize))
+        .filter(|q| !q.trim().is_empty())
+        .collect();
+    (snippets, quotes)
+}
+
+/// The request for a group of characters.
+fn accent_request(text: &str, base: i32, names: &[&SpeakerInfo], lines: &[SpokenLine]) -> String {
+    let mut out = String::from("Characters:\n");
+    for who in names {
+        let (snippets, quotes) = character_notes(text, base, &who.name, lines);
+        out.push_str(&format!("\n### {}\n", who.name));
+        for s in snippets {
+            out.push_str(&format!("Text: {s}\n"));
+        }
+        for q in quotes {
+            out.push_str(&format!("{} says: \"{}\"\n", who.name, q.split_whitespace().collect::<Vec<_>>().join(" ")));
+        }
+    }
+    out
+}
+
+/// Asks the model for each character's likely accent. Best effort: a request that fails leaves its characters
+/// with no accent (and the error is returned with what was found).
+pub(crate) fn detect_accents(
+    cfg: &crate::ai_describe::Configured,
+    text: &str,
+    base: i32,
+    detection: &Detection,
+    cancel: &AtomicBool,
+) -> (HashMap<String, Accent>, Option<String>) {
+    let Some(provider) = crate::ai_providers::get(&cfg.provider_key) else { return (HashMap::new(), Some("The AI provider is not recognised.".into())) };
+    let named: Vec<&SpeakerInfo> = detection.speakers.iter().filter(|s| s.name != UNKNOWN).collect();
+    let mut found = HashMap::new();
+    let mut error = None;
+    for group in named.chunks(ACCENT_BATCH) {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let req = scanmaster_core::ai::AiCompletionRequest {
+            system_prompt: ACCENT_PROMPT.to_string(),
+            user_prompt: accent_request(text, base, group, &detection.lines),
+            temperature: 0.0,
+            max_tokens: 2048,
+        };
+        match complete_with_retries(|| provider.complete(&req, &cfg.cfg), cancel) {
+            Ok(reply) => {
+                scanmaster_core::logging::log_info("Speakers", &format!("accent answer: {}", reply.chars().take(600).collect::<String>().replace('\n', " ")));
+                let wanted: Vec<&str> = group.iter().map(|s| s.name.as_str()).collect();
+                // Only the characters asked about, by the names given.
+                found.extend(accents_from_reply(&reply).into_iter().filter(|(n, _)| wanted.contains(&n.as_str())));
+            }
+            Err(e) => error = Some(explain_failure(e)),
+        }
+    }
+    (found, error)
+}
+
 /// Reads `text` (the whole document, or the selection starting at UTF-16 position `base`) with the model.
 /// `progress(done, total)` is told before each passage; `cancel` stops it after the passage in hand.
 pub(crate) fn detect(
@@ -568,6 +806,7 @@ pub(crate) fn detect(
     text: &str,
     base: i32,
     cancel: &AtomicBool,
+    ask_accents: bool,
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Detection, String> {
     let provider = crate::ai_providers::get(&cfg.provider_key).ok_or("The AI provider is not recognised.")?;
@@ -647,7 +886,13 @@ pub(crate) fn detect(
     progress(total, total);
     merge_aliases(&mut lines);
     let speakers = speakers_of(&lines);
-    Ok(Detection { lines, speakers, not_found, failed_parts: failed, stopped })
+    let mut detection = Detection { lines, speakers, not_found, failed_parts: failed, stopped, accents: HashMap::new(), accent_error: None };
+    if !stopped && ask_accents {
+        let (accents, error) = detect_accents(cfg, text, base, &detection, cancel);
+        detection.accents = accents;
+        detection.accent_error = error;
+    }
+    Ok(detection)
 }
 
 #[cfg(test)]
@@ -926,7 +1171,7 @@ Joseph finally turned. \u{201C}Sit down, both of you. Supper is ready.\u{201D}\n
             vision: false,
         };
         let cancel = AtomicBool::new(false);
-        let found = detect(&cfg, story, 0, &cancel, &mut |_, _| {}).expect("the model answered");
+        let found = detect(&cfg, story, 0, &cancel, false, &mut |_, _| {}).expect("the model answered");
         for l in &found.lines {
             let words: Vec<u16> = story.encode_utf16().collect();
             println!("{:>10}: {}", l.speaker, String::from_utf16_lossy(&words[l.start as usize..l.end as usize]));
@@ -942,5 +1187,132 @@ Joseph finally turned. \u{201C}Sit down, both of you. Supper is ready.\u{201D}\n
         assert!(said_by("mara", "The bus broke down"), "Mara says 'The bus broke down'");
         assert!(said_by("daniel", "You always have a story"), "Daniel says 'You always have a story'");
         assert!(found.speakers.len() >= 3, "three characters: {:?}", found.speakers);
+    }
+}
+
+#[cfg(test)]
+mod accent_tests {
+    use super::*;
+
+    #[test]
+    fn a_language_with_evidence_is_kept_and_the_rest_is_not() {
+        let reply = "```json\n{\"characters\":[\
+            {\"name\":\"Hans Meier\",\"language\":\"de\",\"evidence\":\"described as the German banker\"},\
+            {\"name\":\"Anna\",\"language\":\"none\",\"evidence\":\"\"},\
+            {\"name\":\"Pierre\",\"language\":\"French\",\"evidence\":\"says 'mon ami' and comes from Lyon\"},\
+            {\"name\":\"Gunther\",\"language\":\"de\",\"evidence\":\"\"},\
+            {\"name\":\"Mac\",\"language\":\"en_gb\",\"evidence\":\"a thick Scottish burr\"},\
+            {\"name\":\"Zed\",\"language\":\"klingon\",\"evidence\":\"speaks it\"},\
+            {\"name\":\"Ola\",\"language\":\"sv\",\"evidence\":\"none\"}]}\n```";
+        let got = accents_from_reply(reply);
+        assert_eq!(got["Hans Meier"], Accent { language: "de".into(), evidence: "described as the German banker".into() });
+        assert_eq!(got["Pierre"].language, "fr");
+        assert_eq!(got["Mac"].language, "en-GB");
+        for none in ["Anna", "Gunther", "Zed", "Ola"] {
+            assert!(!got.contains_key(none), "{none} has no usable accent");
+        }
+    }
+
+    #[test]
+    fn broken_json_with_two_strings_for_the_evidence_is_still_read() {
+        let reply = "```json\n{\n \"characters\": [\n {\n \"name\": \"Hans Meier\",\n \"language\": \"de\",\n \"evidence\": \"German banker\", \"heavy German accent\"\n },\n {\n \"name\": \"Anna\",\n \"language\": \"none\",\n \"evidence\": \"\"\n }\n ]\n}\n```";
+        let got = accents_from_reply(reply);
+        assert_eq!(got["Hans Meier"], Accent { language: "de".into(), evidence: "German banker".into() });
+        assert!(!got.contains_key("Anna"));
+    }
+
+    #[test]
+    fn a_language_whose_evidence_says_there_is_no_accent_is_dropped() {
+        let reply = r#"{"characters":[{"name":"Anna","language":"en","evidence":"no accent described; speaks standard English"},{"name":"Hans","language":"de","evidence":"the German banker"}]}"#;
+        let got = accents_from_reply(reply);
+        assert!(!got.contains_key("Anna") && got.contains_key("Hans"), "{got:?}");
+    }
+
+    #[test]
+    fn other_shapes_of_answer_and_nonsense() {
+        assert_eq!(accents_from_reply("[{\"character\":\"A\",\"accent\":\"Spanish\",\"reason\":\"from Madrid\"}]")["A"].language, "es");
+        assert!(accents_from_reply("I cannot tell").is_empty());
+        assert!(accents_from_reply("{\"characters\":[]}").is_empty());
+    }
+
+    #[test]
+    fn what_is_sent_about_a_character_is_the_text_around_the_name_and_their_own_lines() {
+        let text = "Intro. Hans Meier, the German banker, came in. \"Guten Tag,\" he said. Later Hans Meier left. ".repeat(3);
+        let say = "\"Guten Tag,\"";
+        let start = text.find(say).unwrap();
+        let (u16_start, u16_end) = (text[..start].encode_utf16().count() as i32, text[..start + say.len()].encode_utf16().count() as i32);
+        let lines = vec![SpokenLine { start: u16_start, end: u16_end, speaker: "Hans Meier".into() }, SpokenLine { start: 0, end: 5, speaker: "Anna".into() }];
+        let (snippets, quotes) = character_notes(&text, 0, "Hans Meier", &lines);
+        assert!(!snippets.is_empty() && snippets.len() <= ACCENT_SNIPPETS);
+        assert!(snippets.iter().all(|s| s.contains("Hans Meier") || s.contains("German banker")));
+        assert_eq!(quotes, vec!["\"Guten Tag,\"".to_string()]);
+        let request = accent_request(&text, 0, &[&SpeakerInfo { name: "Hans Meier".into(), lines: 1 }], &lines);
+        assert!(request.contains("### Hans Meier") && request.contains("German banker") && request.contains("Hans Meier says: \"\"Guten Tag,\"\""));
+    }
+
+    /// Live check of the accent question against a local Ollama model
+    /// (`cargo test -p scanmaster-app live_accents -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "needs a local Ollama (set SCANMASTER_TEST_OLLAMA_MODEL, default qwen3.5:latest)"]
+    fn live_accents_in_a_short_story() {
+        let story = "Anna ran the little bakery on the corner, and on Mondays the German banker Hans Meier came in for his bread.\n\
+\"Good morning, Hans,\" said Anna. \"The usual?\"\n\
+\"Ja, the usual, please,\" said Hans in his heavy German accent. \"Und a little cake for my wife.\"\n\
+Pierre, the baker's apprentice, grinned from the back room. \"Mon ami, the cake is for me!\" he called, in the soft accent of his native Lyon.\n\
+\"Be quiet, Pierre,\" said Anna. \"Here you are, Hans.\"\n\
+Old Tom, who had lived on the corner all his life, only nodded. \"Fine weather,\" he said.\n";
+        let model = std::env::var("SCANMASTER_TEST_OLLAMA_MODEL").unwrap_or_else(|_| "qwen3.5:latest".to_string());
+        let cfg = crate::ai_describe::Configured {
+            provider_key: "ollama".to_string(),
+            provider_name: "Ollama".to_string(),
+            cfg: scanmaster_core::ai::AiProviderConfig { api_key: None, base_url: Some("http://localhost:11434".to_string()), model },
+            vision: false,
+        };
+        let cancel = AtomicBool::new(false);
+        let found = detect(&cfg, story, 0, &cancel, true, &mut |_, _| {}).expect("the model answered");
+        println!("speakers: {:?}\naccents: {:?}\nerror: {:?}", found.speakers, found.accents, found.accent_error);
+        let accent = |who: &str| found.accents.iter().find(|(n, _)| n.to_lowercase().contains(who)).map(|(_, a)| a.language.clone());
+        assert_eq!(accent("hans").as_deref(), Some("de"), "the German banker");
+        assert_eq!(accent("pierre").as_deref(), Some("fr"), "native of Lyon");
+        assert_eq!(accent("anna"), None, "nothing in the text gives Anna an accent");
+        assert_eq!(accent("tom"), None, "nothing in the text gives Tom an accent");
+    }
+
+    /// The accent stage alone, with the speakers given (`live_accent_stage`).
+    #[test]
+    #[ignore = "needs a local Ollama"]
+    fn live_accent_stage() {
+        let story = "Anna ran the little bakery on the corner, and on Mondays the German banker Hans Meier came in for his bread.\n\
+\"Good morning, Hans,\" said Anna. \"The usual?\"\n\
+\"Ja, the usual, please,\" said Hans in his heavy German accent.\n\
+Pierre, the baker's apprentice, grinned from the back room. \"Mon ami, the cake is for me!\" he called, in the soft accent of his native Lyon.\n\
+Old Tom, who had lived on the corner all his life, only nodded. \"Fine weather,\" he said.\n";
+        let at = |s: &str| story.find(s).map(|b| story[..b].encode_utf16().count() as i32).unwrap();
+        let line = |w: &str, who: &str| SpokenLine { start: at(w), end: at(w) + w.encode_utf16().count() as i32, speaker: who.to_string() };
+        let lines = vec![line("\"Good morning, Hans,\"", "Anna"), line("\"Ja, the usual, please,\"", "Hans Meier"), line("\"Mon ami, the cake is for me!\"", "Pierre"), line("\"Fine weather,\"", "Old Tom")];
+        let detection = Detection { speakers: speakers_of(&lines), lines, ..Default::default() };
+        let model = std::env::var("SCANMASTER_TEST_OLLAMA_MODEL").unwrap_or_else(|_| "qwen3.5:latest".to_string());
+        let cfg = crate::ai_describe::Configured {
+            provider_key: "ollama".to_string(),
+            provider_name: "Ollama".to_string(),
+            cfg: scanmaster_core::ai::AiProviderConfig { api_key: None, base_url: Some("http://localhost:11434".to_string()), model },
+            vision: false,
+        };
+        let started = std::time::Instant::now();
+        let (accents, error) = detect_accents(&cfg, story, 0, &detection, &AtomicBool::new(false));
+        println!("took {:?}\naccents: {accents:?}\nerror: {error:?}", started.elapsed());
+        assert_eq!(accents.get("Hans Meier").map(|a| a.language.as_str()), Some("de"));
+        assert_eq!(accents.get("Pierre").map(|a| a.language.as_str()), Some("fr"));
+        assert!(!accents.contains_key("Anna") && !accents.contains_key("Old Tom"), "{accents:?}");
+    }
+
+    #[test]
+    fn language_names_come_from_codes() {
+        assert_eq!(language_name("de-DE"), "German");
+        assert_eq!(language_name("nb"), "Norwegian");
+        assert_eq!(language_name("xx"), "xx");
+        assert_eq!(language_of("German").as_deref(), Some("de"));
+        assert_eq!(language_of("None"), None);
+        assert_eq!(language_of("zz-ZZ"), None);
     }
 }

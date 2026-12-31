@@ -300,6 +300,9 @@ pub fn build_ollama_chat_body(req: &AiCompletionRequest, model: &str, images: Op
     json!({
         "model": model,
         "stream": false,
+        // A model that thinks first (qwen3, deepseek-r1...) would spend the whole reply on its thinking and return
+        // nothing (seen live: minutes of waiting, then an empty answer); every task here wants the answer itself.
+        "think": false,
         "messages": [{ "role": "system", "content": req.system_prompt }, user_msg],
         "options": { "temperature": req.temperature, "num_predict": req.max_tokens, "num_ctx": ollama_context_size(req, images.map_or(0, <[Vec<u8>]>::len)) },
     })
@@ -555,6 +558,12 @@ mod tests {
     fn parse_huggingface_models_response_reads_the_flat_array_shape() {
         let body = r#"[{"id":"Qwen/Qwen2-VL-7B-Instruct"},{"id":"meta-llama/Llama-3.3-70B-Instruct"}]"#;
         assert_eq!(parse_huggingface_models_response(body), vec!["Qwen/Qwen2-VL-7B-Instruct".to_string(), "meta-llama/Llama-3.3-70B-Instruct".to_string()]);
+    }
+
+    #[test]
+    fn ollama_is_asked_not_to_think_first() {
+        let body: Value = serde_json::from_str(&build_ollama_chat_body(&AiCompletionRequest::default(), "qwen3", None)).unwrap();
+        assert_eq!(body["think"], Value::Bool(false));
     }
 
     #[test]
