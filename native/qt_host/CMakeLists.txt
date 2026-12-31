@@ -59,3 +59,7 @@ target_include_directories(qt_host_spike PRIVATE include)
 # reparenting. Confirms what Qt itself does for accessibility.
 add_executable(pure_qt_edit WIN32 spike/pure_qt_main.cpp)
 target_link_libraries(pure_qt_edit PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+
+# Caret movement over typeset equations (trial): drives the shim with real key events.
+add_executable(eq_hop_test spike/eq_hop_test.cpp)
+target_link_libraries(eq_hop_test PRIVATE scanmaster_qt_host Qt6::Core Qt6::Gui Qt6::Widgets)

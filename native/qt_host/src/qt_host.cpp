@@ -4051,7 +4051,7 @@ QString SmqhEditor::mathCharAt(int index) const
 }
 
 // With pictures the caret goes over an equation as over one thing: landing inside its readable text moves it
-// to the nearer end (the one in the direction of travel; the nearer for a mouse click).
+// to the end in the direction of travel (the nearer end for a mouse click).
 void SmqhEditor::hopOverEquation()
 {
     if (!m_edit || m_hopping || m_equationPictures.isEmpty()) return;
@@ -4062,9 +4062,13 @@ void SmqhEditor::hopOverEquation()
     int s = pos, e = pos;
     while (s > 0 && mathCharAt(s - 1) == here) --s;
     while (!mathCharAt(e).isEmpty() && mathCharAt(e) == here) ++e;
+    // By the direction of travel, however far the move was (a word, a line, a page): the nearer end would send
+    // Ctrl+Right from just before an equation back to where it started, again and again. Only a mouse click, which
+    // has no direction, goes to the nearer end.
     int target;
-    if (qAbs(pos - m_lastCursor) == 1) target = pos > m_lastCursor ? e : s;
-    else target = (pos - s < e - pos) ? s : e;
+    if (QGuiApplication::mouseButtons() & Qt::LeftButton) target = (pos - s < e - pos) ? s : e;
+    else if (pos == m_lastCursor) target = (pos - s < e - pos) ? s : e;
+    else target = pos > m_lastCursor ? e : s;
     m_hopping = true;
     c.setPosition(target, c.hasSelection() ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
     m_edit->setTextCursor(c);
