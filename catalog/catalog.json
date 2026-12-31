@@ -3714,7 +3714,9 @@
       "host_ui": {
         "default_voice": "Freya",
         "voice_groups": {
-          "en": "English Character Voices"
+          "en": "English Character Voices",
+          "en-GB": "English (UK)",
+          "en-US": "English (US)"
         },
         "import": {
           "folder": "import",
