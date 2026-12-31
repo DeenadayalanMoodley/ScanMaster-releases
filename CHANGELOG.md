@@ -8,7 +8,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 ## [2.94.1] - 2026-12-31
 
 ### Fixed
-- **Add-ons could not be installed when ScanMaster is installed in Program Files** ("Access is denied (os error 5)"). A normal user
+- **Add-ons could not be installed when ScanMaster is installed in Program Files** ("Access is denied (os error 5)", for example Docling: "failed to create C:\Program Files\ScanMaster\tools/docling"; reported as DeenadayalanMoodley/ScanMaster-releases issue 1). A normal user
   cannot write there, so the Plugin Manager now installs, imports into and checks add-ons in your own data folder
   (`%LOCALAPPDATA%\ScanMaster\addons`) whenever the program folder is read-only. Speech engines and voices (Kokoro, Piper,
   Supertonic, Phonon, Neural Voices, LFM3), Docling and their import folders are found there and in the program folder, so add-ons
