@@ -15,7 +15,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
   reads it with its maths support, and Narrator can read it in scan mode (**not yet tested with Narrator**). Escape closes the window
   and puts you back in the document at the same place. The page has no scripts and no network, the equation is rebuilt from an
   allow-list of MathML (a document is not trusted), and no more than one such window is ever open: a repeated request while it is
-  open or closing is ignored (a held key included), and there are at most 6 in a minute. It needs the Microsoft Edge WebView2 Runtime
+  open or closing is ignored (a held key included), there are at most 6 in a minute, and each open, close and refusal is written to the log. The browser is no longer made to build its accessibility tree from the start (it builds it when a screen reader asks). It needs the Microsoft Edge WebView2 Runtime
   (part of Windows 11 and current Windows 10); without it ScanMaster says so. Its small profile goes in your data folder
   (`webview2`, per run) and is removed when the window closes, so a Program Files install and a portable copy both work.
 

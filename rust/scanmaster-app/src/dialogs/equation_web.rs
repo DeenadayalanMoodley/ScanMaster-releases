@@ -504,9 +504,13 @@ fn build_and_run(hwnd: HWND, html: &str, user_data: Option<std::path::PathBuf>) 
         let _ = std::fs::create_dir_all(p);
         framework::to_wide(&p.to_string_lossy())
     });
-    // Chromium builds its accessibility tree only when it thinks a screen reader is there; JAWS is not always seen.
-    // Set before the browser starts (read when the first web view of this program starts).
-    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--force-renderer-accessibility");
+    // The browser builds its accessibility tree by itself when a screen reader (or any UI Automation client) asks for it;
+    // forcing it on from the start (`--force-renderer-accessibility`) made the page's tree be built and kept up to date
+    // whether anything read it or not, and is the one thing in this window that is heavier than a plain web view, so it is
+    // off. Set SCANMASTER_EQWEB_FORCE_A11Y=1 to turn it on again (for finding out whether a screen reader needs it).
+    if std::env::var_os("SCANMASTER_EQWEB_FORCE_A11Y").is_some_and(|v| v == "1") {
+        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--force-renderer-accessibility");
+    }
     let environment = {
         let (tx, rx) = std::sync::mpsc::channel();
         let user_data_ptr = user_data_wide.as_ref().map(|w| PCWSTR(w.as_ptr())).unwrap_or(PCWSTR::null());
@@ -581,6 +585,7 @@ fn build_and_run(hwnd: HWND, html: &str, user_data: Option<std::path::PathBuf>) 
                 &NavigationStartingEventHandler::create(Box::new(move |_webview, args| {
                     if let Some(args) = args {
                         if !first.replace(false) {
+                            scanmaster_core::logging::log_warn("EquationWeb", "a further navigation was refused");
                             args.SetCancel(true)?;
                         }
                     }
@@ -594,6 +599,7 @@ fn build_and_run(hwnd: HWND, html: &str, user_data: Option<std::path::PathBuf>) 
             .add_NewWindowRequested(
                 &NewWindowRequestedEventHandler::create(Box::new(|_webview, args| {
                     if let Some(args) = args {
+                        scanmaster_core::logging::log_warn("EquationWeb", "the page asked for a new window: refused");
                         args.SetHandled(true)?;
                     }
                     Ok(())
@@ -889,5 +895,105 @@ mod tests {
             assert!(windows_now() <= 1);
         }
         assert_eq!(STARTED.load(Ordering::SeqCst), MAX_PER_MINUTE, "no more than the cap in a minute");
+    }
+
+    /// By hand: how long `show_equation_web` keeps the thread that calls it (the program's window thread) from pumping
+    /// messages, cold (first use in this process). A screen reader that asks that thread something waits that long.
+    /// `cargo test -p scanmaster-app --release equation_web_call_time -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn equation_web_call_time() {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(90));
+            std::process::exit(99);
+        });
+        HIDDEN_FOR_TEST.store(true, Ordering::SeqCst);
+        let owner = unsafe {
+            CreateWindowExW(Default::default(), windows::core::w!("STATIC"), windows::core::w!("owner"), Default::default(), 0, 0, 10, 10, None, None, None, None).unwrap()
+        };
+        let mathml = "<math><mfrac><mn>1</mn><mi>x</mi></mfrac></math>";
+        let t = std::time::Instant::now();
+        let ok = runtime_available();
+        println!("runtime_available: {} ms ({ok})", t.elapsed().as_millis());
+        let t = std::time::Instant::now();
+        let spoken = crate::math_speech::speak_or(mathml, "");
+        println!("speak_or (cold): {} ms ({spoken})", t.elapsed().as_millis());
+        let t = std::time::Instant::now();
+        let folder = profile_folder();
+        println!("profile_folder: {} ms", t.elapsed().as_millis());
+        let _ = folder;
+        let t = std::time::Instant::now();
+        show_equation_web(owner, mathml);
+        println!("show_equation_web call (MathCAT warm): {} ms", t.elapsed().as_millis());
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let open = OPEN_WINDOW.load(Ordering::SeqCst);
+        if open != 0 {
+            unsafe { let _ = PostMessageW(Some(HWND(open as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+
+    /// By hand (hidden, takes no focus): while the window starts and loads, asks it every 10 ms whether its thread answers
+    /// (a message sent to it, as a screen reader's calls are) and how long a UI Automation query takes, and reports the
+    /// longest waits. A thread that stops answering for a while is what makes a screen reader seem frozen.
+    /// `cargo test -p scanmaster-app --release equation_web_thread_answers -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn equation_web_thread_answers() {
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+        use windows::Win32::UI::Accessibility::*;
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NULL};
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(90));
+            std::process::exit(99);
+        });
+        HIDDEN_FOR_TEST.store(true, Ordering::SeqCst);
+        let owner = unsafe {
+            CreateWindowExW(Default::default(), windows::core::w!("STATIC"), windows::core::w!("owner"), Default::default(), 0, 0, 10, 10, None, None, None, None).unwrap()
+        };
+        let owner_raw = owner.0 as isize;
+        let sampler = std::thread::spawn(move || {
+            unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+            let automation: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap() };
+            let (mut worst_msg, mut worst_uia, mut samples, mut elements) = (0u128, 0u128, 0u32, 0i32);
+            let begin = std::time::Instant::now();
+            while begin.elapsed().as_secs() < 9 {
+                let open = OPEN_WINDOW.load(Ordering::SeqCst);
+                if open != 0 {
+                    let hwnd = HWND(open as *mut _);
+                    let t = std::time::Instant::now();
+                    let mut r = 0usize;
+                    let sent = unsafe { SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 3000, Some(&mut r)) };
+                    let ms = t.elapsed().as_millis();
+                    worst_msg = worst_msg.max(if sent.0 == 0 { 3000 } else { ms });
+                    let t = std::time::Instant::now();
+                    if let Ok(e) = unsafe { automation.ElementFromHandle(hwnd) } {
+                        let _ = unsafe { e.CurrentName() };
+                        if samples % 50 == 0 {
+                            if let Ok(all) = unsafe { automation.CreateTrueCondition() } {
+                                if let Ok(found) = unsafe { e.FindAll(TreeScope_Descendants, &all) } {
+                                    elements = elements.max(unsafe { found.Length().unwrap_or(0) });
+                                }
+                            }
+                        }
+                    }
+                    worst_uia = worst_uia.max(t.elapsed().as_millis());
+                    samples += 1;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            println!("elements seen by UI Automation: {elements}");
+            println!("samples {samples}: longest wait for a message to the window {worst_msg} ms, for a UI Automation query {worst_uia} ms");
+            (worst_msg, worst_uia)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        show_equation_web(HWND(owner_raw as *mut _), "<math><mfrac><mn>1</mn><mi>x</mi></mfrac></math>");
+        let (msg, uia) = sampler.join().unwrap();
+        let open = OPEN_WINDOW.load(Ordering::SeqCst);
+        if open != 0 {
+            unsafe { let _ = PostMessageW(Some(HWND(open as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(msg < 1000 && uia < 2000);
     }
 }
