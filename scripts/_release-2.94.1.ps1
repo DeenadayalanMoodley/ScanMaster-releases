@@ -11,8 +11,13 @@ foreach ($t in 'word_move_test', 'eq_nav_test') {
   $dir = Join-Path $env:TEMP "sm-2941-$t"; if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
   Copy-Item dist\ScanMaster-rust\app $dir -Recurse
   Copy-Item native\qt_host\build\ScanMaster.Editor.QtHost.dll, "native\qt_host\build\$t.exe" $dir -Force
-  $out = & "$dir\$t.exe" 2>&1 | Out-String
-  if ($out -notmatch '0 failed') { throw "$t failed: $out" }
+  # The test window takes keyboard focus, so a key pressed by the person at the computer can fail a run.
+  foreach ($try in 1..3) {
+    $out = & "$dir\$t.exe" 2>&1 | Out-String
+    if ($out -match '\b0 failed') { break }
+    "$t attempt $try did not pass"
+  }
+  if ($out -notmatch '\b0 failed') { throw "$t failed three times: $out" }
 }
 foreach ($py in 'test_describe.py', 'test_flow.py', 'test_manifest.py') { python -I "nvda-addon\tests\$py"; if ($LASTEXITCODE) { throw "$py failed" } }
 $built = 'native\qt_host\build\ScanMaster.Editor.QtHost.dll'
