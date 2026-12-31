@@ -45,6 +45,7 @@ pub mod grammar;
 pub mod header_footer;
 pub mod accessibility_check;
 pub mod equation_explorer;
+pub mod equation_web;
 pub mod heading_lint;
 pub mod help;
 pub mod help_map;

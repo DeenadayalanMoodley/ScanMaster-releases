@@ -32,6 +32,7 @@
 <li><a href="#operating-system">Operating system</a></li>
 <li><a href="#disk-space">Disk space</a></li>
 <li><a href="#memory-ram">Memory (RAM)</a></li>
+<li><a href="#webview2">Microsoft Edge WebView2 Runtime</a></li>
 <li><a href="#processor-and-graphics">Processor and graphics</a></li>
 <li><a href="#administrator-rights">Administrator rights</a></li>
 <li><a href="#screen-readers">Screen readers</a></li>
@@ -86,6 +87,13 @@ there is nothing else to install first.</p>
   <dd>A Docling PDF import needs about 3 GB of free memory while it runs, on top of Scan Master
   itself.</dd>
 </dl>
+
+<h2 id="webview2">Microsoft Edge WebView2 Runtime</h2>
+<p>Only <strong>Insert &rsaquo; View Equation as Web Content</strong> needs the Microsoft Edge WebView2 Runtime. It is part of
+Windows 11 and of current Windows 10, and comes with Microsoft Edge; if it is missing ScanMaster says so when you use that command
+and nothing else is affected. The installer and the portable zip do not include it. The window keeps a small temporary profile in
+your data folder (<code>%LOCALAPPDATA%\ScanMaster\webview2</code>, or the <code>webview2</code> folder of a portable copy) and removes it when
+the window closes.</p>
 
 <h2 id="processor-and-graphics">Processor and graphics</h2>
 <p>Scan Master runs entirely on the CPU. Optical character recognition (Tesseract, PaddleOCR),

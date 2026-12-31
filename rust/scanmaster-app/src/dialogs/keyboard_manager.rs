@@ -315,6 +315,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("insert.symbol", "", "Insert symbol", "Insert"),
     ("insert.equation", "Alt+OemPlus", "Insert or edit equation", "Insert"),
     ("insert.explore_equation", "Alt+Shift+OemPlus", "Explore equation", "Insert"),
+    ("insert.view_equation_web", "Alt+Shift+V", "View equation as web content", "Insert"),
     ("insert.object", "", "Insert object", "Insert"),
     ("insert.footnote", "", "Insert footnote", "Insert"),
     ("insert.endnote", "", "Insert endnote", "Insert"),

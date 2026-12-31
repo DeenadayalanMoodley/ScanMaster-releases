@@ -5,6 +5,22 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.95.0] - 2026-12-31
+
+### Added
+- **View Equation as Web Content (Alt+Shift+V, Insert menu and the context menu on an equation).** With the cursor on an equation
+  a window opens that is a web page holding only that equation as real MathML (Microsoft Edge WebView2), with the page title
+  "Equation from ScanMaster", the heading "Equation", and the equation in words under "Spoken form". Screen readers that read maths
+  in web pages can then read it: **JAWS** says it is maths and opens its Math Viewer with Enter (tried with JAWS 2027), **NVDA**
+  reads it with its maths support, and Narrator can read it in scan mode (**not yet tested with Narrator**). Escape closes the window
+  and puts you back in the document at the same place. The page has no scripts and no network, the equation is rebuilt from an
+  allow-list of MathML (a document is not trusted), and no more than one such window is ever open: a repeated request while it is
+  open or closing is ignored (a held key included), and there are at most 6 in a minute. It needs the Microsoft Edge WebView2 Runtime
+  (part of Windows 11 and current Windows 10); without it ScanMaster says so. Its small profile goes in your data folder
+  (`webview2`, per run) and is removed when the window closes, so a Program Files install and a portable copy both work.
+
+---
+
 ## [2.94.1] - 2026-12-31
 
 ### Fixed

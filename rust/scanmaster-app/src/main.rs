@@ -288,6 +288,7 @@ const ID_INSERT_BOOKMARK_PREV: usize = 1314;
 const ID_INSERT_BOOKMARK_MANAGE: usize = 1315;
 const ID_INSERT_FILE: usize = 1316;
 const ID_INSERT_EXPLORE_EQUATION: usize = 1317;
+const ID_INSERT_VIEW_EQUATION_WEB: usize = 1318;
 // Context menu on a hyperlink in the text.
 const ID_LINK_OPEN: usize = 1330;
 const ID_LINK_EDIT: usize = 1331;
@@ -760,7 +761,7 @@ fn required_capability(id: usize) -> Option<(&'static str, fn(&editor_backend::C
         ID_INSERT_HYPERLINK | ID_LINK_OPEN | ID_LINK_EDIT | ID_INSERT_HYPERLINKS_LIST | ID_LINK_SELECT | ID_LINK_COPY_ADDRESS
         | ID_LINK_CUT | ID_LINK_COPY | ID_LINK_DELETE | ID_LINK_REMOVE => ("Hyperlinks", |c| c.hyperlinks),
         ID_FORMAT_CHAR_STYLES | ID_FORMAT_CHAR_SELECT | ID_TOOLS_DETECT_SPEAKERS => ("Character styles", |c| c.character_styles),
-        ID_INSERT_EQUATION | ID_INSERT_EXPLORE_EQUATION => ("Equations", |c| c.math),
+        ID_INSERT_EQUATION | ID_INSERT_EXPLORE_EQUATION | ID_INSERT_VIEW_EQUATION_WEB => ("Equations", |c| c.math),
         ID_INSERT_BOOKMARK_INSERT | ID_INSERT_BOOKMARK_NEXT | ID_INSERT_BOOKMARK_PREV | ID_INSERT_BOOKMARK_MANAGE => ("Bookmarks", |c| c.bookmarks),
         ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT | ID_REVIEW_MANAGE_COMMENTS => ("Comments", |c| c.comments),
         ID_INSERT_TABLE | ID_TABLE_ROWS_ABOVE | ID_TABLE_ROWS_BELOW | ID_TABLE_COLUMNS_LEFT | ID_TABLE_COLUMNS_RIGHT
@@ -2430,6 +2431,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(insert_menu, ID_INSERT_SYMBOL, "&Symbol…");
         append_str(insert_menu, ID_INSERT_EQUATION, "&Equation…");
         append_str(insert_menu, ID_INSERT_EXPLORE_EQUATION, "E&xplore Equation");
+        append_str(insert_menu, ID_INSERT_VIEW_EQUATION_WEB, "View Equation as &Web Content");
         append_str(insert_menu, ID_INSERT_OBJECT, "Insert &Object");
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_FOOTNOTE, "&Footnote");
@@ -2800,7 +2802,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
     ("insert.manage_bookmarks", ID_INSERT_BOOKMARK_MANAGE),
     ("insert.hyperlink", ID_INSERT_HYPERLINK), ("insert.hyperlinks_list", ID_INSERT_HYPERLINKS_LIST), ("insert.symbol", ID_INSERT_SYMBOL),
-    ("insert.equation", ID_INSERT_EQUATION), ("insert.explore_equation", ID_INSERT_EXPLORE_EQUATION), ("insert.object", ID_INSERT_OBJECT),
+    ("insert.equation", ID_INSERT_EQUATION), ("insert.explore_equation", ID_INSERT_EXPLORE_EQUATION), ("insert.view_equation_web", ID_INSERT_VIEW_EQUATION_WEB), ("insert.object", ID_INSERT_OBJECT),
     ("insert.footnote", ID_INSERT_FOOTNOTE), ("insert.endnote", ID_INSERT_ENDNOTE),
     ("insert.header_footer", ID_INSERT_HEADER_FOOTER), ("insert.toc", ID_INSERT_TOC),
 
@@ -3168,6 +3170,7 @@ fn show_editor_context_menu(hwnd: HWND) {
         if on_equation {
             append_str(menu, ID_INSERT_EQUATION, "Edit E&quation…");
             append_str(menu, ID_INSERT_EXPLORE_EQUATION, "E&xplore Equation");
+            append_str(menu, ID_INSERT_VIEW_EQUATION_WEB, "View Equation as &Web Content");
             append_sep(menu);
         }
         append_str(menu, ID_FORMAT_PICTURE_PROPERTIES, "Picture Propertie&s…");
@@ -7043,6 +7046,22 @@ fn start_equation_explore(hwnd: HWND) {
     dialogs::equation_explorer::show_equation_explorer(hwnd, &mathml);
 }
 
+/// Insert > View Equation as Web Content (a JAWS trial): the equation at the cursor as MathML in a web page of
+/// its own (see `dialogs::equation_web`). The editor is not touched, so Escape in that window brings back the
+/// same cursor position.
+fn start_equation_web(hwnd: HWND) {
+    let mathml = with_active_editor(|e| {
+        let at = e.selection().start;
+        e.math_at(at).or_else(|| at.checked_sub(1).and_then(|before| e.math_at(before)))
+    })
+    .flatten();
+    let Some(mathml) = mathml else {
+        announce_for_screen_reader("The cursor is not on an equation.".into());
+        return;
+    };
+    dialogs::equation_web::show_equation_web(hwnd, &mathml);
+}
+
 thread_local! {
     static PENDING_TAB_NOTIFICATION: RefCell<Option<(isize, String)>> = const { RefCell::new(None) };
 }
@@ -10510,6 +10529,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         // Insert features
         ID_INSERT_EQUATION => do_insert_equation(hwnd),
         ID_INSERT_EXPLORE_EQUATION => start_equation_explore(hwnd),
+        ID_INSERT_VIEW_EQUATION_WEB => start_equation_web(hwnd),
         ID_INSERT_OBJECT => do_insert_object(hwnd),
         ID_INSERT_ENDNOTE => do_insert_note(hwnd, true),
         ID_INSERT_HEADER_FOOTER => do_insert_header_footer(hwnd),

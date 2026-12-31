@@ -47,6 +47,7 @@
 <li><a href="#equations">Equations (mathematics)</a><ul>
 <li><a href="#typing-an-equation">Typing an equation</a></li>
 <li><a href="#exploring-an-equation">Exploring an equation</a></li>
+<li><a href="#equation-as-web-content">Equation as web content (JAWS, Narrator)</a></li>
 <li><a href="#equations-on-the-page-and-nvda">Seeing equations, and the NVDA add-on</a></li>
 <li><a href="#where-equations-come-from-and-go">Where equations come from and go</a></li>
 </ul></li>
@@ -303,6 +304,23 @@ symbols. It is an ordinary tree, so your screen reader says each part, how deep 
 </ul>
 <p>(Before 2.52.0 the arrow keys went through the equation in the document itself. NVDA says the character at the cursor
 on every arrow key, and the cursor does not move while an equation is explored, so it said the same symbol each time.)</p>
+<h3 id="equation-as-web-content">Equation as web content (JAWS, Narrator)</h3>
+<p>Some screen readers read maths best in a web page, where they have their own maths reading. With the cursor on an equation
+(or just after it), choose <strong>Insert &rsaquo; View Equation as Web Content</strong> (<kbd>Alt+Shift+V</kbd>, also on the
+context menu). A window titled <em>Equation (web view)</em> opens with the focus inside it. It is a web page with the heading
+<em>Equation</em>, the equation as real MathML, and under the heading <em>Spoken form</em> the same equation in words.</p>
+<ul>
+  <li><strong>JAWS</strong>: it reads the page title and heading. With the virtual cursor, <kbd>Down</kbd> to the equation: JAWS says
+      it is maths, and <kbd>Enter</kbd> opens the JAWS Math Viewer, where you move through the parts of the equation.
+      <kbd>Escape</kbd> closes the Math Viewer, and <kbd>Escape</kbd> again closes the window.</li>
+  <li><strong>NVDA</strong>: the virtual cursor reads the page, and NVDA reads the equation with its own maths support (MathCAT);
+      <kbd>NVDA+Alt+M</kbd> explores it. The add-on and <strong>Explore Equation</strong> above work as before.</li>
+  <li><strong>Narrator</strong>: use scan mode (<kbd>Caps Lock+Space</kbd>) to read the page. This has <em>not been tested</em> with Narrator,
+      so whether it reads the maths well is not known.</li>
+  <li><kbd>Escape</kbd> closes the window, wherever the focus is in it (<kbd>Alt+F4</kbd> also does), and you are back in the
+      document at the same place. The page has no scripts and uses no network. It needs the Microsoft Edge WebView2 Runtime
+      (see <a href="system_requirements.html">System requirements</a>); if it is missing ScanMaster says so.</li>
+</ul>
 <h3 id="equations-on-the-page-and-nvda">Seeing equations, and the NVDA add-on</h3>
 <p>In the editor each equation is drawn typeset (a real fraction bar, root sign, raised powers) over its one-line
 text, so a sighted reader sees it as in Word. Your screen reader still gets the one-line text; the picture is
