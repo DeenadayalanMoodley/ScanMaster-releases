@@ -5,7 +5,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [Unreleased]
+## [2.96.1] - 2027-01-01
 
 ### Fixed
 - **Docling could fail to start with "The request is not supported" (os error 50)**, reported as
