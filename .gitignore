@@ -59,3 +59,4 @@ installer/stage-dtwain/
 
 # Typeset-equation trial build folders
 native/qt_host/build-eqtrial/
+__pycache__/
