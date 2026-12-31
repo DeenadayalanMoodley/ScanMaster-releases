@@ -23,22 +23,26 @@ can win.
    In ScanMaster press Ctrl+O and open "Sample equations.html" from this folder. It has a heading, then four
    equations, each in a sentence: the quadratic formula, Pythagoras, a sum, an integral.
 
-4. Walk onto an equation
+4. Walk through an equation, a symbol at a time
    Press Down Arrow to the paragraph "The solution of a quadratic is ..." and press Right Arrow through it.
-   When you reach the first character of the equation, NVDA should say "Equation" and then read it, for example
-   "x equals the fraction with numerator negative b plus or minus the square root of ... ". The next Right
-   Arrow goes over the whole equation in one step (it does not move through its characters), and NVDA says
-   "Out of equation". Left Arrow does the same backwards: it stops at the start of the equation, not inside.
-   (Without the add-on NVDA reads the equation's readable text instead.)
+   When you reach the first character of the equation NVDA says "Equation" and the first symbol, in maths
+   terms: "x", then "space", "equals", "space", "start of numerator", "minus", "b", "plus or minus",
+   "square root", "start of root", "b", "squared" and so on, one symbol for each press (the spaces are part of the
+   readable text, so there is a press for each). Left Arrow does the same backwards. When the caret leaves the
+   equation NVDA says "Out of equation". (The equation is drawn typeset; the caret in it is an estimate of the
+   place, a thin line at the same fraction of the picture's width.)
 
-5. Explore it
-   With the caret on the start of the equation, press NVDA+Alt+M. NVDA's math window opens: Left/Right/Up/Down
-   move through the parts, and braille shows the part. Escape leaves. On a place that is not an equation NVDA
-   says "Not on an equation".
+5. Walk through it a part at a time
+   Ctrl+Right Arrow moves to the next part: a number, a letter, an operator, a bracket, a root sign, a raised
+   or lowered group ("b" then "squared"), and says that part. After the last part the next Ctrl+Right Arrow
+   carries on into the text as usual. Ctrl+Left Arrow does it backwards. Ctrl+Shift+Right/Left select part by
+   part (NVDA says "selected" or "unselected"), Shift+Right/Left select a symbol at a time. From the text
+   before an equation, Ctrl+Right stops at the start of the equation first.
 
-6. Select it
-   On the start of an equation press Shift+Right Arrow: the whole equation is selected in one step and
-   NVDA+Alt+M works on it too.
+6. Explore it
+   With the caret anywhere in the equation (or at its start or end), press NVDA+Alt+M. NVDA's math window opens
+   on the whole equation: Left/Right/Up/Down move through the parts, and braille shows the part. Escape leaves.
+   Away from an equation NVDA says "Not on an equation".
 
 7. Things to check that must still work as before
    - Typing, Backspace and Delete in ordinary text, Enter, the arrow keys, Home/End, Ctrl+arrows in a
@@ -53,8 +57,10 @@ can win.
    is a thin line before or after the picture.
 
 Known limits of this trial
-- Braille is available inside NVDA+Alt+M (explore), not for the equation as the caret passes over it.
+- Braille shows the raw readable text as the caret moves; the maths braille is inside NVDA+Alt+M (explore).
+- The parts and the words for symbols come from the readable text, not from the MathML structure, so
+  "start of numerator" and "start of root" are found from the brackets that go with / and the root sign.
+  NVDA+Alt+M uses the real MathML and MathCAT.
 - JAWS and Narrator are not covered (they have no way to be given the MathML yet).
-- Backspace at the end of an equation removes one character of its readable text (the whole picture then
-  changes or goes). Select the equation and press Delete to remove it whole.
+- Typing, Backspace or Delete inside an equation edits its readable text (the picture then no longer matches it).
 - A long document with many equations may feel slower when moving the caret.

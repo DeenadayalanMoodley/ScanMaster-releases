@@ -465,6 +465,8 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_
 // Typeset equations (trial): the SVG picture (from math_svg.rs) of an equation's MathML. Once one is given, equations
 // are drawn typeset over their readable text and the caret goes over them as one thing.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_equation_picture(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* svg_utf16);
+// The file the editor writes (atomically) when the caret is in, or has just left, an equation, for a screen reader add-on.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_equation_wire(smqh_editor_t* editor, const wchar_t* path_utf16);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_redo(smqh_editor_t* editor);

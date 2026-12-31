@@ -552,6 +552,13 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_
     return copyOut(reinterpret_cast<SmqhEditor*>(editor)->mathAt(position), buffer, capacity);
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_equation_wire(smqh_editor_t* editor, const wchar_t* path_utf16)
+{
+    if (!editor || !path_utf16) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setEquationWirePath(QString::fromWCharArray(path_utf16));
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_equation_picture(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* svg_utf16)
 {
     if (!editor || !mathml_utf16 || !svg_utf16) return SMQH_ERR_INVALID_ARG;

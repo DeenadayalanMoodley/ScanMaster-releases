@@ -1,10 +1,10 @@
 //! Typeset equations in the editor, and what a screen reader add-on needs to read them (a trial; see
 //! `docs/equation-trial-2026-12.md`). Everything here is off unless the file `equation-trial.marker` is in the
 //! program's data folder (or SCANMASTER_EQUATION_TRIAL=1): then each equation gets a picture drawn over its
-//! readable text, and the equation under the caret is written to `nvda-equation.json` for the NVDA add-on.
+//! readable text, and the editor writes `nvda-equation.json` (what the caret does in an equation) for the NVDA add-on.
 
 use crate::editor_backend::EditorBackend;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -19,8 +19,7 @@ pub(crate) fn enabled() -> bool {
 
 thread_local! {
     static DRAWN: RefCell<HashSet<(usize, String)>> = RefCell::new(HashSet::new());
-    static WIRE: RefCell<Option<String>> = const { RefCell::new(None) };
-    static SEQ: Cell<u64> = const { Cell::new(0) };
+    static WIRED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
 }
 
 /// Gives the editor a picture of every equation it holds that it has none of yet.
@@ -38,41 +37,17 @@ pub(crate) fn refresh_pictures(editor: &dyn EditorBackend) {
     }
 }
 
-/// The MathML a screen reader should be given for the selection: the equation the caret is on (just before its
-/// first character), or the one that is selected whole.
-pub(crate) fn equation_for(editor: &dyn EditorBackend) -> Option<String> {
-    let sel = editor.selection();
-    let ranges = editor.math_ranges();
-    if sel.start == sel.end {
-        let &(start, _) = ranges.iter().find(|&&(s, _)| s == sel.start)?;
-        editor.math_at(start)
-    } else {
-        let &(start, _) = ranges.iter().find(|&&(s, e)| s == sel.start && e == sel.end)?;
-        editor.math_at(start)
-    }
-}
-
-/// Writes `nvda-equation.json` when the equation under the caret changes (never otherwise, so a document
-/// with no equation writes nothing).
+/// Gives the editor a picture of every equation it holds that it has none of yet, and (once) the file it writes for
+/// the NVDA add-on whenever the caret is in or has just left an equation. Called on every caret move; does nothing
+/// for a document with no equation.
 pub(crate) fn update_wire(editor: &dyn EditorBackend) {
     refresh_pictures(editor);
-    let now = equation_for(editor);
-    let changed = WIRE.with(|w| {
-        let mut w = w.borrow_mut();
-        let changed = *w != now;
-        *w = now.clone();
-        changed
-    });
-    if !changed {
-        return;
+    let key = editor.hwnd() as usize;
+    if WIRED.with(|w| w.borrow_mut().insert(key)) {
+        if let Some(dir) = data_dir() {
+            editor.set_equation_wire(&dir.join("nvda-equation.json").to_string_lossy());
+        }
     }
-    let Some(dir) = data_dir() else { return };
-    let seq = SEQ.with(|s| {
-        s.set(s.get() + 1);
-        s.get()
-    });
-    let json = serde_json::json!({ "seq": seq, "pid": std::process::id(), "mathml": now.unwrap_or_default() });
-    let _ = crate::safe_write::write_atomically(&dir.join("nvda-equation.json"), json.to_string().as_bytes());
 }
 
 #[cfg(test)]

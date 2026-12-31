@@ -261,6 +261,7 @@ struct RawFns {
     get_math_at: FnGetAtStr,
     insert_math: FnSet2Str,
     set_equation_picture: FnSet2Str,
+    set_equation_wire: FnSetStr,
     set_link: FnSetStr,
     print_begin: FnPrintBegin,
     print_page_dom: FnPrintPageDom,
@@ -434,6 +435,7 @@ impl QtHost {
         let get_math_at = sym!(FnGetAtStr, "smqh_editor_get_math_at");
         let insert_math = sym!(FnSet2Str, "smqh_editor_insert_math");
         let set_equation_picture = sym!(FnSet2Str, "smqh_editor_set_equation_picture");
+        let set_equation_wire = sym!(FnSetStr, "smqh_editor_set_equation_wire");
         let set_link = sym!(FnSetStr, "smqh_editor_set_link");
         let print_begin = sym!(FnPrintBegin, "smqh_editor_print_begin");
         let print_page_dom = sym!(FnPrintPageDom, "smqh_editor_print_page_dom");
@@ -504,7 +506,7 @@ impl QtHost {
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
-                undo, redo, cut, delete_action, set_char_style, apply_char_styles, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_equation_picture, set_comment, get_comment_ranges, get_comment_at, set_link, print_begin, print_page_dom, print_render, print_end, get_link_ranges, get_link_at, insert_link, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, table_command, table_action, set_table_properties, copy, paste, select_all,
+                undo, redo, cut, delete_action, set_char_style, apply_char_styles, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, set_equation_picture, set_equation_wire, set_comment, get_comment_ranges, get_comment_at, set_link, print_begin, print_page_dom, print_render, print_end, get_link_ranges, get_link_at, insert_link, set_bookmark, get_bookmark_ranges, get_format_at, get_table_cell_at, move_to_cell, move_cell, table_command, table_action, set_table_properties, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
             }),
@@ -1423,6 +1425,13 @@ impl Editor {
         let mut s: Vec<u16> = svg.encode_utf16().collect();
         s.push(0);
         unsafe { (self.host.fns.set_equation_picture)(self.raw, m.as_ptr(), s.as_ptr()); }
+    }
+
+    /// The file the editor writes when the caret is in, or has just left, an equation (for a screen reader add-on).
+    pub fn set_equation_wire(&self, path: &str) {
+        let mut p: Vec<u16> = path.encode_utf16().collect();
+        p.push(0);
+        unsafe { (self.host.fns.set_equation_wire)(self.raw, p.as_ptr()); }
     }
 
     pub fn copy(&self)       { unsafe { (self.host.fns.copy)(self.raw); } }

@@ -301,6 +301,7 @@ impl EditorBackend for QtEditorRef {
     fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
     fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
     fn set_equation_picture(&self, mathml: &str, svg: &str) { self.0.set_equation_picture(mathml, svg) }
+    fn set_equation_wire(&self, path: &str) { self.0.set_equation_wire(path) }
     fn set_link(&self, url: Option<&str>) { self.0.set_link(url) }
     fn print_begin(&self, dpi_x: i32, dpi_y: i32, width_px: i32, height_px: i32) -> i32 { self.0.print_begin(dpi_x, dpi_y, width_px, height_px) }
     fn print_page_dom(&self, page: i32) -> i32 { self.0.print_page_dom(page) }
@@ -2223,6 +2224,8 @@ pub trait EditorBackend {
     fn math_at(&self, _position: i32) -> Option<String> { None }
     /// A picture (SVG) of an equation to draw over its readable text (the trial of typeset equations).
     fn set_equation_picture(&self, _mathml: &str, _svg: &str) {}
+    /// Where the editor writes what the caret does in an equation (for the NVDA add-on).
+    fn set_equation_wire(&self, _path: &str) {}
     /// Replaces the selection with an equation: `text` (its readable form)
     /// carrying `mathml`. Without equation support, just the text.
     fn insert_math(&self, _mathml: &str, text: &str) {
@@ -2519,6 +2522,7 @@ impl EditorBackend for QtEditor {
     fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
     fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
     fn set_equation_picture(&self, mathml: &str, svg: &str) { self.inner.set_equation_picture(mathml, svg); }
+    fn set_equation_wire(&self, path: &str) { self.inner.set_equation_wire(path); }
     fn set_link(&self, url: Option<&str>) { self.inner.set_link(url); }
     fn print_begin(&self, dpi_x: i32, dpi_y: i32, width_px: i32, height_px: i32) -> i32 { self.inner.print_begin(dpi_x, dpi_y, width_px, height_px) }
     fn print_page_dom(&self, page: i32) -> i32 { self.inner.print_page_dom(page) }

@@ -61,5 +61,5 @@ add_executable(pure_qt_edit WIN32 spike/pure_qt_main.cpp)
 target_link_libraries(pure_qt_edit PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
 
 # Caret movement over typeset equations (trial): drives the shim with real key events.
-add_executable(eq_hop_test spike/eq_hop_test.cpp)
-target_link_libraries(eq_hop_test PRIVATE scanmaster_qt_host Qt6::Core Qt6::Gui Qt6::Widgets)
+add_executable(eq_nav_test spike/eq_nav_test.cpp)
+target_link_libraries(eq_nav_test PRIVATE scanmaster_qt_host Qt6::Core Qt6::Gui Qt6::Widgets)

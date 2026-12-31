@@ -146,6 +146,7 @@ public:
     // Typeset equations (a trial): the picture of each equation's MathML, drawn over its readable text. Nothing
     // changes until a picture is given.
     void setEquationPicture(const QString& mathml, const QString& svg);
+    void setEquationWirePath(const QString& path) { setEquationWire(path); }
     void paintEquations(QPainter& painter);
     // Marks on the text: UserProperty + kCommentMark (a comment's id) or
     // + kBookmarkMark (a bookmark's name).
@@ -263,9 +264,20 @@ private:
     QPointer<QTextEdit> m_edit;
     struct EquationPicture { QPainterPath path; double widthPt = 0, heightPt = 0; };
     QHash<QString, EquationPicture> m_equationPictures;
-    bool m_hopping = false;
-    int m_lastCursor = 0;
-    void hopOverEquation();
+    // Moving through an equation: the caret goes through its readable text a symbol at a time; Ctrl+arrows go a part
+    // (a symbol, number, operator, bracket or script) at a time and carry on out of it. The NVDA add-on is told
+    // each move through a small file (m_equationWirePath).
+    QString m_equationWirePath;
+    int m_wireSeq = 0;
+    int m_prevCaret = 0;
+    bool m_prevInvolved = false;
+    int m_moveUnit = 0;   // 0 a symbol, 1 a part (set around a Ctrl+arrow move)
+    void setEquationWire(const QString& path);
+    void onEquationCursor();
+    bool equationKey(QKeyEvent* ke);
+    bool equationAround(int pos, bool forward, int& s, int& e) const;
+    QList<QPair<int, int>> equationParts(int s, int e) const;   // (start, length) of each part, from s
+    QString textBetween(int a, int b) const;
     QString mathCharAt(int index) const;
     std::unique_ptr<QTextDocument> m_printDoc;
     std::unique_ptr<QImage> m_printDevice;

@@ -7,6 +7,9 @@
 #include <QKeyEvent>
 #include <QPalette>
 #include <QCoreApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
 #include <QString>
 #include <QStringList>
 #include <QTextBlock>
@@ -302,8 +305,8 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
                      this, &SmqhEditor::onTextChanged);
     QObject::connect(m_edit.data(), &QTextEdit::selectionChanged,
                      this, &SmqhEditor::onSelectionChanged);
-    // With typeset equations the caret goes over an equation, not through its readable text.
-    QObject::connect(m_edit.data(), &QTextEdit::cursorPositionChanged, this, [this]() { hopOverEquation(); });
+    // With typeset equations the NVDA add-on is told about moves through an equation.
+    QObject::connect(m_edit.data(), &QTextEdit::cursorPositionChanged, this, [this]() { onEquationCursor(); });
     // Text typed next to (or inside) an equation is not part of it: Qt would
     // give it the equation's format, MathML and all. Only the format for
     // typing is changed (with a selection it would change the selection).
@@ -4050,30 +4053,156 @@ QString SmqhEditor::mathCharAt(int index) const
     return c.charFormat().property(kMathProperty).toString();
 }
 
-// With pictures the caret goes over an equation as over one thing: landing inside its readable text moves it
-// to the end in the direction of travel (the nearer end for a mouse click).
-void SmqhEditor::hopOverEquation()
+QString SmqhEditor::textBetween(int a, int b) const
 {
-    if (!m_edit || m_hopping || m_equationPictures.isEmpty()) return;
+    if (!m_edit || b <= a) return QString();
+    QTextCursor c(m_edit->document());
+    c.setPosition(a);
+    c.setPosition(b, QTextCursor::KeepAnchor);
+    return c.selectedText();
+}
+
+// The equation the caret is in or at the edge of, in the direction of a move: s <= pos < e going forward,
+// s < pos <= e going back.
+bool SmqhEditor::equationAround(int pos, bool forward, int& s, int& e) const
+{
+    const QString here = forward ? mathCharAt(pos) : mathCharAt(pos - 1);
+    if (here.isEmpty()) return false;
+    s = forward ? pos : pos - 1;
+    while (s > 0 && mathCharAt(s - 1) == here) --s;
+    e = s;
+    while (!mathCharAt(e).isEmpty() && mathCharAt(e) == here) ++e;
+    return true;
+}
+
+// The parts of an equation's readable text, which Ctrl+arrows step by: a number, a letter (or a function name), a
+// run of raised or lowered characters, a bracket, or any other symbol. (Read from the text, not from the MathML.)
+QList<QPair<int, int>> SmqhEditor::equationParts(int s, int e) const
+{
+    const QString t = textBetween(s, e);
+    static const QStringList functions = {QStringLiteral("sin"), QStringLiteral("cos"), QStringLiteral("tan"), QStringLiteral("cot"),
+        QStringLiteral("sec"), QStringLiteral("csc"), QStringLiteral("sinh"), QStringLiteral("cosh"), QStringLiteral("tanh"),
+        QStringLiteral("arcsin"), QStringLiteral("arccos"), QStringLiteral("arctan"), QStringLiteral("log"), QStringLiteral("ln"),
+        QStringLiteral("lim"), QStringLiteral("exp"), QStringLiteral("max"), QStringLiteral("min"), QStringLiteral("det"), QStringLiteral("gcd")};
+    auto isSuper = [](QChar c) { const ushort u = c.unicode(); return u == 0xB2 || u == 0xB3 || u == 0xB9 || (u >= 0x2070 && u <= 0x207F); };
+    auto isSub = [](QChar c) { const ushort u = c.unicode(); return u >= 0x2080 && u <= 0x209F; };
+    QList<QPair<int, int>> out;
+    int i = 0;
+    const int n = t.size();
+    while (i < n) {
+        const QChar c = t[i];
+        if (c.isSpace()) { ++i; continue; }
+        int len = 1;
+        if (c.isDigit() || (c == QLatin1Char('.') && i + 1 < n && t[i + 1].isDigit())) {
+            while (i + len < n && (t[i + len].isDigit() || t[i + len] == QLatin1Char('.'))) ++len;
+        } else if (isSuper(c)) {
+            while (i + len < n && isSuper(t[i + len])) ++len;
+        } else if (isSub(c)) {
+            while (i + len < n && isSub(t[i + len])) ++len;
+        } else if (c.isLetter() && !c.isHighSurrogate()) {
+            int run = 1;
+            while (i + run < n && t[i + run].isLetter() && !isSuper(t[i + run])) ++run;
+            if (run >= 2 && functions.contains(t.mid(i, run).toLower())) len = run;
+        } else if (c.isHighSurrogate() && i + 1 < n) {
+            len = 2;
+        }
+        out.append({i, len});
+        i += len;
+    }
+    return out;
+}
+
+// Ctrl+Left/Right through an equation, a part at a time, and out of it into the text (never stuck: every move
+// goes somewhere new). Outside an equation the word move is the usual one, but stops at the edge of an
+// equation it would pass.
+bool SmqhEditor::equationKey(QKeyEvent* ke)
+{
+    if (!m_edit || m_equationPictures.isEmpty()) return false;
+    const int key = ke->key();
+    const Qt::KeyboardModifiers m = ke->modifiers();
+    if ((key != Qt::Key_Left && key != Qt::Key_Right) || !(m & Qt::ControlModifier) || (m & (Qt::AltModifier | Qt::MetaModifier))) return false;
+    const bool forward = key == Qt::Key_Right, shift = m & Qt::ShiftModifier;
     QTextCursor c = m_edit->textCursor();
     const int pos = c.position();
-    const QString here = mathCharAt(pos);
-    if (here.isEmpty() || mathCharAt(pos - 1) != here) { m_lastCursor = pos; return; }
-    int s = pos, e = pos;
-    while (s > 0 && mathCharAt(s - 1) == here) --s;
-    while (!mathCharAt(e).isEmpty() && mathCharAt(e) == here) ++e;
-    // By the direction of travel, however far the move was (a word, a line, a page): the nearer end would send
-    // Ctrl+Right from just before an equation back to where it started, again and again. Only a mouse click, which
-    // has no direction, goes to the nearer end.
-    int target;
-    if (QGuiApplication::mouseButtons() & Qt::LeftButton) target = (pos - s < e - pos) ? s : e;
-    else if (pos == m_lastCursor) target = (pos - s < e - pos) ? s : e;
-    else target = pos > m_lastCursor ? e : s;
-    m_hopping = true;
-    c.setPosition(target, c.hasSelection() ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+    int s = 0, e = 0, target = -1;
+    if (equationAround(pos, forward, s, e)) {
+        const auto parts = equationParts(s, e);
+        if (forward) {
+            target = e;
+            for (const auto& p : parts) if (s + p.first > pos) { target = s + p.first; break; }
+        } else {
+            target = s;
+            for (int k = parts.size() - 1; k >= 0; --k) if (s + parts[k].first < pos) { target = s + parts[k].first; break; }
+        }
+    } else {
+        QTextCursor w = c;
+        w.movePosition(forward ? QTextCursor::NextWord : QTextCursor::PreviousWord);
+        const int t = w.position();
+        if (forward) {
+            for (int i = pos; i < t; ++i) if (!mathCharAt(i).isEmpty()) { target = i; break; }
+        } else {
+            for (int i = pos - 1; i >= t; --i) if (!mathCharAt(i).isEmpty()) { target = i + 1; break; }
+        }
+        if (target < 0) return false;   // no equation on the way: the usual word move
+    }
+    c.setPosition(target, shift ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+    m_moveUnit = 1;
     m_edit->setTextCursor(c);
-    m_hopping = false;
-    m_lastCursor = target;
+    m_moveUnit = 0;
+    return true;
+}
+
+void SmqhEditor::setEquationWire(const QString& path)
+{
+    m_equationWirePath = path;
+}
+
+// Tells the NVDA add-on where the caret is in an equation and what the last move passed over (a file written before
+// the screen reader's own event arrives). Nothing is written unless an equation is, or was just, under the caret.
+void SmqhEditor::onEquationCursor()
+{
+    if (!m_edit || m_equationPictures.isEmpty() || m_equationWirePath.isEmpty()) return;
+    const QTextCursor c = m_edit->textCursor();
+    const int pos = c.position(), prev = m_prevCaret;
+    m_prevCaret = pos;
+    int s = 0, e = 0;
+    const bool involved = equationAround(pos, true, s, e) || equationAround(pos, false, s, e);
+    const bool was = m_prevInvolved;
+    m_prevInvolved = involved;
+    if (!involved && !was) return;
+    QJsonObject o;
+    o[QStringLiteral("seq")] = ++m_wireSeq;
+    o[QStringLiteral("pid")] = double(QCoreApplication::applicationPid());
+    o[QStringLiteral("unit")] = m_moveUnit ? QStringLiteral("part") : QStringLiteral("char");
+    o[QStringLiteral("selecting")] = c.hasSelection();
+    if (involved) {
+        const QString text = textBetween(s, e);
+        const int caret = pos - s;
+        o[QStringLiteral("mathml")] = mathCharAt(pos < e ? pos : pos - 1);
+        o[QStringLiteral("text")] = text;
+        o[QStringLiteral("caret")] = caret;
+        o[QStringLiteral("inside")] = pos < e;
+        const int a = qMax(qMin(prev, pos), s), b = qMin(qMax(prev, pos), e);
+        o[QStringLiteral("movedFrom")] = a - s;
+        o[QStringLiteral("moved")] = b > a ? textBetween(a, b) : QString();
+        o[QStringLiteral("wasInside")] = prev >= s && prev < e;
+        o[QStringLiteral("grew")] = c.hasSelection() && qAbs(pos - c.anchor()) > qAbs(prev - c.anchor());
+        int ps = caret, pe = caret;
+        const auto parts = equationParts(s, e);
+        for (const auto& p : parts) if (p.first <= caret && caret < p.first + p.second + (p.first + p.second == caret ? 0 : 0)) { ps = p.first; pe = p.first + p.second; }
+        if (ps == caret && pe == caret) for (const auto& p : parts) if (p.first >= caret) { ps = p.first; pe = p.first + p.second; break; }
+        o[QStringLiteral("partStart")] = ps;
+        o[QStringLiteral("partEnd")] = pe;
+    } else {
+        o[QStringLiteral("inside")] = false;
+        o[QStringLiteral("caret")] = -1;
+        o[QStringLiteral("wasInside")] = true;
+    }
+    QSaveFile f(m_equationWirePath);
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
+        f.commit();
+    }
 }
 
 void SmqhEditor::paintEquations(QPainter& painter)
@@ -4109,19 +4238,38 @@ void SmqhEditor::paintEquations(QPainter& painter)
             const QRect a = m_edit->cursorRect(cs), z = m_edit->cursorRect(ce);
             if (qAbs(a.top() - z.top()) > 2 || z.left() - a.left() < 6) continue;   // wrapped over lines: the text stays
             const QRect box(a.left() + 2, a.top(), z.left() - a.left() - 3, a.height());
-            const bool selected = selStart >= 0 && selStart < e && selEnd > s;
-            painter.fillRect(box, selected ? vp->palette().highlight() : vp->palette().base());
+            painter.fillRect(box, vp->palette().base());
             // Natural size at the text's own size (the picture is drawn for 12 points).
             const double pointSize = cs.charFormat().font().pointSizeF() > 0 ? cs.charFormat().font().pointSizeF() : m_edit->font().pointSizeF();
             double k = (pointSize > 0 ? pointSize : 12.0) / 12.0 * dpi / 72.0;
             const EquationPicture& pic = found.value();
             const double w = pic.widthPt * k, h = pic.heightPt * k;
             k *= qMin(1.0, qMin((box.width() - 2) / w, 1.6 * box.height() / h));
-            painter.save();
-            painter.translate(box.left() + 1, box.center().y() - pic.heightPt * k / 2.0);
-            painter.scale(k, k);
-            painter.fillPath(pic.path, selected ? vp->palette().highlightedText() : vp->palette().text());
-            painter.restore();
+            const double drawnW = pic.widthPt * k, drawnH = pic.heightPt * k;
+            const double x0 = box.left() + 1, y0 = box.center().y() - drawnH / 2.0;
+            // A position in the readable text is shown at the same fraction of the picture's width (an estimate:
+            // the picture's parts are not the text's characters).
+            auto xAt = [&](int p) { return x0 + drawnW * double(p - s) / double(e - s); };
+            auto draw = [&](const QBrush& brush) {
+                painter.save();
+                painter.translate(x0, y0);
+                painter.scale(k, k);
+                painter.fillPath(pic.path, brush);
+                painter.restore();
+            };
+            draw(vp->palette().text());
+            const int sa = selStart >= 0 ? qMax(selStart, s) : -1, bEnd = selStart >= 0 ? qMin(selEnd, e) : -1;
+            if (sa >= 0 && sa < bEnd) {
+                const QRectF part(xAt(sa), box.top(), xAt(bEnd) - xAt(sa), box.height());
+                painter.save();
+                painter.setClipRect(part, Qt::IntersectClip);
+                painter.fillRect(part, vp->palette().highlight());
+                draw(vp->palette().highlightedText());
+                painter.restore();
+            }
+            const int cp = sel.position();
+            if (!sel.hasSelection() && cp > s && cp < e && m_edit->hasFocus())
+                painter.fillRect(QRectF(xAt(cp) - 0.5, box.top() + 1, 1.5, box.height() - 2), vp->palette().text());
         }
     }
 }
@@ -4785,6 +4933,7 @@ bool SmqhEditor::eventFilter(QObject* obj, QEvent* ev)
     // Host key filter (browse mode). Checked here rather than in the host's
     // Win32 message loop because Qt's own processEvents also drains that
     // queue, so keys can reach Qt without passing through the host loop.
+    if (obj == m_edit && ev->type() == QEvent::KeyPress && equationKey(static_cast<QKeyEvent*>(ev))) return true;
     if (m_keyCb && obj == m_edit && ev->type() == QEvent::KeyPress) {
         auto* ke = static_cast<QKeyEvent*>(ev);
         const Qt::KeyboardModifiers m = ke->modifiers();

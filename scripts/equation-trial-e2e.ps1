@@ -65,7 +65,7 @@ try {
     $w = Wire
     if ($w -and $w.seq -ne $lastSeq) {
       $lastSeq = $w.seq
-      if ($w.mathml) { $found++; $names += ($w.mathml.Substring(0, [Math]::Min(60, $w.mathml.Length))); [Shot]::Take($script:editor, "$ShotDir\equation-$found.png"); Write-Host "  equation $found reached after $i steps" }
+      if ($w.inside -and -not $w.wasInside) { $found++; $names += $w.text; [Shot]::Take($script:editor, "$ShotDir\equation-$found.png"); Write-Host "  equation $found reached after $i steps" }
     }
   }
   Check 'all four equations were reached by walking right' ($found -eq 4) "$found"
@@ -74,7 +74,7 @@ try {
   [Shot]::Take($script:editor, "$ShotDir\after-left.png")
   Start-Sleep -Milliseconds 400
   $w = Wire
-  Write-Host "  wire after going back left twice: seq=$($w.seq) mathml length=$($w.mathml.Length)"
+  Write-Host "  wire after going back left twice: seq=$($w.seq) caret=$($w.caret) text=$($w.text)"
   Check 'the wire file names this process' ($w.pid -eq $script:proc.Id) "$($w.pid) vs $($script:proc.Id)"
   # Saving keeps every equation (the picture is only drawn, the document is unchanged).
   $out = Join-Path $script:work 'saved.html'
