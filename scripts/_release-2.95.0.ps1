@@ -39,7 +39,7 @@ if ($scan -notmatch 'found no threats') { throw "Defender on the editor library:
 git add -A -- CHANGELOG.md help/contents.html help/formatting.html help/keyboard_manager.html help/keyboard_shortcuts.html help/system_requirements.html rust/Cargo.toml rust/Cargo.lock rust/scanmaster-app/src rust/scanmaster-core/src scripts/_release-2.95.0.ps1
 if (git status --porcelain --untracked-files=no -- CHANGELOG.md rust scripts help) { git commit -q -m "2.95.0: View Equation as Web Content (Alt+Shift+V): the equation as MathML in a web page for JAWS, NVDA and Narrator, one window at a time
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>" }
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>" }
 $z = "dist\ScanMaster-rust-$v.zip"; if (Test-Path $z) { Remove-Item $z }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::Open((Join-Path (Get-Location) $z), 'Create')

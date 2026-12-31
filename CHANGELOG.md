@@ -12,7 +12,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
   a window opens that is a web page holding only that equation as real MathML (Microsoft Edge WebView2), with the page title
   "Equation from ScanMaster", the heading "Equation", and the equation in words under "Spoken form". Screen readers that read maths
   in web pages can then read it: **JAWS** says it is maths and opens its Math Viewer with Enter (tried with JAWS 2027), **NVDA**
-  reads it with its maths support, and Narrator can read it in scan mode (**not yet tested with Narrator**). Escape closes the window
+  reads it with its maths support, and Narrator reads it in scan mode. (In the editor itself Narrator cannot explore an equation and says it is not maths: use this window for that.) Escape closes the window
   and puts you back in the document at the same place. The page has no scripts and no network, the equation is rebuilt from an
   allow-list of MathML (a document is not trusted), and no more than one such window is ever open: a repeated request while it is
   open or closing is ignored (a held key included), there are at most 6 in a minute, and each open, close and refusal is written to the log. The browser is no longer made to build its accessibility tree from the start (it builds it when a screen reader asks). It needs the Microsoft Edge WebView2 Runtime
