@@ -5,6 +5,15 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.96.1] - 2027-01-01
+
+### Fixed
+- **Docling could fail to start with "The request is not supported" (os error 50)**, reported as
+  DeenadayalanMoodley/ScanMaster-releases issue 2. ScanMaster drops its hidden console at startup but kept pointing at that
+  console's input, and Docling was handed it. ScanMaster now clears it and gives Docling an empty input.
+
+---
+
 ## [2.96.0] - 2026-12-31
 
 ### Fixed
