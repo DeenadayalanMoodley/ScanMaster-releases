@@ -616,5 +616,38 @@ mod tests {
         println!("spoke {} samples at {rate} Hz", pcm.len());
         assert!(pcm.len() > rate as usize / 2);
         crate::engine_host::stop_all();
+
+        // Docling (issue 1: "failed to create C:\\Program Files\\ScanMaster\\tools/docling"): install, detect, run.
+        let docling = crate::addon_catalog_live::find("docling").expect("docling is in the catalog");
+        assert!(!crate::ocr_docling::is_available());
+        install(&home, &docling, "ScanMaster-test", None, |_| {}).expect("docling installs");
+        assert_eq!(get_status(&home, &docling), AddonStatus::Installed);
+        assert!(root_dir(&home, &docling).starts_with(&overlay));
+        assert!(crate::ocr_docling::is_available(), "docling is detected in the user folder");
+        assert!(!home.join("tools").join("docling").exists(), "nothing was written to the install folder");
+        let content = "BT /F1 24 Tf 72 700 Td (Hello from the user folder.) Tj ET";
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1));
+        for off in offsets {
+            pdf.push_str(&format!("{off:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1));
+        let doc = crate::ocr_docling::convert(pdf.as_bytes(), "test", "en", &|_, _| {}, None).expect("docling converts a PDF from the user folder");
+        let text = format!("{doc:?}");
+        println!("docling output mentions text: {}", text.contains("Hello"));
+        assert!(text.contains("Hello"), "{text}");
     }
 }
