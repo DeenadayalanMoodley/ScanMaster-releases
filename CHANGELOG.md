@@ -5,7 +5,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [Unreleased]
+## [2.96.0] - 2026-12-31
 
 ### Fixed
 - **Exporting audio or a talking book with a voice from an add-on engine (Phonon and the other engine programs) could stop with
