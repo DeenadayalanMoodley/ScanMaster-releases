@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList, SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetDlgItem, MoveWindow, PostMessageW, RegisterClassW, SendMessageW, ShowWindow, CW_USEDEFAULT,
     SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_SETFOCUS, WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
@@ -44,6 +44,9 @@ pub(crate) fn capture_output() {
             return; // started from a terminal: output stays there
         }
         let _ = FreeConsole();
+        // The console's input handle is now dead, but Windows still reports it. A program started
+        // without its own input would be given it and fail to start (os error 50 or 6).
+        let _ = SetStdHandle(STD_INPUT_HANDLE, HANDLE::default());
         let (mut read, mut write) = (HANDLE::default(), HANDLE::default());
         if windows::Win32::System::Pipes::CreatePipe(&mut read, &mut write, None, 0).is_err() {
             return;

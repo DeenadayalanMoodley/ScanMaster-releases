@@ -103,6 +103,7 @@ fn run(
     cmd.current_dir(root) // it finds .models\ and .pdfium\ next to the CWD
         .args(["--to", "json", "--images", "embedded", "--output"])
         .arg(work)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     match crate::ocr_tesseract::setup_for(language) {
