@@ -4086,7 +4086,7 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-app"
-version = "2.96.1"
+version = "2.96.2"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4123,7 +4123,7 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-core"
-version = "2.96.1"
+version = "2.96.2"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
@@ -4153,14 +4153,14 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-launcher"
-version = "2.96.1"
+version = "2.96.2"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "scanmaster-qt-host"
-version = "2.96.1"
+version = "2.96.2"
 dependencies = [
  "anyhow",
  "libloading",
@@ -4171,7 +4171,7 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-speech-hosts"
-version = "2.96.1"
+version = "2.96.2"
 dependencies = [
  "libloading",
  "ort",
@@ -4187,7 +4187,7 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-updatehelper"
-version = "2.96.1"
+version = "2.96.2"
 dependencies = [
  "scanmaster-core",
  "serde_json",
