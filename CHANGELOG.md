@@ -5,6 +5,16 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.96.2] - 2027-01-01
+
+### Fixed
+
+- Line breaks inside a paragraph were deleted when a document was opened in the editor, so code blocks became one line and words ran together (for example "OFF" and "ON" became "OFFON"). This affected Markdown and any other file with line breaks in a paragraph.
+- Repeated spaces and indentation, such as in program code, are now kept when a document is shown and saved.
+- Markdown: a list item that is only a number, such as the answer in "14. 30.", is no longer lost.
+
+---
+
 ## [2.96.1] - 2027-01-01
 
 ### Fixed
