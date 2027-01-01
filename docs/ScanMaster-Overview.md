@@ -39,22 +39,29 @@ accessible and tested with real screen readers.
 ScanMaster has a full word-processing editor, with the formatting and structure documents need:
 
 - **Character and paragraph formatting:** bold, italic, underline, strikethrough, superscript and subscript, fonts,
-  sizes and colours, alignment, indents, spacing, bullets and numbered lists.
+  sizes and colours, alignment, indents, spacing, bullets and numbered lists. As you arrow onto a list item your screen
+  reader is told "Bullet", or its number or letter, and how deep a nested item is.
 - **Named styles:** Normal, Heading 1 to 6, Quote, Code and your own custom styles, with a Styles manager. A heading is
   a real heading, so a screen reader can jump between them.
+- **Tables you can really work with:** a Table menu to insert, select, delete, merge, split and sort rows, columns and
+  cells; cut and paste of cells; sums, averages and other formulas; titles, descriptions, widths, borders and shading.
+  Read the row, the column or your position, and hear exactly what each command did.
 - **Structure:** tables (announced as proper grids, with header rows), footnotes and endnotes, hyperlinks, bookmarks,
   inline pictures with descriptions, symbols and tab stops.
 - **Headers and footers:** different ones for the first page, odd pages and even pages, with page numbers, dates and
   titles filled in for you; they print and export as formatted.
 - **Comments and review:** leave notes on the text, resolve them, move between them, and keep them when you save to
   Word, the web or EPUB. A heading-structure checker finds skipped levels and empty headings before anyone else does.
-- **Equations:** write them, read them, and hear them. Equations are spoken as mathematics (the way a person would
-  say them), not symbol by symbol, and can be read in braille. They are kept when you save to Word or the web.
+- **Equations:** write them, see them typeset, hear them and explore them. With the ScanMaster Equations add-on, NVDA
+  moves through an equation symbol by symbol or part by part, as in Word, with maths braille. **View Equation as Web
+  Content** (Alt+Shift+V) opens one equation for the maths support of JAWS, NVDA or Narrator. Equations are kept when
+  you save to Word or the web.
 - **Character styles for dialogue:** mark each speaker's words with their own style, and your screen reader tells you
   who is speaking as you move through the text.
 - **Spelling, grammar and word choice:** an offline spelling checker with 17 languages built in, a grammar checker
   that works without internet, a dictionary and a thesaurus. In the spelling dialog you can fix words that have been
   run together by editing the sentence right there.
+- **Read Only when you want it:** lock a document against changes while still reading, searching and copying it.
 - **Unlimited undo and redo, find and replace, autocorrect, clips (reusable snippets), paste special, sort lines,
   change case, and more.**
 
@@ -77,13 +84,19 @@ Put a page on the glass, press a key, and get editable text.
   page.
 - **Clean-up built in:** straighten crooked pages, remove speckles, boost contrast, rotate, crop, split a book spread
   into two pages, remove watermarks.
+- **Watch a photo folder:** pictures taken on your phone and synced by iCloud Photos or OneDrive are picked up and
+  read as they arrive.
+- **Barcodes and QR codes** on a page are found and read out, without anything being opened or visited.
+- **Check the result:** the page picture sits beside its text, **Compare OCR Results** reads a page with several
+  engines, and **Batch Report** lists what happened to every page.
 - **A choice of OCR engines** so you can pick what suits the page:
   - **Tesseract**, with more than 100 languages available
   - **Windows OCR**, with nothing extra to install
-  - **PaddleOCR** for hard pages
+  - **PaddleOCR** for hard pages, including Chinese, Japanese and Kannada
   - **Cloud OCR** services (Mistral, Mathpix for maths, Datalab) and **AI vision** reading, when you want the best
     result and are happy to use an online service
   - **Docling**, an optional add-on for structured PDFs, PowerPoint and Excel files
+- **Protected PDFs:** a PDF that forbids copying opens fully, and one with a password asks for it.
 - **PDFs your way:** open a PDF for its text, or run OCR on a scanned one, and save **accessible, tagged PDFs** that
   other people's screen readers can navigate.
 - **Batch conversion:** point it at a folder of documents and convert the lot in one go.
@@ -102,16 +115,22 @@ ScanMaster doesn't just read your documents aloud. It is a listening environment
 - **Read by character, word, line, sentence, paragraph, page or the whole document**, with your place followed on
   screen as it speaks. Stop, pause and resume at any moment.
 - **A voice for every taste.** Use the voices already on your PC (SAPI 5 and Windows voices, including the natural
-  "online" voices), or add on-device neural voices that work **offline and privately**: **Piper**, **Kokoro** and
-  **Supertonic**, installed from the built-in Plugin Manager.
+  "online" voices), or add engines from the built-in Plugin Manager: on-device neural voices that work **offline and
+  privately** (**Piper**, **Kokoro**, **Supertonic**, and the **Phonon** add-on) and Microsoft's online **Neural
+  Voices**. New voices and engines appear in the Plugin Manager without waiting for a new version.
+- **Try voices as you listen:** Next Voice (Ctrl+F9) and Previous Voice (Ctrl+Shift+F9) change voice without stopping,
+  and rate, volume and pitch changes are heard at once.
+- **Other languages:** a paragraph marked with a language is read with a voice of that language, and an option evens
+  out the loudness between pieces of speech.
 - **A voice for every part of the document.** Give headings, quotes, captions, picture descriptions and any style you
   like their own voice, speed, volume, pitch, pauses and effects.
 - **Voices with a place to stand.** Pan each voice between the left and right speakers, so the narrator sits in the
   middle and the characters in a conversation seem to be in different places in the room.
 - **Voice effects:** reverb, echo, chorus, flanger, compression, distortion, gargle and a three-band equaliser,
-  with presets, for a character who needs to sound like they are in a cave or on the telephone.
+  with presets such as telephone, old radio, megaphone, robot and underwater.
 - **A pronunciation dictionary** so names and technical words are said the way you want, by language and voice.
-- **Earcons and cues** that let you hear formatting, comments and structure as you move through a document.
+- **Earcons** that let you hear formatting, comments, lists and structure as you move through a document. Choose from
+  seven built-in sets, make your own, and share them or sound effects as **sound packs**.
 
 ### Make audiobooks
 
@@ -128,7 +147,8 @@ ScanMaster doesn't just read your documents aloud. It is a listening environment
   speaker carry through to the exported file.
 - **Batch audio:** queue up many books, in any format ScanMaster can open, and convert them all with one set of
   settings.
-- **Resilient:** online voices that stumble are retried; long books are encoded to the end.
+- **Resilient:** online voices that stumble are retried, and an export stopped by a crash, a restart or an error
+  carries on from where it stopped.
 
 ---
 
@@ -140,11 +160,14 @@ machine) or Ollama Cloud, and choose a different provider and model for each tas
 
 - **AI Assistant:** ask questions about what you are reading, summarise, simplify, rewrite, translate.
 - **Proofread your scans:** let AI correct the mistakes OCR makes, page by page.
+- **You are asked first:** before a picture or page image goes to an online service, you are told what is sent and to
+  whom.
 - **Describe images:** get a description of a photo, chart, diagram or map, written for the type of picture, for one
   image or every image in a document.
 - **Detect Speakers:** the AI reads a story and works out who says every line of dialogue. You review the characters
   it found and apply a speaker style to all their lines in one step (and undo it in one step). Combined with
-  per-style voices and panning, that is a full-cast audiobook from plain text.
+  per-style voices and panning, that is a full-cast audiobook from plain text. It can also suggest a character's
+  accent, with its evidence from the text, and matching voices; a **Speaker Voice Report** lists who speaks with which.
 - **Document properties and look-ups:** fill in a document's title and details, and fall back to AI for words the
   offline dictionary doesn't know.
 - **Your keys, your control:** the keys are stored encrypted on your computer, the account, price and speed of each
@@ -194,13 +217,15 @@ Accessibility is the design, not a feature list item.
 - **Browse mode** (single-letter navigation): jump by heading, table, list, quote or graphic, forwards and backwards.
 - **Heading shortcuts** (Alt+1 to Alt+6) and a navigator that shows the structure of a document.
 - **F6 moves between the main areas** of the window; every dialog is built so Tab, Shift+Tab, Enter and Escape do
-  what you expect, with each box labelled before you reach it.
+  what you expect, with each box labelled before you reach it. Windows and dialogs follow your display scaling and text
+  size.
 - **Totally keyboard-driven, and yours to change.** The Keyboard Manager lets you assign any command to any key, keep
   several profiles, and see exactly what is bound to what.
 - **Accessibility templates** for the page itself: Low Vision, Dyslexia Friendly, High Contrast and Screen Reader
   layouts.
 - **Help that is itself accessible:** step-by-step guides in your browser, headings you can jump between, and display
-  settings (larger text, high contrast, dyslexia-friendly fonts) remembered across pages. Press F1 anywhere.
+  settings (larger text, high contrast, dyslexia-friendly fonts) remembered across pages. Press F1 anywhere; in a
+  dialog it opens the help for that dialog.
 
 ---
 
@@ -219,7 +244,9 @@ Accessibility is the design, not a feature list item.
 | Pictures and photos (with OCR or AI description) | DAISY and EPUB 3 talking books (with audio) |
 | ZIP archives and web-page bundles | |
 
-Formatting, styles, comments, tables and pictures are kept as far as each format allows.
+Formatting, styles, lists, comments, tables and pictures are kept as far as each format allows. Markdown, such as the
+text AI chat programs produce, opens with its lists and code blocks, and a file in an old text encoding can be reopened
+with the right one. NIMAS books have a details window for what the NIMAC requires.
 
 ---
 
@@ -266,7 +293,7 @@ Formatting, styles, comments, tables and pictures are kept as far as each format
 | **Editor** | Qt-based editor, built with full UI Automation support for screen readers |
 | **Scanning** | WIA, eSCL (AirPrint Scan / Mopria), TWAIN, cameras |
 | **OCR** | Tesseract (100+ languages), Windows OCR, PaddleOCR, cloud OCR, AI vision, Docling |
-| **Voices** | SAPI 5 and Windows voices, online natural voices, on-device Piper, Kokoro and Supertonic |
+| **Voices** | SAPI 5 and Windows voices, online natural voices, on-device Piper, Kokoro, Supertonic and Phonon (add-on), online Neural Voices |
 | **Audio output** | MP3, M4A, M4B, FLAC, WAV, OGG; DAISY 2.02 / 3; EPUB 3 with audio |
 | **Accessible books** | DAISY 2.02, DAISY 3 (NISO Z39.86) and NIMAS text books, opened and saved; talking books with audio |
 | **AI services** | OpenAI, Anthropic, Gemini, Mistral, OpenRouter, Hugging Face, Ollama (local and cloud) |
