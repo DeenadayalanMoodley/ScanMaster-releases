@@ -5,7 +5,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [Unreleased]
+## [2.97.0] - 2027-01-02
 
 ### Added
 
