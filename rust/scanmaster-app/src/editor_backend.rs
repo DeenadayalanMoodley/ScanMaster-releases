@@ -949,6 +949,51 @@ pub(crate) fn document_from_structured_html(
 ) -> (scanmaster_core::Document, std::collections::HashMap<String, Vec<u8>>) {
     use scanmaster_core::{Block, BlockType, Document, Page};
 
+    // Every space the editor saved is one the user has (indented code, two spaces), but the
+    // web page reader collapses them: they cross it as private-use characters.
+    const SPACE: char = '\u{E000}';
+    const TAB: char = '\u{E001}';
+    fn protect_spaces(html: &str) -> String {
+        let mut out = String::with_capacity(html.len());
+        let (mut tag, mut quote) = (false, None::<char>);
+        for c in html.chars() {
+            match (tag, quote) {
+                (true, Some(q)) => {
+                    if c == q { quote = None; }
+                }
+                (true, None) => match c {
+                    '"' | '\'' => quote = Some(c),
+                    '>' => tag = false,
+                    _ => {}
+                },
+                (false, _) => {
+                    // A comment may hold quotes and brackets; it is not a tag to track.
+                    if c == '<' { tag = true; }
+                }
+            }
+            out.push(match c {
+                ' ' if !tag => SPACE,
+                '\t' if !tag => TAB,
+                c => c,
+            });
+        }
+        out
+    }
+    fn restore_spaces(blocks: &mut [Block]) {
+        for block in blocks {
+            for run in &mut block.runs {
+                if run.text.contains([SPACE, TAB]) {
+                    run.text = run.text.replace(SPACE, " ").replace(TAB, "\t");
+                }
+            }
+            for row in block.table_rows.iter_mut().flatten() {
+                for cell in row {
+                    restore_spaces(cell);
+                }
+            }
+        }
+    }
+
     fn resolve_images(
         blocks: Vec<Block>,
         image_at: &dyn Fn(i32) -> Option<ImageAt>,
@@ -989,11 +1034,12 @@ pub(crate) fn document_from_structured_html(
     let pages: Vec<Page> = body
         .split(STRUCTURED_PAGE_BREAK)
         .map(|part| {
-            let blocks = scanmaster_core::html::import_html(part, "")
+            let mut blocks: Vec<Block> = scanmaster_core::html::import_html(&protect_spaces(part), "")
                 .pages
                 .into_iter()
                 .flat_map(|p| p.blocks)
                 .collect();
+            restore_spaces(&mut blocks);
             Page { blocks: resolve_images(blocks, &image_at, &mut image_data), ..Default::default() }
         })
         .collect();
@@ -1019,10 +1065,22 @@ pub(crate) fn build_html_chunks<'a>(
                     '&' => out.push_str("&amp;"),
                     '<' => out.push_str("&lt;"),
                     '>' => out.push_str("&gt;"),
-                    '\n' | '\r' => out.push(' '),
+                    // A line break inside a paragraph (a code block's lines, a soft
+                    // break): Qt keeps it as a line separator and saves it back.
+                    '\n' => out.push_str("<br />"),
+                    '\r' => {}
                     c => out.push(c),
                 }
             }
+        }
+        /// Text `strip_control_chars` would spoil: the line breaks stay.
+        fn clean_text(text: &str) -> String {
+            text.replace("\r\n", "\n").split(['\n', '\r']).map(scanmaster_core::dom::strip_control_chars).collect::<Vec<_>>().join("\n")
+        }
+        /// Whether the text has spacing HTML would collapse (a code block's indentation).
+        fn keeps_spaces(runs: &[Run]) -> bool {
+            let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+            text.starts_with([' ', '\t']) || text.contains("  ") || text.contains("\n ") || text.contains('\t')
         }
         fn run_css(run: &Run) -> String {
             use scanmaster_core::safe_markup::{css_colour, css_font_name};
@@ -1045,7 +1103,7 @@ pub(crate) fn build_html_chunks<'a>(
         fn runs_html(runs: &[Run], out: &mut String) -> bool {
             let mut any = false;
             for run in runs {
-                let cleaned = scanmaster_core::dom::strip_control_chars(&run.text);
+                let cleaned = clean_text(&run.text);
                 if cleaned.is_empty() {
                     continue;
                 }
@@ -1240,6 +1298,9 @@ pub(crate) fn build_html_chunks<'a>(
             let mut decls: Vec<String> = Vec::new();
             if let a @ ("center" | "right" | "justify") = block.alignment.as_str() {
                 decls.push(format!("text-align:{a}"));
+            }
+            if keeps_spaces(&block.runs) {
+                decls.push("white-space:pre-wrap".to_string());
             }
             if let Some(k) = style_index(block, names) {
                 decls.push(format!("-qt-user-state:{k}"));
@@ -3318,6 +3379,9 @@ mod live_editor_roundtrip {
             para(vec![run("flush again")]),
             Block { block_kind: BlockType::Quote, runs: vec![run("quoted words")], ..Default::default() },
             Block { block_kind: BlockType::Code, runs: vec![run("let x = 1;")], ..Default::default() },
+            Block { block_kind: BlockType::Code, runs: vec![run("def f():\n    if x:\n        return  1\n\n# end")], ..Default::default() },
+            para(vec![run("Version: 1.0\nLevel: beginner")]),
+            para(vec![run("two  spaces")]),
             item("one"),
             item("two"),
             Block { block_kind: BlockType::Table, table_rows: Some(vec![vec![cell(run("Name")), cell(Run { colour: Some("#0000FF".into()), ..run("blue cell") })]]), ..Default::default() },
@@ -3385,7 +3449,7 @@ mod live_editor_roundtrip {
         }
 
         // Links in a Markdown file and an EPUB book: opened, then saved in each format.
-        let markdown = "# Links\n\nSee [the site](https://example.com/page) and write to [us](mailto:a@example.com).\n\n- [x] done\n- [ ] to do\n";
+        let markdown ="# Links\n\nSee [the site](https://example.com/page) and write to [us](mailto:a@example.com).\n\n- [x] done\n- [ ] to do\n";
         let links = |d: &Document| -> Vec<(String, String)> {
             d.pages.iter().flat_map(|p| &p.blocks).flat_map(|b| &b.runs).filter_map(|r| r.link.clone().map(|l| (r.text.clone(), l))).collect()
         };

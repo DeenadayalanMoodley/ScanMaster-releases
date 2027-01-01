@@ -677,7 +677,7 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
     // LaTeX) become MathML, which the HTML importer keeps as equations. One
     // that can't be converted stays as its LaTeX text.
     let (front, md) = split_front_matter(md);
-    let md = latex_delimiters_to_dollars(md);
+    let md = keep_numbers_as_answers(&latex_delimiters_to_dollars(md));
     // Footnote definitions come out of the text and go in as the document's notes; a reference
     // becomes a marker run pointing at its note (the HTML importer reads both).
     let mut events: Vec<Event> = Vec::new();
@@ -806,6 +806,38 @@ fn split_front_matter(md: &str) -> (std::collections::HashMap<String, String>, &
     (std::collections::HashMap::new(), md)
 }
 
+/// A list item that is only a number, such as the answer in `14. 30.`: Markdown's rules make it
+/// an empty list inside the item, and the number is lost. Its full stop is escaped, so it stays text.
+fn keep_numbers_as_answers(md: &str) -> String {
+    static LINE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^([ \t]*(?:\d{1,9}[.)]|[-*+])[ \t]+\d{1,9})([.)][ \t]*\r?\n?)$").expect("valid regex"));
+    let mut out = String::with_capacity(md.len());
+    // The fence a code block opened with; nothing inside one is changed.
+    let mut fence: Option<&str> = None;
+    for line in md.split_inclusive('\n') {
+        let start = line.trim_start();
+        let marks = start.len() - start.trim_start_matches(['`', '~']).len();
+        match fence {
+            Some(open) => {
+                if start.starts_with(open) && start[marks..].trim().is_empty() {
+                    fence = None;
+                }
+            }
+            None if marks >= 3 => fence = Some(&start[..marks]),
+            None => {
+                if let Some(c) = LINE.captures(line) {
+                    out.push_str(&c[1]);
+                    out.push('\\');
+                    out.push_str(&c[2]);
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// `\(...\)` and `\[...\]` (Mathpix's math delimiters) as `$...$` and
 /// `$$...$$`, which the Markdown reader knows. Markdown would otherwise
 /// read `\(` as an escaped bracket and lose the equation.
@@ -840,6 +872,13 @@ mod tests {
         assert!(md.contains("$E = mc^2$") && md.contains(r"$$\int_0^1"), "{md}");
     }
     use crate::{Document, Page};
+
+    #[test]
+    fn a_numbered_answer_that_is_a_number_is_kept() {
+        let doc = import_markdown("14. 30.\n15. 40)\n- 7.\n\n```\n1. 2.\n```\n", "t");
+        let text: Vec<String> = doc.pages[0].blocks.iter().map(|b| b.runs.iter().map(|r| r.text.as_str()).collect::<String>().trim_end().to_string()).collect();
+        assert_eq!(text, ["30.", "40)", "7.", "1. 2."]);
+    }
 
     #[test]
     fn export_wraps_heading_and_paragraph_with_blank_line_separation() {
