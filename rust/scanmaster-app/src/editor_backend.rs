@@ -3448,6 +3448,20 @@ mod live_editor_roundtrip {
             assert_eq!(got.join("\n"), expected.join("\n"), "chunks of {max_blocks}\n{}", editor.structured_html());
         }
 
+        // What is said as the cursor arrives on each line of a list.
+        let lists = scanmaster_core::markdown::import_markdown("Start\n\n- apple\n- pear\n    1. nested\n\nBetween\n\n3. three\n4. four\n", "lists");
+        editor.load_html_document(&build_html_chunks(&lists.pages, None, 1000).0[0], &[]).expect("load");
+        pump(&host);
+        let text = editor.plain_text().replace("\r\n", "\n");
+        let said: Vec<String> = ["Start", "apple", "pear", "nested", "Between", "three", "four"]
+            .iter()
+            .map(|word| {
+                let at = text[..text.find(word).expect("the line")].encode_utf16().count() as i32;
+                crate::list_speech::entered_item(0, &editor.format_at(at)).unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(said, ["", "Bullet", "Bullet", "1. level 2", "", "3.", "4."]);
+
         // Links in a Markdown file and an EPUB book: opened, then saved in each format.
         let markdown ="# Links\n\nSee [the site](https://example.com/page) and write to [us](mailto:a@example.com).\n\n- [x] done\n- [ ] to do\n";
         let links = |d: &Document| -> Vec<(String, String)> {

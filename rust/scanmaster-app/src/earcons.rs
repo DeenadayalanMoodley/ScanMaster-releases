@@ -38,6 +38,7 @@ pub(crate) const EVENTS: &[Event] = &[
     ev("heading_off", "Leaving a heading", ""),
     ev("list_on", "List starts", "Chord up"),
     ev("list_off", "List ends", "Chord down"),
+    ev("list_item", "Another list item (bullet or number)", "Pop"),
     ev("table_on", "Table starts", "Low bell"),
     ev("table_off", "Table ends", "Knock"),
     ev("quote_on", "Quote starts", "Trill"),
@@ -72,7 +73,7 @@ pub(crate) const EVENTS: &[Event] = &[
 /// The events the Essentials preset keeps (the rest are silent in it).
 const ESSENTIALS: &[&str] = &[
     "comment", "comment_line", "bookmark", "bookmark_line", "heading_1", "heading_2", "heading_3", "heading_4",
-    "heading_5", "heading_6", "list_on", "list_off", "table_on", "table_off", "link_on", "image", "camera_shutter",
+    "heading_5", "heading_6", "list_on", "list_off", "list_item", "table_on", "table_off", "link_on", "image", "camera_shutter",
 ];
 
 pub(crate) const BUILT_IN_PRESETS: &[&str] =
@@ -828,6 +829,10 @@ pub(crate) fn changes(old: &Format, new: &Format) -> Vec<&'static str> {
             _ => {}
         }
     }
+    // Moving between the items of a list; the first one reached has the list's own sound.
+    if old.has("list") && new.has("item") && old.get("item") != new.get("item") {
+        out.push("list_item");
+    }
     match (old.quote(), new.quote()) {
         (false, true) => out.push("quote_on"),
         (true, false) => out.push("quote_off"),
@@ -945,6 +950,15 @@ mod tests {
         assert!(!is_built_in_sound("Wood: Nothing"));
         assert_eq!(sounds_to_offer(std::iter::once("Wood: Bell"))[0], "Wood: Rising chime");
         assert_eq!(sounds_to_offer(std::iter::once("Bell")).len(), SYNTHS.len());
+    }
+
+    #[test]
+    fn each_further_list_item_has_its_own_sound() {
+        let f = |item: u32| Format::parse(&format!("list=bullet\nitem={item}\n"));
+        assert_eq!(changes(&Format::parse(""), &f(3)), vec!["list_on"]);
+        assert_eq!(changes(&f(3), &f(4)), vec!["list_item"]);
+        assert!(changes(&f(4), &f(4)).is_empty());
+        assert_eq!(changes(&f(4), &Format::parse("")), vec!["list_off"]);
     }
 
     #[test]

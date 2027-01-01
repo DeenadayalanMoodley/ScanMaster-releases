@@ -3869,8 +3869,15 @@ QString SmqhEditor::formatAt(int position) const
     if (heading <= 0 && style.startsWith(QStringLiteral("Heading "))) heading = style.mid(8).toInt();
     if (!style.isEmpty()) line("style", style);
     if (heading > 0) line("heading", QString::number(heading));
-    if (QTextList* l = block.textList())
-        line("list", l->format().style() <= QTextListFormat::ListDecimal ? QStringLiteral("numbered") : QStringLiteral("bullet"));
+    if (QTextList* l = block.textList()) {
+        // ListDisc, ListCircle and ListSquare are -1 to -3; the numbered styles follow ListDecimal (-4).
+        const bool numbered = l->format().style() <= QTextListFormat::ListDecimal;
+        line("list", numbered ? QStringLiteral("numbered") : QStringLiteral("bullet"));
+        // For saying the item as the cursor arrives: its paragraph, its depth and its number.
+        line("item", QString::number(block.blockNumber()));
+        line("level", QString::number(l->format().indent()));
+        if (numbered) line("marker", l->itemText(block));
+    }
     if (c.currentTable()) line("table", QStringLiteral("1"));
     const Qt::Alignment al = bf.alignment() & Qt::AlignHorizontal_Mask;
     if (al & Qt::AlignHCenter) line("align", QStringLiteral("center"));

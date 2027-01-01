@@ -5,6 +5,15 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- Lists are now spoken: your screen reader is told "Bullet", or the item's number or letter (and the level of a nested item), as the cursor arrives on each list item.
+- A new earcon, "Another list item", plays as the cursor moves from one list item to another. It can be changed in Preferences, Earcons.
+
+---
+
 ## [2.96.2] - 2027-01-01
 
 ### Fixed

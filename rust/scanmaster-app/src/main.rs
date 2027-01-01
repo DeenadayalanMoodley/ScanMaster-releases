@@ -94,6 +94,7 @@ mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;
 mod language_packs;
+mod list_speech;
 mod language_tool_server;
 mod camera_capture;
 mod page_guide;
@@ -8103,6 +8104,12 @@ fn caret_feedback() {
     // Moving into text in a character style (a speaker, say) says which -
     // not while reading aloud moves the cursor.
     if !reading {
+        // Arriving on a list item says "Bullet" or its number, before anything else.
+        if sel.start == sel.end {
+            if let Some(said) = with_active_editor(|editor| list_speech::entered_item(tab, &editor.format_at(sel.start))).flatten() {
+                announce_for_screen_reader(said);
+            }
+        }
         if let Some(name) = with_active_editor(|editor| char_styles::entered_style(editor)).flatten() {
             announce_for_screen_reader(name);
         }
