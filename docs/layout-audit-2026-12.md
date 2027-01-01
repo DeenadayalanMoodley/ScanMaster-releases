@@ -54,3 +54,10 @@ Tab order, labels, access keys and accessible names are unchanged.
 - Windows that only open for a particular file or event: PDF and image import, the zip file chooser,
   PDF progress and the update window. They use the shared dialog code but were not opened.
 - Some second-level dialogs (key capture, engine settings, voice effects, language packs).
+
+## Re-run on 2 January 2027 (2.97.0)
+
+124 windows at 1920x1040, 1366x728 at 125%, 1280x680 at 150%, 1024x728, 1920x1040 at 200%, and 1366x728 with 150% text and high contrast.
+Fixed: "Hide picture" cut off in page and text view at 640x480 and 150%; sound pack file type name cut off.
+Saved pictures of Preferences pages can show stale parts of other pages beyond the real screen edge (this PC is 640x480); the shown controls are correct.
+Not checked: Picture Properties, Compare OCR Results and Batch Report with real content (only their "no picture" messages), camera, equation web window, update window, Windows common dialogs other than sound pack import, real multi-monitor, screen readers.

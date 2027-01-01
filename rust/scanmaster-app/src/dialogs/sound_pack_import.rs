@@ -46,7 +46,7 @@ pub(crate) fn file_dialog(hwnd: HWND, save: bool, title: &str, filter: &str, def
 /// Asks for a file, imports it and says what happened. None when nothing was
 /// imported (cancelled, or the file couldn't be used).
 pub(crate) fn import_with_dialog(hwnd: HWND) -> Option<Imported> {
-    let filter = "Sound packs and earcon presets (*.smpack;*.smearcons)\0*.smpack;*.smearcons\0All files\0*.*\0\0";
+    let filter = "Sound packs and presets\0*.smpack;*.smearcons\0All files\0*.*\0\0";
     let path = file_dialog(hwnd, false, "Import a sound pack or earcon preset", filter, "", sound_pack::EXTENSION)?;
     let path = std::path::PathBuf::from(path);
     let result = match crate::preferences_db_for_dialogs() {

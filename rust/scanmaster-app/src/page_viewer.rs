@@ -292,8 +292,15 @@ fn splitter_width(viewer: HWND) -> i32 {
 // Layout
 // ---------------------------------------------------------------------------
 
+/// The distance from one row of the bar to the next: the usual one, or less when a narrow and short
+/// pane has more rows than it can show at that spacing. Never less than a button's height.
+fn row_pitch(rows: i32, pane_height: i32, usual: i32, button: i32) -> i32 {
+    usual.min(pane_height / rows.max(1)).max(button)
+}
+
 /// Lays the bar's controls out left to right, starting a new row when one no longer fits, so that none
-/// is cut off in a narrow pane. They keep their order, so Tab moves through them as before.
+/// is cut off in a narrow pane (rows close up in a short one). They keep their order, so Tab moves
+/// through them as before.
 fn layout(viewer: HWND) {
     let Some(ids) = IDS.with(Cell::get) else { return };
     let mut client = RECT::default();
@@ -311,20 +318,28 @@ fn layout(viewer: HWND) {
         }
     }
     let (mut x, mut row) = (left + s(6), 0);
+    // First which row and column each control takes, then how far apart the rows can be.
+    let mut placed = Vec::new();
     for (id, width, y, height) in items {
         let w = s(width);
         if x > left + s(6) && x + w > client.right - s(2) {
             x = left + s(6);
             row += 1;
         }
-        if let Ok(control) = unsafe { GetDlgItem(Some(viewer), id) } {
-            unsafe {
-                let _ = SetWindowPos(control, None, x, row * s(ROW_HEIGHT) + s(y), w.min((client.right - x - s(2)).max(0)), s(height), SWP_NOZORDER | SWP_NOACTIVATE);
-            }
-        }
+        placed.push((id, x, row, w.min((client.right - x - s(2)).max(0)), y, height));
         x += w + s(6);
     }
-    BAR.with(|c| c.set((row + 1) * s(ROW_HEIGHT) + s(5)));
+    let pitch = row_pitch(row + 1, client.bottom, s(ROW_HEIGHT), s(24));
+    for (id, x, row, w, y, height) in placed {
+        // Closed-up rows give up the space above the button first.
+        let above = s(y).min((pitch - s(height)).max(0));
+        if let Ok(control) = unsafe { GetDlgItem(Some(viewer), id) } {
+            unsafe {
+                let _ = SetWindowPos(control, None, x, row * pitch + above, w, s(height), SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+    BAR.with(|c| c.set((row + 1) * pitch + s(5)));
     if let Ok(splitter) = unsafe { GetDlgItem(Some(viewer), ID_SPLITTER) } {
         unsafe {
             let _ = SetWindowPos(splitter, None, 0, 0, left.max(1), client.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -868,6 +883,16 @@ unsafe extern "system" fn splitter_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_rows_close_up_only_when_the_pane_is_too_short() {
+        // Room to spare: the usual spacing.
+        assert_eq!(row_pitch(3, 600, 48, 36), 48);
+        // Eleven rows in 470 pixels: closer, so all of them fit.
+        assert!(11 * row_pitch(11, 470, 48, 36) <= 470);
+        // Never closer than a button is high.
+        assert_eq!(row_pitch(11, 100, 48, 36), 36);
+    }
 
     #[test]
     fn fit_page_keeps_the_proportions_and_fills_one_side() {
