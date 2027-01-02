@@ -5,6 +5,16 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.97.1] - 2027-01-02
+
+### Fixed
+
+- Lists: the bullet or number is now read before the item's text, not after it.
+- Page and text view: in a short, narrow pane (for example 640x480 at 150% scaling) the "Hide picture" button was cut off; the rows of buttons now close up so all of them show.
+- Import Sound Pack: the name of the file type was too long for its list.
+
+---
+
 ## [2.97.0] - 2027-01-02
 
 ### Added
